@@ -206,6 +206,16 @@ class StageCRasterSmoke : Instrumentation() {
         PrintQueueRuntime.continuePaper(corrupt.id)
         check(PrintQueueRuntime.snapshot().first { it.id == corrupt.id }.failure == "RESUME_SOURCE_INVALID")
         check(maintenance.readText() == previousClear) { "Corrupt spool attempted printer maintenance" }
+        // The public service action must reject missing USB before touching the queue.
+        val beforeRejectedClear = PrintQueueRuntime.snapshot()
+        val beforeGeneration = PrintQueueRuntime.cancelGeneration()
+        check(runCatching { com.cryonum.captusbprint.queue.PrintQueueService.clear(context) }
+            .exceptionOrNull()?.message == "PRINTER_DISCONNECTED")
+        check(PrintQueueRuntime.snapshot() == beforeRejectedClear)
+        check(PrintQueueRuntime.cancelGeneration() == beforeGeneration)
+        check(!PrintQueueRuntime.isMaintenanceBusy())
+        check(maintenance.readText() == previousClear)
+        // A detach after a clear was accepted must still fail closed at the worker boundary.
         PrintQueueRuntime.requestClear()
         PrintQueueRuntime.clearRequested()
         check(PrintQueueRuntime.snapshot().isEmpty()) { "Clear left queue records" }
@@ -272,6 +282,17 @@ class StageCRasterSmoke : Instrumentation() {
         report.parentFile!!.mkdirs()
         fun export() = QueueReportBundle.create(context)
         try {
+            val metadataBundle = export()
+            try {
+                val json = JSONObject(metadataBundle.readText())
+                val entries = json.getJSONArray("jobs")
+                val metadata = (0 until entries.length()).map { entries.getJSONObject(it) }
+                    .single { it.getLong("jobId") == id }
+                check(metadata.getString("reportType") == "queue_metadata_only")
+                check(metadata.getString("phase") == "CANCELLED")
+                check(!metadata.getBoolean("usbStarted") && metadata.isNull("result"))
+                check(json.has("latestPdfPrintMatchesCurrentQueue"))
+            } finally { metadataBundle.delete() }
             report.writeText("{\"schemaVersion\":2,\"jobId\":$id,\"phase\":\"CANCELLED\",\"fixture\":\"queue-export-smoke\"}")
             val bundle = export()
             val text = bundle.readText()
