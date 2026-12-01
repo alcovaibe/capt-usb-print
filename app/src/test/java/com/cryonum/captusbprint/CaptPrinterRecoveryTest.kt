@@ -95,6 +95,26 @@ class CaptPrinterRecoveryTest {
         assertNull(device.releasedId)
     }
 
+    @Test fun freshInputAfterProbeOverridesEarlierReadyInput() {
+        var statusReads = 0
+        var inputReads = 0
+        val device = Device { _, _ ->
+            status(0x31).also { if (++statusReads == 2) it[5] = 0x8a.toByte() }
+        }
+        var ms = 0L
+        val error = assertThrows(CaptRecoveryFailure::class.java) {
+            CaptPrinterRecovery.clearAndVerify({ command, payload ->
+                if (command == P.GET_INPUT_STATUS && ++inputReads == 2) device.paperInput = 0x80
+                device.query(command, payload)
+            }, { ms }, { ms += it })
+        }
+        assertEquals("CAPT_IDLE_VERIFY_FAILED", error.code)
+        assertEquals(2, inputReads)
+        assertEquals(1, device.commands.count { it == P.RESERVE_UNIT })
+        assertEquals(1, device.commands.count { it == P.RELEASE_UNIT })
+        assertFalse(device.commands.contains(P.DISCARD_DATA))
+    }
+
     @Test fun changedCountersAfterIdleProbePreventClearSuccess() {
         var samples = 0
         val device = Device { _, _ -> if (samples++ == 0) status(0x31) else status(0x31, completed = 1) }
