@@ -57,6 +57,64 @@ class CaptPrinterRecoveryTest {
             P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands)
         assertEquals(0x8001, device.releasedId)
     }
+    // Exact initial ExtendedStatus from the 2026-12-01 incident; later replies
+    // are simulated, not evidence of physical recovery.
+    private fun incidentStatus(): ByteArray =
+        ("A8 A0 38 00 31 8A 00 00 0F 00 00 00 00 00 80 00 00 00 00 00 00 00 00 00 00 00 " +
+            "56 00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00")
+            .split(" ").map { it.toInt(16).toByte() }.toByteArray()
+
+    @Test fun incidentInputStatusIsServicedBeforeOneIdleReservationWithoutDiscard() {
+        var pending = true
+        val device = Device { _, _ -> incidentStatus().also { if (!pending) it[5] = 0x88.toByte() } }
+        var ms = 0L
+        val result = CaptPrinterRecovery.clearAndVerify({ command, payload ->
+            if (command == P.GET_INPUT_STATUS) pending = false
+            device.query(command, payload)
+        }, { ms }, { ms += it })
+        assertTrue(result.paperReady)
+        assertEquals("IDLE_RESERVE_RELEASE", result.verification)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS,
+            P.RESERVE_UNIT, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands)
+        assertEquals(0x8001, device.releasedId)
+    }
+
+    @Test fun pendingInputThatNeverSettlesDoesNotSendAnyControlCommand() {
+        val device = Device { _, _ -> incidentStatus() }
+        val error = assertThrows(CaptRecoveryFailure::class.java) { clear(device) }
+        assertEquals("CAPT_INPUT_STATUS_TIMEOUT", error.code)
+        assertTrue(device.commands.all { it == P.GET_EXTENDED_STATUS || it == P.GET_INPUT_STATUS })
+        assertTrue(device.commands.size <= 41)
+    }
+
+    @Test fun rejectedIdleProbeIsNotRetriedOrFollowedByDiscard() {
+        val device = Device { _, _ -> incidentStatus().also { it[5] = 0x88.toByte() } }
+        device.refuseReserve = true
+        assertThrows(IllegalArgumentException::class.java) { clear(device) }
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.RESERVE_UNIT), device.commands)
+        assertNull(device.releasedId)
+    }
+
+    @Test fun changedCountersAfterIdleProbePreventClearSuccess() {
+        var samples = 0
+        val device = Device { _, _ -> if (samples++ == 0) status(0x31) else status(0x31, completed = 1) }
+        val error = assertThrows(CaptRecoveryFailure::class.java) { clear(device) }
+        assertEquals("CAPT_IDLE_VERIFY_FAILED", error.code)
+        assertEquals(1, device.commands.count { it == P.RESERVE_UNIT })
+        assertEquals(1, device.commands.count { it == P.RELEASE_UNIT })
+        assertFalse(device.commands.contains(P.DISCARD_DATA))
+    }
+
+    @Test fun nonemptyOfflinePrinterStillUsesGlobalClearAndRejectsNonzeroDiscardAck() {
+        val device = Device { offline, reset -> status(if (offline || !reset) 0x31 else 1,
+            completed = if (reset) 0 else 2) }
+        device.reject = P.DISCARD_DATA
+        val error = assertThrows(CaptCommandAckFailure::class.java) { clear(device) }
+        assertEquals(P.DISCARD_DATA, error.command)
+        assertEquals(0x88, error.resultByte)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.DISCARD_DATA), device.commands)
+    }
+
     @Test fun offlineAckAndNonzeroReserveFailureStopWithoutFurtherCommandsOrBorrowedIds() {
         for (reject in listOf(P.GO_OFFLINE, P.RELEASE_UNIT)) {
             val device = normal().apply { this.reject = reject }
