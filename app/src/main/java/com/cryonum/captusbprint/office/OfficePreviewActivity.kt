@@ -277,7 +277,25 @@ internal abstract class OfficePreviewActivity : Activity() {
         range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
+    private fun checkQueueForPrint(): Boolean {
+        if (!PrintQueueRuntime.isPaused()) return true
+        val reason = when (PrintQueueRuntime.maintenanceState()) {
+            "REQUIRED" -> R.string.queue_clear_required
+            "BUSY" -> R.string.queue_clear_busy
+            "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
+            else -> R.string.queue_paused
+        }
+        message.setText(reason)
+        AlertDialog.Builder(this).setMessage(reason)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.queue_title) { _, _ ->
+                startActivity(Intent(this@OfficePreviewActivity, PrintQueueActivity::class.java))
+            }.show()
+        return false
+    }
+
     private fun confirmPrint() {
+        if (!checkQueueForPrint()) return
         if (!allowQueue || !visible || !previewReady || !acknowledge.isChecked || enqueuing) return
         val frozen = runCatching { plan() }.getOrNull() ?: return
         if (frozen.pageIndices.first() != page) return
@@ -292,6 +310,7 @@ internal abstract class OfficePreviewActivity : Activity() {
             .setNegativeButton(android.R.string.cancel,null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (!visible || version != token || !previewReady || !acknowledge.isChecked || runCatching { plan() }.getOrNull() != frozen) return@setPositiveButton
+                if (!checkQueueForPrint()) return@setPositiveButton
                 enqueuing = true; updateActions()
                 preparation.enqueueHeld(version,range.text.toString(),frozen.copies,device.deviceName, { id ->
                     enqueuing = false
