@@ -55,16 +55,23 @@ internal object QueueReportBundle {
                 val summaries = JSONArray()
                 records.forEach { r -> summaries.put(JSONObject().put("jobId", r.id)
                     .put("format", r.format).put("phase", r.phase.name).put("sheets", r.sheets)
-                    .put("confirmed", r.confirmed).put("failureClass", r.failure ?: JSONObject.NULL)) }
+                    .put("confirmed", r.confirmed).put("failureClass", r.failure ?: JSONObject.NULL)
+                    .put("usbStarted", r.usbStarted).put("cancelRequested", r.cancelRequested)) }
                 val header = JSONObject().put("schemaVersion", 1).put("reportType", "queue_bundle")
                     .put("appVersion", BuildConfig.VERSION_NAME).put("sourceRevision", BuildConfig.SOURCE_REVISION)
                     .put("generatedAtMillis", System.currentTimeMillis()).put("automaticRetry", false)
+                    .put("queuePaused", PrintQueueRuntime.isPaused())
+                    .put("maintenanceState", PrintQueueRuntime.maintenanceState())
                     .put("queue", summaries).toString()
                 writer.write(header.dropLast(1))
                 writer.write(",\"systemPrint\":")
                 writer.write(report(SystemPrintDiagnostics.file(context), "systemPrint") ?: "null")
                 writer.write(",\"latestPdfPrint\":")
-                writer.write(report(FirstPdfPrintAttempt.reportFile(context), "latestPdfPrint") ?: "null")
+                val latest = report(FirstPdfPrintAttempt.reportFile(context), "latestPdfPrint")
+                writer.write(latest ?: "null")
+                val latestId = latest?.let { JSONObject(it).optLong("jobId", -1L) }
+                writer.write(",\"latestPdfPrintMatchesCurrentQueue\":")
+                writer.write((latestId != null && records.any { it.id == latestId }).toString())
                 writer.write(",\"usbDiagnostics\":")
                 writer.write(report(File(context.filesDir, "capt-diagnostic-latest.json"), "usbDiagnostics") ?: "null")
                 writer.write(",\"printerMaintenance\":")
@@ -74,7 +81,20 @@ internal object QueueReportBundle {
                 writer.write(",\"jobs\":[")
                 var separator = ""
                 records.forEach { record ->
-                    report(PrintQueueRuntime.reportFile(record.id), "job", record.id)?.let { json ->
+                    val source = PrintQueueRuntime.reportFile(record.id)
+                    val existing = report(source, "job", record.id)
+                    // A cancelled, never-started job has no protocol report by design. Export
+                    // its known queue evidence without inventing a USB attempt or outcome.
+                    val json = existing ?: if (!source.exists() && !record.usbStarted && record.phase.terminal) {
+                        JSONObject().put("schemaVersion", 2).put("reportType", "queue_metadata_only")
+                            .put("jobId", record.id).put("phase", record.phase.name)
+                            .put("format", record.format).put("requestedSheets", record.sheets)
+                            .put("confirmed", record.confirmed).put("usbStarted", false)
+                            .put("automaticRetry", false)
+                            .put("failureClass", record.failure ?: JSONObject.NULL)
+                            .put("result", JSONObject.NULL).toString()
+                    } else null
+                    if (json != null) {
                         writer.write(separator); writer.write(json); separator = ","
                     }
                 }
