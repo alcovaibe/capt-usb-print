@@ -9,7 +9,8 @@ import java.io.File
 
 /** One explicit user action. No USB reset, guessed JobID, raster or print-job replay. */
 internal object CaptPrinterMaintenance {
-    data class Result(val cleared: Boolean, val paperReady: Boolean, val failure: String?)
+    data class Result(val cleared: Boolean, val paperReady: Boolean, val failure: String?,
+                      val verification: String? = null)
     fun file(context: Context) = File(context.noBackupFilesDir, "capt-printer-maintenance.json")
     fun deviceKey(context: Context): String {
         val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -21,7 +22,9 @@ internal object CaptPrinterMaintenance {
     }
     fun run(context: Context): Result {
         val trace = CaptProtocolTrace(phase = { "USER_REQUESTED_CLEAR" }, now = { SystemClock.elapsedRealtime() })
-        trace.lifecycle = { CaptPrinterStateStore.record(context, it) }
+        // Do not persist a successful clear merely because a probe released its ID.
+        // The final fresh status must also pass, including after a process crash.
+        trace.lifecycle = { if (it["releaseAcknowledged"] != true) CaptPrinterStateStore.record(context, it) }
         var result = Result(false, false, "CLEAR_NOT_CONFIRMED")
         try {
             CaptPrinterStateStore.requireClear(context, "CLEAR_IN_PROGRESS")
@@ -38,12 +41,24 @@ internal object CaptPrinterMaintenance {
                     raw
                 }, now = { SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) })
                 CaptPrinterStateStore.cleared(context, cleared.paperReady)
-                result = Result(true, cleared.paperReady, null)
+                result = Result(true, cleared.paperReady, null, cleared.verification)
+                trace.event("CLEAR_VERIFIED", mapOf("verification" to cleared.verification))
             }
         } catch (error: Throwable) {
-            val code = error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) }
-                ?: error.javaClass.simpleName
-            trace.event("CLEAR_FAILED", mapOf("failureClass" to code))
+            val code = when (error) {
+                is CaptRecoveryFailure -> error.code
+                is CaptCommandAckFailure -> "CAPT_COMMAND_REJECTED"
+                is CaptReplyReadFailure -> "CAPT_TRANSPORT_INVALID"
+                is InterruptedException -> "MAINTENANCE_INTERRUPTED"
+                else -> error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) }
+                    ?: if (error is IllegalArgumentException) "CAPT_STATUS_INVALID" else "CLEAR_NOT_CONFIRMED"
+            }
+            val fields = mutableMapOf<String, Any?>("failureClass" to code)
+            if (error is CaptCommandAckFailure) {
+                fields["command"] = error.command
+                fields["resultByte"] = error.resultByte
+            }
+            trace.event("CLEAR_FAILED", fields)
             runCatching { CaptPrinterStateStore.requireClear(context, "CLEAR_NOT_CONFIRMED") }
             result = Result(false, false, code)
         }
@@ -52,7 +67,7 @@ internal object CaptPrinterMaintenance {
         try {
             stream.write(DiagnosticJson.stringify(mapOf("schemaVersion" to 1,
                 "cleared" to result.cleared, "paperReady" to result.paperReady,
-                "failureClass" to result.failure, "generatedAtMillis" to System.currentTimeMillis(),
+                "failureClass" to result.failure, "verification" to result.verification, "generatedAtMillis" to System.currentTimeMillis(),
                 "protocolDiagnostics" to trace.snapshot())).toByteArray(Charsets.UTF_8))
             atomic.finishWrite(stream)
         } catch (error: Throwable) { atomic.failWrite(stream); throw error }
