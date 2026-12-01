@@ -36,6 +36,9 @@ object CaptPrinterRecovery {
         fun call(command: Int, body: ByteArray = byteArrayOf()): ByteArray = query(command, body).also {
             CaptCommandAcks.requireAccepted(command, it)
         }
+        var latestInput: ByteArray? = null
+        fun readInput() = CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+            .also { latestInput = it }
         fun readState() = CaptExtendedStatusParser.parse(call(CaptJobProtocol.GET_EXTENDED_STATUS))
         fun state(): CaptExtendedStatus {
             var observed = readState()
@@ -46,7 +49,7 @@ object CaptPrinterRecovery {
                     throw CaptRecoveryFailure("PRINTER_STATUS")
                 if (now() >= deadline || samples++ >= 20)
                     throw CaptRecoveryFailure("CAPT_INPUT_STATUS_TIMEOUT")
-                CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+                readInput()
                 pause(minOf(250L, (deadline - now()).coerceAtLeast(0L)))
                 observed = readState()
             }
@@ -60,11 +63,11 @@ object CaptPrinterRecovery {
         fun idleOffline(s: CaptExtendedStatus) = s.basicStatusByte in setOf(0x11, 0x31) &&
             s.secondaryByte == 0x88 && s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
             s.paperAvailabilityByte == 0x80 && s.auxiliaryByte == 0 && zeroCounters(s)
-        fun probe(): ByteArray {
+        fun probe() {
             val id = CaptJobProtocol.parseReservedJob(call(CaptJobProtocol.RESERVE_UNIT,
                 CaptJobProtocol.reserveRequest()))
             call(CaptJobProtocol.RELEASE_UNIT, CaptJobProtocol.pageNumber(id))
-            return CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+            readInput()
         }
         fun inputReady(input: ByteArray) = input.size >= 3 && input[0].toInt() == 0 &&
             (input[2].toInt() and 0x40) != 0
@@ -86,8 +89,9 @@ object CaptPrinterRecovery {
         if (idleOffline(s)) {
             // Verify an already empty, free printer without destructive commands.
             // One newly owned reservation only; any rejection aborts this attempt.
-            val input = probe()
+            probe()
             s = state()
+            val input = requireNotNull(latestInput)
             val idleOnline = s.basicStatusByte == 0x01 && s.secondaryByte == 0x88 &&
                 s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
                 s.paperAvailabilityByte == 0x80 && s.auxiliaryByte == 0 && zeroCounters(s)
@@ -125,8 +129,9 @@ object CaptPrinterRecovery {
             }
         }
         check(online != null) { "Printer clear was not confirmed by online status/zero counters" }
-        val input = probe()
+        probe()
         s = state()
+        val input = requireNotNull(latestInput)
         check(s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
             (s.basicStatusByte and 0x9e) == 0 && zeroCounters(s) && (s.auxiliaryByte and 0x06) == 0) {
             "Printer changed state after release; clear not confirmed"
