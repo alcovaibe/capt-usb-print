@@ -6,6 +6,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.hardware.usb.UsbManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
@@ -65,6 +67,12 @@ internal abstract class OfficePreviewActivity : Activity() {
     private var visible = false
     private var muted = false
     private var restored: Bundle? = null
+    private val sheetHandler = Handler(Looper.getMainLooper())
+    private var pendingSheetPreparation = false
+    private val prepareSelectedSheets = Runnable {
+        pendingSheetPreparation = false
+        if (!isFinishing && !isDestroyed) reprepare()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,7 +109,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         body.addView(fit)
         cancel = Button(this).apply {
             setText(R.string.document_cancel_import); tag = "office-cancel"
-            setOnClickListener { if (!enqueuing) { preparation.cancel(); invalidatePreview(); updateActions() } }
+            setOnClickListener { if (!enqueuing) { cancelPendingSheetPreparation(); preparation.cancel(); invalidatePreview(); updateActions() } }
         }
         body.addView(cancel)
         retry = Button(this).apply { setText(R.string.office_retry); tag = "office-retry"; setOnClickListener { reprepare() } }
@@ -145,7 +153,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         setContentView(root); ViewCompat.requestApplyInsets(root)
         val source = File(noBackupFilesDir, "office-ui/${UUID.randomUUID()}")
         preparation = OfficePreviewPreparation(this, officeKind, source, { openSource() }, service) { state ->
-            if (isFinishing || isDestroyed) return@OfficePreviewPreparation
+            if (isFinishing || isDestroyed || pendingSheetPreparation) return@OfficePreviewPreparation
             token = state.version
             loading = state.phase == LatestPreparation.Phase.LOADING
             when (state.phase) {
@@ -217,7 +225,7 @@ internal abstract class OfficePreviewActivity : Activity() {
                     if (!muted && !enqueuing) {
                         initialAll = false
                         if (checked) selected.add(index) else selected.remove(index)
-                        reprepare()
+                        scheduleSheetPreparation()
                     }
                 }
             })
@@ -228,8 +236,29 @@ internal abstract class OfficePreviewActivity : Activity() {
         for (i in 0 until sheetRows.childCount) (sheetRows.getChildAt(i) as CheckBox).isChecked = i in selected
         muted = false
     }
+    // Rapid checkbox changes must not launch disposable native workers for
+    // intermediate selections. Invalidate the reviewed version immediately;
+    // only the final selection after a short quiet interval is converted.
+    private fun cancelPendingSheetPreparation() {
+        sheetHandler.removeCallbacks(prepareSelectedSheets)
+        pendingSheetPreparation = false
+    }
+    private fun scheduleSheetPreparation() {
+        if (!::preparation.isInitialized || enqueuing) return
+        cancelPendingSheetPreparation()
+        pendingSheetPreparation = true
+        preparation.cancel()
+        token = preparation.version
+        invalidatePreview(); metadata = null; lastFailure = null; loading = true
+        muted = true; range.setText(""); muted = false; page = 0; restored = null
+        preview.showDocument(); preview.setLoading()
+        message.setText(R.string.document_loading)
+        updateActions()
+        sheetHandler.postDelayed(prepareSelectedSheets, 200L)
+    }
     private fun reprepare(clearRange: Boolean = true) {
         if (!::preparation.isInitialized || enqueuing) return
+        cancelPendingSheetPreparation()
         if (officeKind.spreadsheet && names.isEmpty()) { inspectSheets(); return }
         invalidatePreview(); metadata = null; lastFailure = null; loading = true
         if (clearRange) { muted = true; range.setText(""); muted = false; page = 0; restored = null }
@@ -334,6 +363,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         out.putString("copies",copies.text.toString()); out.putInt("page",page)
     }
     override fun onDestroy() {
+        cancelPendingSheetPreparation()
         invalidatePreview()
         if (::preparation.isInitialized) preparation.close()
         super.onDestroy()
