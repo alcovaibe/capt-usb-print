@@ -387,7 +387,25 @@ class DocumentActivity : Activity() {
             }.show()
     }
 
+    private fun checkQueueForPrint(): Boolean {
+        if (!PrintQueueRuntime.isPaused()) return true
+        val reason = when (PrintQueueRuntime.maintenanceState()) {
+            "REQUIRED" -> R.string.queue_clear_required
+            "BUSY" -> R.string.queue_clear_busy
+            "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
+            else -> R.string.queue_paused
+        }
+        status.setText(reason)
+        AlertDialog.Builder(this).setMessage(reason)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.queue_title) { _, _ ->
+                startActivity(Intent(this@DocumentActivity, PrintQueueActivity::class.java))
+            }.show()
+        return false
+    }
+
     private fun confirmPrint() {
+        if (!checkQueueForPrint()) return
         val source = session ?: return
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
@@ -408,6 +426,7 @@ class DocumentActivity : Activity() {
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
                     runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                if (!checkQueueForPrint()) return@setPositiveButton
                 // Notification denial does not remove the OS foreground-service requirement.
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
