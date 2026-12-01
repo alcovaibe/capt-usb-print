@@ -42,6 +42,10 @@ on:
       - 'app/src/main/assets/office-font-aliases.xml'
       - 'app/src/debug/assets/office-fixtures/**'
   workflow_dispatch:
+# Supersede obsolete runs only on the same PR. Do not cancel main releases.
+concurrency:
+  group: capt-office-probe-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
   actions: read
