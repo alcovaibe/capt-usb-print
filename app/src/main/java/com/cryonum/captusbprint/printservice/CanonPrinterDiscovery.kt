@@ -42,6 +42,7 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
     private var discovering = false
     private val tracking = HashSet<PrinterId>()
     private var lastPublishedStatus: Int? = null
+    private var lastPublishedReason: Int? = null
     private val tick = object : Runnable {
         override fun run() {
             if (isDestroyed) return
@@ -65,7 +66,8 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
         if (isDestroyed) return
         val id = service.generatePrinterId(CanonUsbAvailability.LOCAL_ID)
         val ready = CanonUsbAvailability.grantedDevice(service) != null
-        val busy = com.cryonum.captusbprint.queue.PrintQueueRuntime.isPaused() ||
+        val paused = com.cryonum.captusbprint.queue.PrintQueueRuntime.isPaused()
+        val busy = paused ||
             com.cryonum.captusbprint.queue.PrintQueueRuntime.snapshot().any {
             it.phase != com.cryonum.captusbprint.queue.QueuePhase.QUEUED && !it.phase.terminal
         }
@@ -78,14 +80,36 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
             .setDuplexModes(PrintAttributes.DUPLEX_MODE_NONE, PrintAttributes.DUPLEX_MODE_NONE).build()
         val info = PendingIntent.getActivity(service, 7,
             Intent(service, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val reason = if (!ready) CanonUsbAvailability.reason(service) else if (paused) {
+            when (com.cryonum.captusbprint.queue.PrintQueueRuntime.maintenanceState()) {
+                "REQUIRED" -> R.string.queue_clear_required
+                "BUSY" -> R.string.queue_clear_busy
+                else -> R.string.system_queue_paused
+            }
+        } else R.string.system_usb_ready
         val printer = PrinterInfo.Builder(id, "Canon LBP2900 (CAPT USB)",
             if (!ready) PrinterInfo.STATUS_UNAVAILABLE else if (busy) PrinterInfo.STATUS_BUSY else PrinterInfo.STATUS_IDLE)
-            .setDescription(service.getString(CanonUsbAvailability.reason(service)))
+            .setDescription(service.getString(reason))
             .setCapabilities(capabilities).setInfoIntent(info).build()
         addPrinters(listOf(printer))
-        if (lastPublishedStatus != printer.status) {
+        if (lastPublishedStatus != printer.status || lastPublishedReason != reason) {
             lastPublishedStatus = printer.status
-            SystemPrintDiagnostics.record(service, if (ready) "DISCOVERY_PUBLISHED_AVAILABLE" else "DISCOVERY_PUBLISHED_UNAVAILABLE")
+            lastPublishedReason = reason
+            val code = when (reason) {
+                R.string.system_usb_missing -> "PRINTER_DISCONNECTED"
+                R.string.system_usb_multiple -> "MULTIPLE_PRINTERS"
+                R.string.system_usb_permission -> "USB_PERMISSION"
+                R.string.queue_clear_required -> "PRINTER_CLEAR_REQUIRED"
+                R.string.queue_clear_busy -> "MAINTENANCE_BUSY"
+                R.string.system_queue_paused -> "QUEUE_PAUSED"
+                else -> null
+            }
+            val event = when (printer.status) {
+                PrinterInfo.STATUS_UNAVAILABLE -> "DISCOVERY_PUBLISHED_UNAVAILABLE"
+                PrinterInfo.STATUS_BUSY -> "DISCOVERY_PUBLISHED_BUSY"
+                else -> "DISCOVERY_PUBLISHED_AVAILABLE"
+            }
+            SystemPrintDiagnostics.record(service, event, error = code)
         }
     }
 }
