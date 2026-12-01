@@ -21,7 +21,7 @@ jobs:
     needs: native-inputs
     timeout-minutes: 180
     concurrency:
-      group: office-packages-v2-${{ github.event.pull_request.number || github.ref }}-${{ matrix.abi }}-${{ needs.native-inputs.outputs.key }}
+      group: office-packages-v3-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ matrix.abi }}-${{ needs.native-inputs.outputs.key }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -33,8 +33,8 @@ jobs:
           path: capt
           fetch-depth: 0
           persist-credentials: false
-      # Serialize identical per-ABI work across both callers; the second caller
-      # restores the first caller's cache rather than compiling LibreOffice again.
+      # Keep workflow concurrency isolated; exact caches remain shared within the ref.
+      # GitHub concurrency allows only one pending job, not a FIFO across callers.
       - uses: actions/cache/restore@v4
         id: package
         with:
