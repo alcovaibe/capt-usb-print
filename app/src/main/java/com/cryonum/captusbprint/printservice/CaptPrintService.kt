@@ -22,6 +22,7 @@ class CaptPrintService : PrintService() {
     private class Handle(val job: PrintJob, val request: SystemPrintRequest?) {
         val generation = PrintQueueRuntime.cancelGeneration()
         val cancelled = AtomicBoolean(false)
+        var lastBlockReason: Int? = null
         var importing = false
         var queueId: Long? = null
     }
@@ -96,6 +97,20 @@ class CaptPrintService : PrintService() {
     }
 
     private fun block(handle: Handle, reason: Int) {
+        if (handle.lastBlockReason != reason) {
+            handle.lastBlockReason = reason
+            val code = when (reason) {
+                R.string.system_usb_missing -> "PRINTER_DISCONNECTED"
+                R.string.system_usb_multiple -> "MULTIPLE_PRINTERS"
+                R.string.system_usb_permission -> "USB_PERMISSION"
+                R.string.queue_clear_required -> "PRINTER_CLEAR_REQUIRED"
+                R.string.queue_clear_busy -> "MAINTENANCE_BUSY"
+                R.string.system_queue_full -> "SYSTEM_QUEUE_FULL"
+                R.string.queue_waiting_paper_system -> "PAPER_OUT"
+                else -> "QUEUE_PAUSED"
+            }
+            SystemPrintDiagnostics.record(this, "JOB_BLOCKED", handle.request, handle.queueId, code)
+        }
         if (handle.job.isQueued) handle.job.start()
         if (handle.job.isStarted) handle.job.block(getString(reason))
         else if (handle.job.isBlocked) handle.job.setStatus(getString(reason))
@@ -112,6 +127,8 @@ class CaptPrintService : PrintService() {
             }); return
         }
         if (!PrintQueueRuntime.hasRoom()) { block(handle, R.string.system_queue_full); return }
+        handle.lastBlockReason = null
+        SystemPrintDiagnostics.record(this, "INTAKE_START", handle.request)
         var descriptor: android.os.ParcelFileDescriptor? = null
         try {
             if (handle.job.isBlocked) check(handle.job.start())
@@ -220,6 +237,7 @@ class CaptPrintService : PrintService() {
                 block(handle, R.string.system_queue_paused)
             } else {
                 if (handle.job.isBlocked) handle.job.start()
+                handle.lastBlockReason = null
                 handle.job.setProgress(record.confirmed.toFloat() / record.sheets)
                 handle.job.setStatus(getString(when (record.phase) {
                     QueuePhase.QUEUED -> R.string.queue_queued
