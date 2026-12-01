@@ -267,6 +267,12 @@ class CaptPrintService : PrintService() {
         main.removeCallbacks(tick)
         PrintQueueRuntime.removeListener(listener)
         jobs.values.forEach { handle ->
+            SystemPrintDiagnostics.record(this, "SERVICE_JOB_DISCONNECTED", handle.request, handle.queueId,
+                when {
+                    handle.importing -> "INTAKE_INTERRUPTED"
+                    handle.queueId == null -> "WAITING_JOB_DISCONNECTED"
+                    else -> "QUEUE_JOB_DISCONNECTED"
+                })
             handle.cancelled.set(true)
             handle.queueId?.let { id ->
                 if (PrintQueueRuntime.snapshot().firstOrNull { it.id == id }?.phase != QueuePhase.WAITING_PAPER)
