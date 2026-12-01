@@ -25,7 +25,7 @@ object CaptPrinterRecovery {
         (s.pageDecoding ?: -1) in confirmed..confirmed + 1 && (s.pageReceived ?: -1) in confirmed..confirmed + 1 &&
         (s.auxiliaryByte and 0x04) == 0
 
-    data class Cleared(val paperReady: Boolean)
+    data class Cleared(val paperReady: Boolean, val verification: String = "GLOBAL_CLEAR")
 
     /** User-requested global clear, using pinned Reserve-error clear order.
      * Verify with one new Reserve/Release pair; never release a remembered ID.
@@ -36,7 +36,38 @@ object CaptPrinterRecovery {
         fun call(command: Int, body: ByteArray = byteArrayOf()): ByteArray = query(command, body).also {
             CaptCommandAcks.requireAccepted(command, it)
         }
-        fun state() = CaptExtendedStatusParser.parse(call(CaptJobProtocol.GET_EXTENDED_STATUS))
+        fun readState() = CaptExtendedStatusParser.parse(call(CaptJobProtocol.GET_EXTENDED_STATUS))
+        fun state(): CaptExtendedStatus {
+            var observed = readState()
+            val deadline = now() + 5_000L
+            var samples = 0
+            while ((observed.secondaryByte and 0x02) != 0) {
+                if (observed.engineFlags != 0 || (observed.engineCommunicationByte and 0xbf) != 0)
+                    throw CaptRecoveryFailure("PRINTER_STATUS")
+                if (now() >= deadline || samples++ >= 20)
+                    throw CaptRecoveryFailure("CAPT_INPUT_STATUS_TIMEOUT")
+                CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+                pause(minOf(250L, (deadline - now()).coerceAtLeast(0L)))
+                observed = readState()
+            }
+            return observed
+        }
+        fun zeroCounters(s: CaptExtendedStatus) = CaptPageCounterProgress.snapshot(s).let {
+            it.decoding == 0 && it.printing == 0 && it.out == 0 && it.completed == 0 && it.received == 0
+        }
+        // 0x31 offline/free with unknown 0x20 is observed on this model before a
+        // normal successful reservation. Do not generalize it to other status bits.
+        fun idleOffline(s: CaptExtendedStatus) = s.basicStatusByte in setOf(0x11, 0x31) &&
+            s.secondaryByte == 0x88 && s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
+            s.paperAvailabilityByte == 0x80 && s.auxiliaryByte == 0 && zeroCounters(s)
+        fun probe(): ByteArray {
+            val id = CaptJobProtocol.parseReservedJob(call(CaptJobProtocol.RESERVE_UNIT,
+                CaptJobProtocol.reserveRequest()))
+            call(CaptJobProtocol.RELEASE_UNIT, CaptJobProtocol.pageNumber(id))
+            return CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+        }
+        fun inputReady(input: ByteArray) = input.size >= 3 && input[0].toInt() == 0 &&
+            (input[2].toInt() and 0x40) != 0
         var s = state()
         check(s.engineFlags == 0 && (s.engineCommunicationByte and 0xbf) == 0) {
             "Hardware/communication fault prevents printer clear"
@@ -52,6 +83,18 @@ object CaptPrinterRecovery {
             }
         }
         check((s.auxiliaryByte and 0x04) == 0) { "Paper delivery is still active; clear stopped" }
+        if (idleOffline(s)) {
+            // Verify an already empty, free printer without destructive commands.
+            // One newly owned reservation only; any rejection aborts this attempt.
+            val input = probe()
+            s = state()
+            val idleOnline = s.basicStatusByte == 0x01 && s.secondaryByte == 0x88 &&
+                s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
+                s.paperAvailabilityByte == 0x80 && s.auxiliaryByte == 0 && zeroCounters(s)
+            if (!(idleOffline(s) || idleOnline) || !inputReady(input))
+                throw CaptRecoveryFailure("CAPT_IDLE_VERIFY_FAILED")
+            return Cleared(true, "IDLE_RESERVE_RELEASE")
+        }
         if ((s.basicStatusByte and 0x10) == 0) call(CaptJobProtocol.GO_OFFLINE, byteArrayOf(0, 0))
         val deadline = now() + 5_000L
         var samples = 0
@@ -61,13 +104,13 @@ object CaptPrinterRecovery {
             check(s.engineFlags == 0) { "Engine fault during printer clear" }
         }
         check((s.basicStatusByte and 0x10) != 0) { "Printer did not confirm offline; clear stopped" }
+        if (s.engineFlags != 0 || (s.engineCommunicationByte and 0xbf) != 0 ||
+            (s.auxiliaryByte and 0x04) != 0)
+            throw CaptRecoveryFailure("PRINTER_STATUS")
         call(CaptJobProtocol.DISCARD_DATA)
         call(CaptJobProtocol.CLEAR_MIS_PRINT)
         call(CaptJobProtocol.CLEAR_ERROR)
         call(CaptJobProtocol.GO_ONLINE, CaptJobProtocol.goOnlineSettings())
-        fun zeroCounters(s: CaptExtendedStatus) = CaptPageCounterProgress.snapshot(s).let {
-            it.decoding == 0 && it.printing == 0 && it.out == 0 && it.completed == 0 && it.received == 0
-        }
         var online: CaptExtendedStatus? = null
         val onlineDeadline = now() + 5_000L
         repeat(42) {
@@ -82,21 +125,19 @@ object CaptPrinterRecovery {
             }
         }
         check(online != null) { "Printer clear was not confirmed by online status/zero counters" }
-        val id = CaptJobProtocol.parseReservedJob(call(CaptJobProtocol.RESERVE_UNIT,
-            CaptJobProtocol.reserveRequest()))
-        call(CaptJobProtocol.RELEASE_UNIT, CaptJobProtocol.pageNumber(id))
-        val input = CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
+        val input = probe()
         s = state()
         check(s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
             (s.basicStatusByte and 0x9e) == 0 && zeroCounters(s) && (s.auxiliaryByte and 0x06) == 0) {
             "Printer changed state after release; clear not confirmed"
         }
         // Engine/input readiness is not a physical paper-tray presence sensor.
-        val inputReady = input.size >= 3 && input[0].toInt() == 0 && (input[2].toInt() and 0x40) != 0
-        return Cleared(inputReady && s.paperAvailabilityByte == 0x80 && s.engineFlags == 0 &&
+        return Cleared(inputReady(input) && s.paperAvailabilityByte == 0x80 && s.engineFlags == 0 &&
             s.engineCommunicationByte == 0 && (s.basicStatusByte and 0x9e) == 0)
     }
 }
+
+class CaptRecoveryFailure(val code: String) : IllegalStateException(code)
 
 class CaptPaperOut(val status: CaptExtendedStatus) : IllegalStateException("Printer reports paper-out; user continuation required")
 class CaptPrintCancelled : IllegalStateException("Print cancellation requested")
