@@ -35,7 +35,7 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
         }
         fun await(condition: () -> Boolean) {
             val until = SystemClock.elapsedRealtime()+120_000
-            while (!condition()) { check(SystemClock.elapsedRealtime()<until); Thread.sleep(40) }
+            while (!condition()) { check(SystemClock.elapsedRealtime()<until) { "Timed out at $stage" }; Thread.sleep(40) }
         }
         fun folders(name: String) = File(targetContext.noBackupFilesDir,name).listFiles()?.map { it.name }?.toSet() ?: emptySet()
         val sources = folders("office-ui"); val workers = folders("office-work")
@@ -99,9 +99,22 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                 val opens = control("state").getInt("opens")
                 if (kind.spreadsheet) {
                     stage = "${kind.extension}-subset"
-                    click("office-sheet-0"); click("office-sheet-2")
-                    await { state().ready && state().pages == 1 }
-                    click("office-fit"); await { state().ready && state().pages == 3 }
+                    // Keep the rapid-selection scenario; the production UI must coalesce
+                    // these changes without exposing a stale printable document.
+                    ui {
+                        val root = current().findViewById<View>(android.R.id.content)
+                        check(root.findViewWithTag<View>("office-sheet-0").performClick())
+                        check(root.findViewWithTag<View>("office-sheet-2").performClick())
+                        check(!current().snapshot().ready)
+                        check(current().snapshot().sheets == listOf(1))
+                    }
+                    stage = "${kind.extension}-subset-fit"
+                    await { state().let { it.failure == null || error("Subset failed: ${it.failure}; $it"); it.ready && it.pages == 1 } }
+                    check(state().sheets == listOf(1) && state().fit)
+                    stage = "${kind.extension}-subset-original"
+                    check(click("office-fit"))
+                    await { state().let { it.failure == null || error("Original layout failed: ${it.failure}; $it"); it.ready && it.pages == 3 } }
+                    check(state().sheets == listOf(1) && !state().fit)
                 }
                 stage = "${kind.extension}-recreate-without-grant"
                 ui {
@@ -173,7 +186,8 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
             result.putString("stream","CAPT_OFFICE_USER_WORKFLOW_PASSED (production SEND/picker callback, four formats, revoked grant/recreate, subset/Fit, held range/copies and cancellation; no USB)")
             code = Activity.RESULT_OK
         } catch (error: Throwable) {
-            result.putString("stream","OFFICE_USER_WORKFLOW_FAILED:$stage:${error.javaClass.simpleName}")
+            val snapshot = runCatching { ui { office?.snapshot() } }.getOrNull()
+            result.putString("stream","OFFICE_USER_WORKFLOW_FAILED:$stage:${error.stackTraceToString()}\nSynthetic preview state: $snapshot\n")
         } finally {
             runOnMainSync { application.unregisterActivityLifecycleCallbacks(lifecycle) }
             held?.let { PrintQueueRuntime.cancel(it) }
