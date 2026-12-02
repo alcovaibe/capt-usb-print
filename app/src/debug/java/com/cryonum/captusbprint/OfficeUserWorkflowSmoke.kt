@@ -31,7 +31,7 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
         val authority = Uri.parse("content://com.cryonum.captusbprint.urifixture")
         fun control(method: String, uri: Uri? = null) = requireNotNull(targetContext.contentResolver.call(authority,method,uri?.toString(),null))
         fun <T> ui(action: () -> T): T {
-            val value = AtomicReference<T>(); runOnMainSync { value.set(action()) }; return value.get()
+            val value = AtomicReference<Result<T>>(); runOnMainSync { value.set(runCatching(action)) }; return value.get().getOrThrow()
         }
         fun await(condition: () -> Boolean) {
             val until = SystemClock.elapsedRealtime()+120_000
@@ -103,8 +103,14 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                     // these changes without exposing a stale printable document.
                     ui {
                         val root = current().findViewById<View>(android.R.id.content)
-                        check(root.findViewWithTag<View>("office-sheet-0").performClick())
-                        check(root.findViewWithTag<View>("office-sheet-2").performClick())
+                        // CompoundButton toggles even when View.performClick returns false
+                        // (no OnClickListener; production uses OnCheckedChangeListener).
+                        for (index in listOf(0, 2)) {
+                            val box = root.findViewWithTag<CheckBox>("office-sheet-$index")
+                            check(box.isEnabled && box.isChecked)
+                            box.performClick()
+                            check(!box.isChecked) { "Sheet $index did not toggle" }
+                        }
                         check(!current().snapshot().ready)
                         check(current().snapshot().sheets == listOf(1))
                     }
@@ -112,7 +118,13 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                     await { state().let { it.failure == null || error("Subset failed: ${it.failure}; $it"); it.ready && it.pages == 1 } }
                     check(state().sheets == listOf(1) && state().fit)
                     stage = "${kind.extension}-subset-original"
-                    check(click("office-fit"))
+                    ui {
+                        val box = current().findViewById<View>(android.R.id.content)
+                            .findViewWithTag<CheckBox>("office-fit")
+                        check(box.isEnabled && box.isChecked)
+                        box.performClick()
+                        check(!box.isChecked) { "Fit option did not toggle" }
+                    }
                     await { state().let { it.failure == null || error("Original layout failed: ${it.failure}; $it"); it.ready && it.pages == 3 } }
                     check(state().sheets == listOf(1) && !state().fit)
                 }
