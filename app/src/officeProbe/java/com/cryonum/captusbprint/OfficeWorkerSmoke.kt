@@ -81,9 +81,18 @@ class OfficeWorkerSmoke : Instrumentation() {
                     for (index in listOf(0, count - 1).distinct()) {
                         val preview = session.renderPreparedPrintPreview(index) { false }
                         try {
-                            val pixels = IntArray(preview.width * preview.height)
-                            preview.getPixels(pixels, 0, preview.width, 0, 0, preview.width, preview.height)
-                            check(pixels.any { it == android.graphics.Color.BLACK })
+                            // API 29 can expose a 16 MiB managed heap. Do not allocate a
+                            // second full preview (about 7 MiB) just to locate black ink.
+                            val row = IntArray(preview.width)
+                            var hasInk = false
+                            for (y in 0 until preview.height) {
+                                preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
+                                if (row.any { it == android.graphics.Color.BLACK }) {
+                                    hasInk = true
+                                    break
+                                }
+                            }
+                            check(hasInk) { "Prepared preview contains no black ink" }
                         } finally { preview.recycle() }
                     }
                     StoredCaptPage.write(spool,
@@ -123,7 +132,7 @@ class OfficeWorkerSmoke : Instrumentation() {
             result.putString("stream", "CAPT_OFFICE_WORKER_CONVERSION_PASSED (synthetic, no USB)")
             outcome = Activity.RESULT_OK
         } catch (error: Throwable) {
-            result.putString("stream", "OFFICE_WORKER_CONVERSION_FAILED:$stage:${(error as? OfficeConversionFailure)?.reason?.name ?: error.javaClass.simpleName}:category=${(error as? OfficeConversionFailure)?.sandboxCategory ?: 0}")
+            result.putString("stream", "OFFICE_WORKER_CONVERSION_FAILED:$stage:${(error as? OfficeConversionFailure)?.reason?.name ?: error.javaClass.simpleName}:category=${(error as? OfficeConversionFailure)?.sandboxCategory ?: 0}\n${error.stackTraceToString()}")
         } finally { source.delete(); spool.delete() }
         finish(outcome, result)
     }
