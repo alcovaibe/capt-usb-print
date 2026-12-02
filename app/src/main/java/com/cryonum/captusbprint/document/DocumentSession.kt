@@ -334,19 +334,28 @@ class DocumentSession internal constructor(
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016
         val size = PreviewSizing.fit(logicalWidth, logicalHeight)
-        val pixels = IntArray(size.first * size.second)
-        for (y in 0 until size.second) {
-            if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
-            for (x in 0 until size.first) {
-                val lx = (x.toLong() * logicalWidth / size.first).toInt()
+        // API 29 devices may have only a 16 MiB managed heap. Keep the
+        // packed print raster and one scanline, not a second full ARGB image.
+        val row = IntArray(size.first)
+        val preview = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until size.second) {
+                if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
                 val ly = (y.toLong() * logicalHeight / size.second).toInt()
-                val px = if (landscape) 4959 - ly else lx
-                val py = if (landscape) lx else ly
-                pixels[y * size.first + x] = if ((raw[py * 620 + px / 8].toInt() and
-                        (0x80 ushr (px and 7))) != 0) Color.BLACK else Color.WHITE
+                for (x in 0 until size.first) {
+                    val lx = (x.toLong() * logicalWidth / size.first).toInt()
+                    val px = if (landscape) 4959 - ly else lx
+                    val py = if (landscape) lx else ly
+                    row[x] = if ((raw[py * 620 + px / 8].toInt() and
+                            (0x80 ushr (px and 7))) != 0) Color.BLACK else Color.WHITE
+                }
+                preview.setPixels(row, 0, size.first, 0, y, size.first, 1)
             }
+            return preview
+        } catch (error: Throwable) {
+            preview.recycle()
+            throw error
         }
-        return Bitmap.createBitmap(pixels, size.first, size.second, Bitmap.Config.ARGB_8888)
     }
 
     fun renderPreparedPrintPreview(pageIndex: Int, cancelled: () -> Boolean): Bitmap =
