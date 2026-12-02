@@ -91,9 +91,16 @@ class OfficeEngineSmoke : Instrumentation() {
                             check(prepared.preparedPdfLayout != null)
                             val preview = prepared.renderPreparedPrintPreview(0) { false }
                             try {
-                                val pixels = IntArray(preview.width * preview.height)
-                                preview.getPixels(pixels, 0, preview.width, 0, 0, preview.width, preview.height)
-                                check(pixels.any { it == android.graphics.Color.BLACK })
+                                val row = IntArray(preview.width)
+                                var hasInk = false
+                                for (y in 0 until preview.height) {
+                                    preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
+                                    if (row.any { it == android.graphics.Color.BLACK }) {
+                                        hasInk = true
+                                        break
+                                    }
+                                }
+                                check(hasInk)
                             } finally { preview.recycle() }
                             val spool = File(directory, "$name-$suffix.capt")
                             StoredCaptPage.write(spool,

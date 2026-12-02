@@ -84,9 +84,16 @@ class StageCRasterSmoke : Instrumentation() {
                     check(page.bandCount == 110 && page.compressedBytes > 0 && budget == encoded.length())
                     for (orientation in Orientation.entries) for (rotation in listOf(0,90)) {
                         val preview = source.renderPrintPreview(0,orientation,rotation) { false }
-                        val pixels = IntArray(preview.width*preview.height)
-                        preview.getPixels(pixels,0,preview.width,0,0,preview.width,preview.height)
-                        check(pixels.any { it == Color.BLACK } && pixels.any { it == Color.WHITE })
+                        val row = IntArray(preview.width)
+                        var black = false
+                        var white = false
+                        for (y in 0 until preview.height) {
+                            preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
+                            black = black || row.any { it == Color.BLACK }
+                            white = white || row.any { it == Color.WHITE }
+                            if (black && white) break
+                        }
+                        check(black && white)
                         check((preview.width < preview.height) == (orientation == Orientation.PORTRAIT))
                         check(preview.getPixel(0,0) == Color.WHITE)
                         if (file == png && orientation == Orientation.PORTRAIT && rotation == 0) {
@@ -206,6 +213,16 @@ class StageCRasterSmoke : Instrumentation() {
         PrintQueueRuntime.continuePaper(corrupt.id)
         check(PrintQueueRuntime.snapshot().first { it.id == corrupt.id }.failure == "RESUME_SOURCE_INVALID")
         check(maintenance.readText() == previousClear) { "Corrupt spool attempted printer maintenance" }
+        // The public service action must reject missing USB before touching the queue.
+        val beforeRejectedClear = PrintQueueRuntime.snapshot()
+        val beforeGeneration = PrintQueueRuntime.cancelGeneration()
+        check(runCatching { com.cryonum.captusbprint.queue.PrintQueueService.clear(context) }
+            .exceptionOrNull()?.message == "PRINTER_DISCONNECTED")
+        check(PrintQueueRuntime.snapshot() == beforeRejectedClear)
+        check(PrintQueueRuntime.cancelGeneration() == beforeGeneration)
+        check(!PrintQueueRuntime.isMaintenanceBusy())
+        check(maintenance.readText() == previousClear)
+        // A detach after a clear was accepted must still fail closed at the worker boundary.
         PrintQueueRuntime.requestClear()
         PrintQueueRuntime.clearRequested()
         check(PrintQueueRuntime.snapshot().isEmpty()) { "Clear left queue records" }
@@ -272,6 +289,17 @@ class StageCRasterSmoke : Instrumentation() {
         report.parentFile!!.mkdirs()
         fun export() = QueueReportBundle.create(context)
         try {
+            val metadataBundle = export()
+            try {
+                val json = JSONObject(metadataBundle.readText())
+                val entries = json.getJSONArray("jobs")
+                val metadata = (0 until entries.length()).map { entries.getJSONObject(it) }
+                    .single { it.getLong("jobId") == id }
+                check(metadata.getString("reportType") == "queue_metadata_only")
+                check(metadata.getString("phase") == "CANCELLED")
+                check(!metadata.getBoolean("usbStarted") && metadata.isNull("result"))
+                check(json.has("latestPdfPrintMatchesCurrentQueue"))
+            } finally { metadataBundle.delete() }
             report.writeText("{\"schemaVersion\":2,\"jobId\":$id,\"phase\":\"CANCELLED\",\"fixture\":\"queue-export-smoke\"}")
             val bundle = export()
             val text = bundle.readText()

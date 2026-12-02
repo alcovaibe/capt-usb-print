@@ -9,7 +9,10 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
+import android.graphics.Rect
+import android.view.inspector.WindowInspector
+import android.widget.TextView
+import java.util.concurrent.atomic.AtomicBoolean
 import android.widget.ImageButton
 import androidx.core.content.FileProvider
 import com.cryonum.captusbprint.updates.UpdateInstaller
@@ -48,24 +51,45 @@ class UpdateSmoke : Instrumentation() {
                 service.flags = service.flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
                 uiAutomation.serviceInfo = service
             }
-            runOnMainSync { control.performClick() }
+            // Wait for the real Activity window to be focused before invoking its button.
+            fun onMain(condition: () -> Boolean): Boolean {
+                val value = AtomicBoolean()
+                runOnMainSync { value.set(condition()) }
+                return value.get()
+            }
+            val focusDeadline = SystemClock.elapsedRealtime() + 15000
+            while (!onMain { activity.hasWindowFocus() && control.isShown && control.isEnabled } &&
+                SystemClock.elapsedRealtime() < focusDeadline) SystemClock.sleep(100)
+            check(onMain { activity.hasWindowFocus() && control.isShown && control.isEnabled }) {
+                "Update control did not gain window focus"
+            }
+            runOnMainSync { check(control.performClick()) }
             waitForIdleSync()
-            val deadline = SystemClock.elapsedRealtime() + 10000
+            val deadline = SystemClock.elapsedRealtime() + 15000
             val expectedMessage = activity.getString(R.string.updates_disabled)
-            fun contains(node: AccessibilityNodeInfo?): Boolean {
-                if (node == null) return false
-                if (node.isVisibleToUser && node.text?.toString() == expectedMessage) return true
-                for (i in 0 until node.childCount) if (contains(node.getChild(i))) return true
+            // Inspect the actual attached, focused Dialog view on the UI thread.
+            // Accessibility snapshots on API 36 can lag behind a real Dialog.
+            // This still requires the exact localized text, a visible measured
+            // TextView in a distinct foreground window, and a real button click.
+            fun contains(view: View): Boolean {
+                if (view is TextView && view.text.toString() == expectedMessage &&
+                    view.isShown && view.getGlobalVisibleRect(Rect())) return true
+                if (view is ViewGroup) for (i in 0 until view.childCount)
+                    if (contains(view.getChildAt(i))) return true
                 return false
             }
-            // Android 16 may keep the Activity as the active accessibility window
-            // while the native bottom Dialog is already visible in another window.
-            fun visibleMessage(): Boolean = uiAutomation.windows.orEmpty().any { window ->
-                val root = window.root
-                root?.packageName?.toString() == targetContext.packageName && contains(root)
-            } || contains(uiAutomation.rootInActiveWindow)
-            while (!visibleMessage() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(100)
-            check(visibleMessage()) { "Manual debug check did not explain release-channel isolation" }
+            fun visibleMessage(): Boolean = onMain {
+                WindowInspector.getGlobalWindowViews().any { root ->
+                    root !== activity.window.decorView && root.isAttachedToWindow &&
+                        root.hasWindowFocus() && root.isShown && contains(root)
+                }
+            }
+            var shown = visibleMessage()
+            while (!shown && SystemClock.elapsedRealtime() < deadline) {
+                SystemClock.sleep(100)
+                shown = visibleMessage()
+            }
+            check(shown) { "Manual debug check did not explain release-channel isolation in a focused dialog" }
             screenshot("updates-result.png")
             apk.parentFile!!.mkdirs(); apk.writeBytes(byteArrayOf(1, 2, 3))
             val intent = UpdateInstaller.installIntent(targetContext, apk)

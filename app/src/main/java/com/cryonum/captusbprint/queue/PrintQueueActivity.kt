@@ -14,6 +14,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.cryonum.captusbprint.R
+import com.cryonum.captusbprint.MainActivity
+import com.cryonum.captusbprint.printservice.CanonUsbAvailability
 
 class PrintQueueActivity : Activity() {
     private lateinit var jobs: LinearLayout
@@ -33,6 +35,7 @@ class PrintQueueActivity : Activity() {
         setContentView(scroll)
     }
     override fun onStart() { super.onStart(); PrintQueueRuntime.addListener(listener); render() }
+    override fun onResume() { super.onResume(); render() }
     override fun onStop() { PrintQueueRuntime.removeListener(listener); super.onStop() }
     private fun render() {
         jobs.removeAllViews()
@@ -49,14 +52,36 @@ class PrintQueueActivity : Activity() {
             else -> null
         }
         maintenanceText?.let { jobs.addView(TextView(this).apply { setText(it) }) }
+        val usbReady = CanonUsbAvailability.grantedDevice(this) != null
+        if (!usbReady) {
+            jobs.addView(TextView(this).apply {
+                setText(CanonUsbAvailability.reason(this@PrintQueueActivity))
+            })
+            jobs.addView(Button(this).apply {
+                setText(R.string.queue_open_usb)
+                isEnabled = !busy
+                setOnClickListener {
+                    startActivity(Intent(this@PrintQueueActivity, MainActivity::class.java))
+                }
+            })
+        }
         jobs.addView(Button(this).apply {
             setText(R.string.queue_clear_all); isEnabled = !busy
             setOnClickListener {
+                if (CanonUsbAvailability.grantedDevice(this@PrintQueueActivity) == null) {
+                    Toast.makeText(this@PrintQueueActivity,
+                        CanonUsbAvailability.reason(this@PrintQueueActivity), Toast.LENGTH_LONG).show()
+                    render()
+                    return@setOnClickListener
+                }
                 AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_clear_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
                     .setPositiveButton(R.string.queue_clear_all) { _, _ ->
                         runCatching { PrintQueueService.clear(this@PrintQueueActivity) }.onFailure {
-                            Toast.makeText(this@PrintQueueActivity, R.string.queue_start_failed, Toast.LENGTH_LONG).show()
+                            val reason = if (CanonUsbAvailability.grantedDevice(this@PrintQueueActivity) == null)
+                                CanonUsbAvailability.reason(this@PrintQueueActivity) else R.string.queue_start_failed
+                            Toast.makeText(this@PrintQueueActivity, reason, Toast.LENGTH_LONG).show()
+                            render()
                         }
                     }.show()
             }

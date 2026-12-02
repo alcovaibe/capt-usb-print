@@ -80,9 +80,10 @@ class PrintQueueService : Service() {
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
         fun clear(context: Context) {
+            // Do not cancel jobs or change persistent recovery state without a usable USB grant.
+            // A later detach is still handled conservatively by the maintenance worker.
+            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
             PrintQueueRuntime.requestClear()
-            // Clearing local records works even without a connected/granted printer.
-            // In that case the worker reports printer clear as unconfirmed, without USB.
             runCatching { start(context, CLEAR) }.onFailure {
                 PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
             }
