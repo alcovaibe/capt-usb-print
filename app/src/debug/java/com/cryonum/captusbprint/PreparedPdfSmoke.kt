@@ -48,16 +48,18 @@ class PreparedPdfSmoke : Instrumentation() {
                         val preview = source.renderPreparedPrintPreview(index) { false }
                         try {
                             check((preview.width > preview.height) == landscape)
-                            val pixels = IntArray(preview.width * preview.height)
-                            preview.getPixels(pixels, 0, preview.width, 0, 0, preview.width, preview.height)
+                            val row = IntArray(preview.width)
                             val width = if (landscape) 7016 else 4960
                             val height = if (landscape) 4960 else 7016
-                            for (y in 0 until preview.height) for (x in 0 until preview.width) {
-                                val lx = (x.toLong() * width / preview.width).toInt()
-                                val ly = (y.toLong() * height / preview.height).toInt()
-                                val px = if (landscape) 4959 - ly else lx
-                                val py = if (landscape) lx else ly
-                                check((pixels[y * preview.width + x] == Color.BLACK) == black(px, py))
+                            for (y in 0 until preview.height) {
+                                preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
+                                for (x in 0 until preview.width) {
+                                    val lx = (x.toLong() * width / preview.width).toInt()
+                                    val ly = (y.toLong() * height / preview.height).toInt()
+                                    val px = if (landscape) 4959 - ly else lx
+                                    val py = if (landscape) lx else ly
+                                    check((row[x] == Color.BLACK) == black(px, py))
+                                }
                             }
                         } finally { preview.recycle() }
                         val spool = File(directory, "page-$index.bin")
