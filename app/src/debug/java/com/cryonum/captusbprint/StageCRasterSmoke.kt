@@ -84,9 +84,16 @@ class StageCRasterSmoke : Instrumentation() {
                     check(page.bandCount == 110 && page.compressedBytes > 0 && budget == encoded.length())
                     for (orientation in Orientation.entries) for (rotation in listOf(0,90)) {
                         val preview = source.renderPrintPreview(0,orientation,rotation) { false }
-                        val pixels = IntArray(preview.width*preview.height)
-                        preview.getPixels(pixels,0,preview.width,0,0,preview.width,preview.height)
-                        check(pixels.any { it == Color.BLACK } && pixels.any { it == Color.WHITE })
+                        val row = IntArray(preview.width)
+                        var black = false
+                        var white = false
+                        for (y in 0 until preview.height) {
+                            preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
+                            black = black || row.any { it == Color.BLACK }
+                            white = white || row.any { it == Color.WHITE }
+                            if (black && white) break
+                        }
+                        check(black && white)
                         check((preview.width < preview.height) == (orientation == Orientation.PORTRAIT))
                         check(preview.getPixel(0,0) == Color.WHITE)
                         if (file == png && orientation == Orientation.PORTRAIT && rotation == 0) {
