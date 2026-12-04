@@ -113,6 +113,13 @@ internal class UpdateController(
         mutableState.value.release?.let { preferences.deferredCode = maxOf(preferences.deferredCode, it.versionCode) }
         dismiss()
     }
+    fun cancelDownload() {
+        transferGeneration++
+        transferJob?.cancel()
+        transferJob = null
+        downloader?.discardPending()
+        mutableState.value = UpdateUiState()
+    }
     fun dismiss() {
         transferGeneration++
         transferJob?.cancel()
