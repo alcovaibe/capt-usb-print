@@ -106,20 +106,20 @@ internal class SystemUpdateDownloader(
                 currentCoroutineContext().ensureActive()
                 val row = withContext(Dispatchers.IO) { query(id) } ?: throw IOException("System download was removed")
                 try {
-                    when (row.getInt(DownloadManager.COLUMN_STATUS)) {
+                    when (row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
                         DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED -> {
-                            val downloaded = row.getLong(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR).coerceAtLeast(0L)
+                            val downloaded = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)).coerceAtLeast(0L)
                             if (downloaded > GithubUpdateDownloader.MAX_APK_BYTES) throw InvalidUpdateApk()
-                            val total = row.getLong(DownloadManager.COLUMN_TOTAL_SIZE_BYTES).takeIf { it > 0L }
+                            val total = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)).takeIf { it > 0L }
                             progress(downloaded, total)
                         }
                         DownloadManager.STATUS_FAILED -> {
-                            val reason = row.getInt(DownloadManager.COLUMN_REASON)
+                            val reason = row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
                             clearRecord(id, removeDownload = false)
                             throw IOException("System download failed ($reason)")
                         }
                         DownloadManager.STATUS_SUCCESSFUL -> {
-                            val downloaded = row.getLong(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR).coerceAtLeast(0L)
+                            val downloaded = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)).coerceAtLeast(0L)
                             if (!destination.isFile || destination.length() != downloaded || downloaded !in 1..GithubUpdateDownloader.MAX_APK_BYTES) {
                                 throw InvalidUpdateApk()
                             }
