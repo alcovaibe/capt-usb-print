@@ -1,11 +1,19 @@
 package com.cryonum.captusbprint.updates
 
 import android.content.Context
+import android.app.DownloadManager
+import android.content.SharedPreferences
+import android.net.Uri
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
+import android.database.Cursor
 import java.io.File
 import java.io.IOException
+import org.json.JSONObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -32,6 +40,167 @@ internal interface UpdateDownloader {
     suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit): File
     suspend fun verify(file: File, release: UpdateManifest.Release)
     fun retainForInstaller(file: File) {}
+    fun pendingRelease(): UpdateManifest.Release? = null
+    fun installed(release: UpdateManifest.Release) {}
+    fun discardPending() {}
+    fun keepsDownloadedFile(file: File): Boolean = false
+}
+
+/** Uses Android's durable system download queue so transfers survive activity/process death and reboot. */
+internal class SystemUpdateDownloader(
+    context: Context,
+    private val verifier: suspend (File, UpdateManifest.Release) -> Unit = { file, release ->
+        GithubUpdateDownloader.verifyApk(context.applicationContext, file, release)
+    },
+) : UpdateDownloader {
+    private val app = context.applicationContext
+    private val manager = app.getSystemService(DownloadManager::class.java)
+        ?: throw IllegalStateException("DownloadManager unavailable")
+    private val prefs: SharedPreferences = app.getSharedPreferences("app_update_download", Context.MODE_PRIVATE)
+    private val directory = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+        ?: throw IllegalStateException("App-specific downloads directory unavailable"), "updates")
+
+    override fun pendingRelease(): UpdateManifest.Release? = synchronized(lock) {
+        val json = prefs.getString(KEY_RELEASE, null) ?: return@synchronized null
+        runCatching { UpdateManifest.parse(json.toByteArray(Charsets.UTF_8)).release }.getOrNull()
+            ?: run { discardPending(); null }
+    }
+
+    override suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit): File {
+        if (!directory.exists() && !directory.mkdirs()) throw IOException("Cannot create update directory")
+        val destination = File(directory, "capt-update-${release.versionCode}.apk")
+        val id = withContext(Dispatchers.IO) { synchronized(lock) {
+            val savedCode = prefs.getInt(KEY_CODE, 0)
+            val savedId = prefs.getLong(KEY_ID, -1L)
+            val savedTaskExists = savedCode == release.versionCode && savedId > 0L &&
+                query(savedId)?.use { true } == true
+            if (savedTaskExists) {
+                savedId
+            } else {
+                if (savedId > 0L) manager.remove(savedId)
+                destination.delete()
+                directory.listFiles()?.filter { it.name.startsWith("capt-update-") && it != destination }?.forEach { it.delete() }
+                val request = DownloadManager.Request(Uri.parse(GithubUpdateDownloader.downloadUrl(
+                    release, GithubUpdateDownloader.preferredAbi(Build.SUPPORTED_ABIS.toList())
+                ).toString()))
+                    .setTitle("CAPT USB Print · ${release.versionName}")
+                    .setDescription("Загрузка обновления приложения")
+                    .setMimeType("application/vnd.android.package-archive")
+                    .setAllowedOverMetered(true)
+                    .setAllowedOverRoaming(false)
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationUri(Uri.fromFile(destination))
+                val newId = manager.enqueue(request)
+                val payload = releaseJson(release)
+                if (!prefs.edit().putLong(KEY_ID, newId).putInt(KEY_CODE, release.versionCode)
+                        .putString(KEY_RELEASE, payload).putLong(KEY_DOWNLOADED_AT, 0L).commit()) {
+                    manager.remove(newId)
+                    throw IOException("Unable to persist update download")
+                }
+                newId
+            }
+        } }
+
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val row = withContext(Dispatchers.IO) { query(id) } ?: throw IOException("System download was removed")
+                try {
+                    when (row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                        DownloadManager.STATUS_PENDING, DownloadManager.STATUS_RUNNING, DownloadManager.STATUS_PAUSED -> {
+                            val downloaded = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)).coerceAtLeast(0L)
+                            if (downloaded > GithubUpdateDownloader.MAX_APK_BYTES) throw InvalidUpdateApk()
+                            val total = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)).takeIf { it > 0L }
+                            progress(downloaded, total)
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            val reason = row.getInt(row.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                            clearRecord(id, removeDownload = false)
+                            throw IOException("System download failed ($reason)")
+                        }
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            val downloaded = row.getLong(row.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)).coerceAtLeast(0L)
+                            if (!destination.isFile || destination.length() != downloaded || downloaded !in 1..GithubUpdateDownloader.MAX_APK_BYTES) {
+                                throw InvalidUpdateApk()
+                            }
+                            verify(destination, release)
+                            synchronized(lock) {
+                                if (prefs.getLong(KEY_ID, -1L) == id && prefs.getLong(KEY_DOWNLOADED_AT, 0L) == 0L) {
+                                    check(prefs.edit().putLong(KEY_DOWNLOADED_AT, System.currentTimeMillis()).commit()) {
+                                        "Unable to persist update completion time"
+                                    }
+                                }
+                            }
+                            progress(downloaded, downloaded)
+                            return destination
+                        }
+                    }
+                } finally {
+                    row.close()
+                }
+                delay(POLL_INTERVAL_MS)
+            }
+        } catch (cancelled: CancellationException) {
+            // The system owns the transfer. Losing this coroutine must not cancel the OS download.
+            throw cancelled
+        } catch (error: Exception) {
+            clearRecord(id, removeDownload = true)
+            destination.delete()
+            throw error
+        }
+    }
+
+    private fun query(id: Long): Cursor? = manager.query(DownloadManager.Query().setFilterById(id))?.let { cursor ->
+        if (cursor.moveToFirst()) cursor else { cursor.close(); null }
+    }
+
+    private fun clearRecord(id: Long, removeDownload: Boolean) = synchronized(lock) {
+        if (prefs.getLong(KEY_ID, -1L) == id) prefs.edit().clear().commit()
+        if (removeDownload) manager.remove(id)
+    }
+
+    override suspend fun verify(file: File, release: UpdateManifest.Release) = verifier(file, release)
+
+    override fun keepsDownloadedFile(file: File): Boolean = runCatching {
+        file.canonicalFile.parentFile == directory.canonicalFile && file.name.startsWith("capt-update-")
+    }.getOrDefault(false)
+
+    override fun installed(release: UpdateManifest.Release) {
+        synchronized(lock) {
+            if (prefs.getInt(KEY_CODE, 0) == release.versionCode) {
+                val id = prefs.getLong(KEY_ID, -1L)
+                if (id > 0L) manager.remove(id)
+                File(directory, "capt-update-${release.versionCode}.apk").delete()
+                prefs.edit().clear().commit()
+            }
+        }
+    }
+
+    override fun discardPending() {
+        synchronized(lock) {
+            val id = prefs.getLong(KEY_ID, -1L)
+            val code = prefs.getInt(KEY_CODE, 0)
+            if (id > 0L) manager.remove(id)
+            prefs.edit().clear().commit()
+            if (code > 0) File(directory, "capt-update-$code.apk").delete()
+        }
+    }
+
+    private fun releaseJson(release: UpdateManifest.Release): String = JSONObject()
+        .put("schemaVersion", 1).put("platform", "android").put("channel", "experimental")
+        .put("applicationId", UpdateUrls.APPLICATION_ID)
+        .put("release", JSONObject().put("versionCode", release.versionCode).put("versionName", release.versionName)
+            .put("minSdk", release.minSdk).put("releaseUrl", release.releaseUrl)
+            .put("notes", JSONObject().put("ru", release.ru).put("en", release.en))).toString()
+
+    private companion object {
+        val lock = Any()
+        const val KEY_ID = "download_id"
+        const val KEY_CODE = "version_code"
+        const val KEY_RELEASE = "release_manifest"
+        const val KEY_DOWNLOADED_AT = "downloaded_at"
+        const val POLL_INTERVAL_MS = 750L
+    }
 }
 
 /** Downloads only the exact release announced by the existing website manifest. */

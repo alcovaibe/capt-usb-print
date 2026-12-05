@@ -48,6 +48,16 @@ internal class UpdateController(
 
     fun enterMain() {
         active = true
+        val savedRelease = downloader?.pendingRelease()
+        if (savedRelease != null) {
+            if (savedRelease.versionCode <= installedCode) {
+                downloader.installed(savedRelease)
+            } else if (enabled && mutableState.value.status !in transferStatuses) {
+                mutableState.value = UpdateUiState(UpdateStatus.DOWNLOADING, savedRelease)
+                download()
+                return
+            }
+        }
         if (!enabled || mutableState.value.status in transferStatuses) return
         val now = wallClock()
         val last = preferences.lastAutomaticAttempt
@@ -103,11 +113,19 @@ internal class UpdateController(
         mutableState.value.release?.let { preferences.deferredCode = maxOf(preferences.deferredCode, it.versionCode) }
         dismiss()
     }
+    fun cancelDownload() {
+        transferGeneration++
+        transferJob?.cancel()
+        transferJob = null
+        downloader?.discardPending()
+        mutableState.value = UpdateUiState()
+    }
     fun dismiss() {
         transferGeneration++
         transferJob?.cancel()
         transferJob = null
-        mutableState.value.apk?.takeUnless { it == installerFile }?.let { file -> scope.launch(Dispatchers.IO) { file.delete() } }
+        mutableState.value.apk?.takeUnless { it == installerFile || downloader?.keepsDownloadedFile(it) == true }
+            ?.let { file -> scope.launch(Dispatchers.IO) { file.delete() } }
         mutableState.value = UpdateUiState()
     }
 
@@ -173,7 +191,7 @@ internal class UpdateController(
         leaveMain()
         transferGeneration++
         transferJob?.cancel()
-        // A system installer may hold a read grant; expire completed files next session.
+        // A system installer may still hold a read grant; the durable downloader owns its APK.
         mutableState.value = UpdateUiState()
     }
 

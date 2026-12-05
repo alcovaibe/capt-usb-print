@@ -152,7 +152,9 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             actions.addView(this)
         }
         if (release != null) {
-            action(if (state.status == UpdateStatus.DOWNLOADING) R.string.updates_cancel else R.string.updates_later) { controller.defer() }
+            action(if (state.status == UpdateStatus.DOWNLOADING) R.string.updates_cancel else R.string.updates_later) {
+                if (state.status == UpdateStatus.DOWNLOADING) controller.cancelDownload() else controller.defer()
+            }
             when (state.status) {
                 UpdateStatus.READY, UpdateStatus.INSTALL_ERROR -> action(R.string.updates_install) { install() }
                 UpdateStatus.DOWNLOADING -> Unit
