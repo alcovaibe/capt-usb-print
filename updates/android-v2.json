@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 2,
+  "platform": "android",
+  "channel": "experimental",
+  "applicationId": "com.cryonum.captusbprint",
+  "release": {
+    "versionCode": 1283,
+    "versionName": "0.1.0-a2.283",
+    "minSdk": 29,
+    "releaseUrl": "https://github.com/alcovaibe/capt-usb-print/releases/tag/v0.1.0-a2-signed.build.283",
+    "notes": {
+      "ru": "Новая подписанная сборка CAPT USB Print.",
+      "en": "New signed CAPT USB Print build."
+    },
+    "assetSizes": {
+      "universal": 235402700,
+      "arm64-v8a": 88631413,
+      "armeabi-v7a": 80721511,
+      "x86_64": 95720590
+    }
+  }
+}
