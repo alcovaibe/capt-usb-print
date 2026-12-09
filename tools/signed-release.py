@@ -1,4 +1,5 @@
 """Проверка и публикация R8 APK всех ABI с постоянной подписью и совместимым universal."""
+import base64
 import hashlib
 import json
 import os
@@ -50,6 +51,21 @@ def expected_certificate():
     return value
 
 
+def require_published_bridge(previous_build, previous_version):
+    """Do not strand A2 clients by switching before both feeds contain the bridge."""
+    expected_code = 1000 + previous_build
+    for filename, schema in (("android.json", 1), ("android-v2.json", 2)):
+        entry = json.loads(call("gh", "api",
+            f"repos/alcovaibe/capt-usb-print/contents/updates/{filename}?ref=updates"))
+        manifest = json.loads(base64.b64decode(entry["content"]))
+        release = manifest.get("release") or {}
+        if (manifest.get("schemaVersion") != schema or manifest.get("applicationId") != APPID
+                or release.get("versionCode") != expected_code
+                or release.get("versionName") != previous_version
+                or (schema == 2 and set(release.get("assetSizes", {})) != set(VARIANTS))):
+            raise RuntimeError("Publish and verify the legacy bridge in both feeds before switching to SemVer")
+
+
 def verify():
     OUTPUT.mkdir(exist_ok=True)
     build = int(os.environ["GITHUB_RUN_NUMBER"])
@@ -80,6 +96,8 @@ def verify():
         if not is_legacy(previous_version) and (is_legacy(version) or
                 tuple(map(int, version.split("."))) < tuple(map(int, previous_version.split(".")))):
             raise RuntimeError("Refusing to revert semantic release version")
+        if is_legacy(previous_version) and not is_legacy(version):
+            require_published_bridge(previous_build, previous_version)
         # Select one compatible prior asset, never the first file in a directory.
         metadata = json.loads(call("gh", "release", "view", previous_tag, "--json", "assets"))
         names = {a["name"] for a in metadata["assets"]}
@@ -128,7 +146,7 @@ def publish():
     checksum = sources.with_suffix(sources.suffix + ".sha256")
     if sha(sources) != checksum.read_text().split()[0]:
         raise RuntimeError("Source bundle changed")
-    notes = """Подписанные APK с R8: arm64-v8a для современных телефонов, armeabi-v7a для 32-битного Android, x86_64 и универсальный APK. Встроенное обновление автоматически выбирает архитектуру устройства; старые загрузчики продолжают получать универсальный файл.
+    notes = """Подписанные APK с R8: arm64-v8a для современных телефонов, armeabi-v7a для 32-битного Android, x86_64 и универсальный APK. Встроенное обновление автоматически выбирает архитектуру устройства; старые A2-клиенты получают переходный релиз через прежний канал; новый канал поддерживает стабильное версионирование.
 
 Кнопка главного экрана переименована в «Выбрать файл». Поддерживаются PDF, фото, DOCX, DOC, XLS и XLSX. Документы Office преобразуются локально через LibreOffice; абсолютное совпадение с Microsoft Office не гарантируется, физическая печать Office ещё требует аппаратной приёмки.
 

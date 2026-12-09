@@ -17,7 +17,6 @@ APPID = "com.cryonum.captusbprint"
 BRANCH = "updates"
 PATH = "updates/android.json"
 V2_PATH = "updates/android-v2.json"
-TAG_PATTERN = r"v0\.1\.0-a2-signed\.build\.([1-9][0-9]{0,8})"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -44,7 +43,7 @@ def manifest_from_apk(release, badging, certificate, expected):
             or "sdkVersion:'29'" not in badging or certificate != expected):
         raise ValueError("APK identity, signature or version differs")
     url = f"https://github.com/{REPO}/releases/tag/{release['tag_name']}"
-    if release["html_url"] != url:
+    if release["html_url"] not in (url, url.replace("+", "%2B")):
         raise ValueError("Wrong release URL")
     return {"schemaVersion": 1 if is_legacy(name) else 2, "platform": "android", "channel": "experimental", "applicationId": APPID,
             "release": {"versionCode": int(metadata[2]), "versionName": name, "minSdk": 29,

@@ -49,6 +49,8 @@ public final class UpdateManifest {
         int sdk = integer(release.get("minSdk"), 1, 10000);
         String name = string(release.get("versionName"), 40);
         if (schema == 1 && !UpdateUrls.isLegacy(name)) throw invalid();
+        if (schema == 2 && UpdateUrls.isLegacy(name) &&
+                code != 1000 + Integer.parseInt(name.substring(name.lastIndexOf('.') + 1))) throw invalid();
         UpdateUrls.tag(name, code);
         String url = string(release.get("releaseUrl"), 300);
         if (!UpdateUrls.release(url).getRawPath().equals("/alcovaibe/capt-usb-print/releases/tag/" + UpdateUrls.tag(name, code))) throw invalid();
