@@ -1,7 +1,6 @@
 package com.cryonum.captusbprint
 
 import android.content.Context
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
@@ -19,10 +18,8 @@ import kotlin.math.roundToInt
 /** Display-only card. The preview never submits print or USB commands. */
 internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private val dark = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK ==
-        Configuration.UI_MODE_NIGHT_YES
-    private val inkColor = if (dark) Color.WHITE else Color.rgb(29, 36, 49)
-    private val muted = if (dark) Color.rgb(187, 196, 210) else Color.rgb(85, 96, 112)
+    private val inkColor = context.getColor(R.color.ui_ink)
+    private val muted = context.getColor(R.color.ui_muted)
     private val image = ImageView(context).apply {
         adjustViewBounds = true
         scaleType = ImageView.ScaleType.FIT_CENTER
@@ -60,15 +57,15 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         visibility = View.GONE
         setPadding(dp(14), dp(14), dp(14), dp(12))
         background = GradientDrawable().apply {
-            setColor(if (dark) Color.rgb(39, 43, 52) else Color.rgb(246, 247, 250))
-            cornerRadius = dp(18).toFloat()
+            setColor(context.getColor(R.color.ui_surface))
+            cornerRadius = dp(8).toFloat()
         }
         addView(TextView(context).apply {
             setText(R.string.preview_title)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(this@DocumentPreviewPanel.inkColor)
-            letterSpacing = 0.08f
+            letterSpacing = 0f
         })
         addView(TextView(context).apply {
             setText(R.string.preview_local)
@@ -79,11 +76,11 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         val canvas = FrameLayout(context).apply {
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
-                setColor(if (dark) Color.rgb(25, 28, 34) else Color.rgb(227, 230, 236))
-                cornerRadius = dp(12).toFloat()
+                setColor(context.getColor(R.color.ui_background))
+                cornerRadius = dp(4).toFloat()
             }
         }
-        image.elevation = dp(3).toFloat()
+        image.elevation = 0f
         canvas.addView(image, FrameLayout.LayoutParams(-1, dp(420), Gravity.CENTER))
         canvas.addView(spinner, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
         canvas.addView(state, FrameLayout.LayoutParams(-1, -2,

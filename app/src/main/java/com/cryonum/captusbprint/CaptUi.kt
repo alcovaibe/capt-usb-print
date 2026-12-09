@@ -65,7 +65,7 @@ internal object CaptUi {
         button.setTextColor(ColorStateList(states, intArrayOf(muted, ink)))
         button.stateListAnimator = null
         button.elevation = 0f
-        button.isAllCaps = false
+        button.setAllCaps(false)
         button.textSize = 14f
         button.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         button.minHeight = dp(c, 48)

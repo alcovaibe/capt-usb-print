@@ -14,6 +14,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.cryonum.captusbprint.R
+import com.cryonum.captusbprint.CaptUi
 import com.cryonum.captusbprint.MainActivity
 import com.cryonum.captusbprint.printservice.CanonUsbAvailability
 
@@ -24,23 +25,30 @@ class PrintQueueActivity : Activity() {
     private val listener: () -> Unit = { if (!isDestroyed && !isFinishing) render() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        CaptUi.systemBars(window, this)
         PrintQueueRuntime.initialize(this)
-        jobs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24, 24, 24, 24) }
-        val scroll = ScrollView(this).apply { addView(jobs) }
+        val inset = CaptUi.dp(this, 16)
+        jobs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(jobs) }
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom); insets
         }
         setContentView(scroll)
+        ViewCompat.requestApplyInsets(scroll)
     }
     override fun onStart() { super.onStart(); PrintQueueRuntime.addListener(listener); render() }
     override fun onResume() { super.onResume(); render() }
     override fun onStop() { PrintQueueRuntime.removeListener(listener); super.onStop() }
     private fun render() {
         jobs.removeAllViews()
-        jobs.addView(TextView(this).apply { text = getString(R.string.queue_title); textSize = 22f })
-        jobs.addView(TextView(this).apply { text = getString(R.string.queue_explanation) })
+        jobs.addView(CaptUi.title(this, R.string.queue_title))
+        jobs.addView(TextView(this).apply {
+            setText(R.string.queue_explanation)
+            textSize = 14f
+            setTextColor(CaptUi.color(this@PrintQueueActivity, R.color.ui_muted))
+            setPadding(0, 0, 0, CaptUi.dp(this@PrintQueueActivity, 12))
+        })
         val records = PrintQueueRuntime.snapshot()
         val maintenance = PrintQueueRuntime.maintenanceState()
         val busy = PrintQueueRuntime.isMaintenanceBusy()
@@ -59,6 +67,7 @@ class PrintQueueActivity : Activity() {
             })
             jobs.addView(Button(this).apply {
                 setText(R.string.queue_open_usb)
+                CaptUi.button(this, primary = true, icon = R.drawable.ui_ic_usb)
                 isEnabled = !busy
                 setOnClickListener {
                     startActivity(Intent(this@PrintQueueActivity, MainActivity::class.java))
@@ -104,15 +113,51 @@ class PrintQueueActivity : Activity() {
                 }
             })
         }
+        jobs.addView(TextView(this).apply {
+            setText(R.string.ui_queue_jobs)
+            CaptUi.section(this)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        })
         if (records.isEmpty()) jobs.addView(TextView(this).apply { setText(R.string.queue_empty) })
         records.asReversed().forEach { record ->
-            jobs.addView(TextView(this).apply {
-                text = getString(R.string.queue_item, record.id.toString().takeLast(6),
-                    if (record.format == "SYSTEM_PDF") getString(R.string.system_pdf_format) else record.format,
-                    phase(record.phase), record.confirmed, record.sheets) +
-                    (record.failure?.let { "\n" + getString(R.string.queue_failure, failure(it)) } ?: "")
-                textSize = 16f; setPadding(0, 24, 0, 8); setTextIsSelectable(true)
+            val c = this
+            val row = LinearLayout(c).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, CaptUi.dp(c, 12), 0, CaptUi.dp(c, 12))
+            }
+            val icon = ImageView(c).apply {
+                setImageResource(R.drawable.ui_ic_file)
+                imageTintList = android.content.res.ColorStateList.valueOf(CaptUi.color(c, R.color.ui_muted))
+                importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            row.addView(icon, LinearLayout.LayoutParams(CaptUi.dp(c, 24), CaptUi.dp(c, 24)).apply { marginEnd = CaptUi.dp(c, 12) })
+            val detail = LinearLayout(c).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(c).apply {
+                    text = getString(R.string.ui_queue_job, record.id.toString().takeLast(6),
+                        if (record.format == "SYSTEM_PDF") getString(R.string.system_pdf_format) else record.format)
+                    textSize = 15f
+                    setTypeface(typeface, android.graphics.Typeface.BOLD)
+                    setTextIsSelectable(true)
+                })
+                addView(TextView(c).apply {
+                    text = phase(record.phase) +
+                        (record.failure?.let { "\n" + getString(R.string.queue_failure, failure(it)) } ?: "")
+                    textSize = 13f
+                    setTextColor(CaptUi.color(c, R.color.ui_muted))
+                    setTextIsSelectable(true)
+                })
+            }
+            row.addView(detail, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(TextView(c).apply {
+                text = getString(R.string.ui_queue_count, record.confirmed, record.sheets)
+                contentDescription = getString(R.string.queue_progress, record.confirmed, record.sheets)
+                textSize = 14f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(CaptUi.dp(c, 12), 0, 0, 0)
             })
+            jobs.addView(row)
             if (record.phase == QueuePhase.WAITING_PAPER) {
                 jobs.addView(TextView(this).apply { setText(R.string.queue_paper_help) })
                 jobs.addView(Button(this).apply {
@@ -139,9 +184,11 @@ class PrintQueueActivity : Activity() {
                     }
                 }
             })
+            CaptUi.divider(jobs)
         }
         jobs.addView(Button(this).apply {
             setText(R.string.queue_share_reports)
+            CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
             isEnabled = !exporting
             setOnClickListener { shareAllReports() }
         })

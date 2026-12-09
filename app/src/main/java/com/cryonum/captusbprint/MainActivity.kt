@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var updatePanel: UpdatePanel
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var status: TextView
+    private lateinit var connectionTitle: TextView
     private lateinit var devices: LinearLayout
     private var currentReport: String = ""
     private var lastSnapshot: UsbSnapshot? = null
@@ -107,6 +108,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CaptUi.systemBars(window, this)
         updateSession = lastNonConfigurationInstance as? UpdateSession ?: UpdateSession(applicationContext)
         updatePanel = UpdatePanel(this, updateSession)
         restoreDiagnosticEvents()
@@ -114,33 +116,75 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(24))
         }
-        status = text(getString(R.string.permission_not_requested))
-        content.addView(status)
-        content.addView(button(getString(R.string.refresh)) {
+        content.addView(CaptUi.title(this, R.string.app_name, back = false))
+        val connection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = CaptUi.surface(this@MainActivity)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        connectionTitle = text(getString(R.string.ui_usb_checking)).apply {
+            textSize = 17f
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        status = text(getString(R.string.permission_not_requested)).apply {
+            textSize = 14f
+            setTextColor(CaptUi.color(this@MainActivity, R.color.ui_muted))
+        }
+        connection.addView(connectionTitle)
+        connection.addView(status)
+        content.addView(connection, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        fun menuAction(title: Int, icon: Int, selected: Boolean = false, click: () -> Unit) {
+            content.addView(button(getString(title), click).apply {
+                CaptUi.button(this, flat = !selected, selected = selected, icon = icon)
+            }, LinearLayout.LayoutParams(-1, -2))
+            if (!selected) CaptUi.divider(content)
+        }
+        menuAction(R.string.document_pick, R.drawable.ui_ic_file, selected = true) {
+            startActivity(Intent(this, DocumentActivity::class.java))
+        }
+        menuAction(R.string.refresh, R.drawable.ui_ic_usb) {
             recordEvent("RefreshUsb", "requested", "User requested USB rescan")
             refresh()
-        })
-        content.addView(button(getString(R.string.document_pick)) {
-            startActivity(Intent(this, DocumentActivity::class.java))
-        })
-        content.addView(button(getString(R.string.system_settings)) {
+        }
+        menuAction(R.string.system_settings, R.drawable.ui_ic_printer) {
             runCatching { startActivity(Intent(android.provider.Settings.ACTION_PRINT_SETTINGS)) }
                 .onFailure { Toast.makeText(this, R.string.system_settings_unavailable, Toast.LENGTH_LONG).show() }
-        })
-        content.addView(button(getString(R.string.queue_title)) {
+        }
+        menuAction(R.string.queue_title, R.drawable.ui_ic_queue) {
             startActivity(Intent(this, com.cryonum.captusbprint.queue.PrintQueueActivity::class.java))
-        })
-        content.addView(button(getString(R.string.share_report)) { shareReport() })
+        }
+        menuAction(R.string.share_report, R.drawable.ui_ic_share) { shareReport() }
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(devices)
         val scrolling = ScrollView(this).apply {
             isFillViewport = true
             addView(content)
         }
+        val updateBar = FrameLayout(this).apply {
+            background = CaptUi.surface(this@MainActivity)
+            val summary = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), 0, dp(8), 0)
+                addView(TextView(this@MainActivity).apply {
+                    setText(R.string.updates_check)
+                    textSize = 14f
+                    setTextColor(CaptUi.color(this@MainActivity, R.color.ui_ink))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = BuildConfig.VERSION_NAME
+                    textSize = 12f
+                    setTextColor(CaptUi.color(this@MainActivity, R.color.ui_muted))
+                })
+                setOnClickListener { updatePanel.check() }
+            }
+            addView(summary, FrameLayout.LayoutParams(-1, -1).apply { marginEnd = dp(56) })
+            addView(updatePanel.view, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.END or Gravity.CENTER_VERTICAL))
+        }
         val root = FrameLayout(this).apply {
             addView(scrolling, FrameLayout.LayoutParams(-1, -1))
-            addView(updatePanel.view, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.BOTTOM or Gravity.RIGHT).apply {
-                rightMargin = dp(12); bottomMargin = dp(8)
+            addView(updateBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply {
+                leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(8)
             })
         }
         root.setOnApplyWindowInsetsListener { _, insets ->
@@ -150,9 +194,11 @@ class MainActivity : Activity() {
                 )
                 content.setPadding(dp(16) + safe.left, dp(16) + safe.top,
                     dp(16) + safe.right, dp(80) + safe.bottom)
-                (updatePanel.view.layoutParams as FrameLayout.LayoutParams).apply {
-                    rightMargin = dp(12) + safe.right; bottomMargin = dp(8) + safe.bottom
-                }.also { updatePanel.view.layoutParams = it }
+                (updateBar.layoutParams as FrameLayout.LayoutParams).apply {
+                    leftMargin = dp(16) + safe.left
+                    rightMargin = dp(16) + safe.right
+                    bottomMargin = dp(8) + safe.bottom
+                }.also { updateBar.layoutParams = it }
             } else {
                 @Suppress("DEPRECATION")
                 content.setPadding(dp(16) + insets.systemWindowInsetLeft,
@@ -160,10 +206,11 @@ class MainActivity : Activity() {
                     dp(16) + insets.systemWindowInsetRight,
                     dp(80) + insets.systemWindowInsetBottom)
                 @Suppress("DEPRECATION")
-                (updatePanel.view.layoutParams as FrameLayout.LayoutParams).apply {
-                    rightMargin = dp(12) + insets.systemWindowInsetRight
+                (updateBar.layoutParams as FrameLayout.LayoutParams).apply {
+                    leftMargin = dp(16) + insets.systemWindowInsetLeft
+                    rightMargin = dp(16) + insets.systemWindowInsetRight
                     bottomMargin = dp(8) + insets.systemWindowInsetBottom
-                }.also { updatePanel.view.layoutParams = it }
+                }.also { updateBar.layoutParams = it }
             }
             insets
         }
@@ -260,6 +307,14 @@ class MainActivity : Activity() {
             "\nUSB permission event in current session: " + PermissionEvents.outcome +
             "\nCurrent USB permission state is listed per device above.\n"
         val knownCapt = snapshot.devices.firstOrNull { it.profile?.protocolFamily == "CAPT" }
+        connectionTitle.setText(when {
+            knownCapt?.permissionGranted == true -> R.string.ui_usb_ready
+            knownCapt != null -> R.string.ui_usb_permission
+            snapshot.devices.isEmpty() -> R.string.ui_usb_disconnected
+            else -> R.string.ui_usb_other
+        })
+        connectionTitle.setTextColor(CaptUi.color(this, if (snapshot.devices.isEmpty())
+            R.color.ui_error else R.color.ui_ink))
         status.text = if (knownCapt?.permissionGranted == true) {
             getString(R.string.permission_granted)
         } else {
@@ -268,8 +323,11 @@ class MainActivity : Activity() {
         saveDiagnosticSnapshot()
         devices.removeAllViews()
         if (snapshot.devices.isEmpty()) {
-            devices.addView(text(getString(R.string.no_devices)))
-            devices.addView(text(getString(R.string.no_devices_hint)).apply { textSize = 14f })
+            devices.addView(text(getString(R.string.no_devices_hint)).apply {
+                textSize = 14f
+                setTextColor(CaptUi.color(this@MainActivity, R.color.ui_muted))
+                setPadding(0, dp(16), 0, dp(12))
+            })
         }
         snapshot.devices.forEach { row ->
             val card = LinearLayout(this).apply {

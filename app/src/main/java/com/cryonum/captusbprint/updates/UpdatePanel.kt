@@ -65,6 +65,7 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
         view.addView(button, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
         view.addView(spinner, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
     }
+    fun check() { if (button.isEnabled) controller.check() }
     fun resume() {
         active = true
         installing = false
@@ -108,7 +109,7 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             setPadding(dp(24), dp(24), dp(24), dp(24))
             background = GradientDrawable().apply {
                 setColor(color(android.R.attr.colorBackground))
-                cornerRadii = floatArrayOf(dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), 0f, 0f, 0f, 0f)
+                cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
             }
         }
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -186,6 +187,12 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             window?.setGravity(Gravity.BOTTOM)
             show()
             window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            @Suppress("DEPRECATION")
+            window?.navigationBarColor = color(android.R.attr.colorBackground)
+            window?.let { w ->
+                androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightNavigationBars =
+                    (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
         }
     }
     private fun updateProgress(state: UpdateUiState) {

@@ -17,6 +17,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.cryonum.captusbprint.DocumentPreviewPanel
+import com.cryonum.captusbprint.CaptUi
 import com.cryonum.captusbprint.R
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.core.Orientation
@@ -83,10 +84,11 @@ internal abstract class OfficePreviewActivity : Activity() {
             return
         }
         restored = savedInstanceState
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,24,24,24) }
+        CaptUi.systemBars(window, this)
+        val inset = CaptUi.dp(this, 16)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
         fun text(res: Int) = TextView(this).apply { setText(res); textSize = 16f; body.addView(this) }
-        text(R.string.office_title)
+        body.addView(CaptUi.title(this, R.string.office_title))
         text(sourceDescription)
         message = text(R.string.document_loading).apply { tag = "office-status" }
         sheetRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "office-sheets" }
@@ -140,11 +142,13 @@ internal abstract class OfficePreviewActivity : Activity() {
             setOnCheckedChangeListener { _, _ -> updateActions() }
         }
         body.addView(acknowledge)
-        print = Button(this).apply { setText(R.string.document_print); tag = "office-print"; setOnClickListener { confirmPrint() } }
+        print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); tag = "office-print"; setOnClickListener { confirmPrint() } }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(ScrollView(this@OfficePreviewActivity).apply { addView(body) }, LinearLayout.LayoutParams(-1,0,1f))
-            addView(print)
+            addView(print, LinearLayout.LayoutParams(-1, -2).apply {
+                marginStart = inset; marginEnd = inset; bottomMargin = CaptUi.dp(this@OfficePreviewActivity, 8)
+            })
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
