@@ -54,6 +54,20 @@ class FeedTests(unittest.TestCase):
         self.assertEqual("0.1.0-a2.150", result["versionName"])
         self.assertEqual(29, result["minSdk"])
 
+    def test_semantic_release_and_verified_asset_sizes(self):
+        release = self.release(282)
+        release["tag_name"] = "v0.1.2+build.282"
+        release["html_url"] = f"https://github.com/{feed.REPO}/releases/tag/{release['tag_name']}"
+        candidate = feed.manifest_from_apk(release, self.badging(282).replace("0.1.0-a2.282", "0.1.2"), "a"*64, "a"*64)
+        self.assertEqual(1282, candidate["release"]["versionCode"])
+        self.assertEqual(2, candidate["schemaVersion"])
+        sizes = {variant: {"size": 20000} for variant in VARIANTS}
+        modern = feed.modern_feed(candidate, sizes)
+        self.assertEqual(20000, modern["release"]["assetSizes"]["arm64-v8a"])
+        self.assertEqual(modern, feed.merge_feed(modern, modern))
+        with self.assertRaises(ValueError):
+            feed.modern_feed(candidate, {"universal": {"size": 20000}})
+
     def test_wrong_signature_package_debug_sdk_or_version_never_publishes(self):
         bad = self.badging()
         for text in [bad.replace(feed.APPID, feed.APPID+".debug"), bad+"application-debuggable\n",
@@ -126,8 +140,12 @@ class FeedTests(unittest.TestCase):
                     if endpoint == "releases/1": return release
                     raise AssertionError("Unexpected publication: " + endpoint)
                 previous = {"content": base64.b64encode(json.dumps(self.candidate()).encode()).decode()}
+                by_variant = {variant: {"size": len(payloads[asset_name(150, variant)])} for variant in variants}
+                modern_previous = {"content": base64.b64encode(json.dumps(feed.modern_feed(self.candidate(), by_variant)).encode()).decode()}
+                def read_optional(endpoint):
+                    return modern_previous if "android-v2.json" in endpoint else previous
                 with patch.dict(os.environ, environment), patch.object(feed, "call", side_effect=call), \
-                        patch.object(feed, "api", side_effect=api), patch.object(feed, "read_optional", return_value=previous), \
+                        patch.object(feed, "api", side_effect=api), patch.object(feed, "read_optional", side_effect=read_optional), \
                         contextlib.redirect_stdout(io.StringIO()):
                     if mode in ("legacy", "split"):
                         feed.publish()
