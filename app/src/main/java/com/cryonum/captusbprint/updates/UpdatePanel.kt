@@ -65,6 +65,7 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
         view.addView(button, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.CENTER))
         view.addView(spinner, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER))
     }
+    fun check() { if (button.isEnabled) controller.check() }
     fun resume() {
         active = true
         installing = false
@@ -108,7 +109,7 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             setPadding(dp(24), dp(24), dp(24), dp(24))
             background = GradientDrawable().apply {
                 setColor(color(android.R.attr.colorBackground))
-                cornerRadii = floatArrayOf(dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), dp(32).toFloat(), 0f, 0f, 0f, 0f)
+                cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f)
             }
         }
         val content = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
@@ -186,6 +187,16 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             window?.setGravity(Gravity.BOTTOM)
             show()
             window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            window?.let { w ->
+                com.cryonum.captusbprint.CaptUi.systemBars(w, activity)
+                androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(sheet) { view, insets ->
+                    val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars() or
+                        androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                    view.setPadding(dp(24) + safe.left, dp(24), dp(24) + safe.right, dp(24) + safe.bottom)
+                    insets
+                }
+                androidx.core.view.ViewCompat.requestApplyInsets(sheet)
+            }
         }
     }
     private fun updateProgress(state: UpdateUiState) {

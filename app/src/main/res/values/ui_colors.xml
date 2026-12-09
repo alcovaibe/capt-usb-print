@@ -1,0 +1,12 @@
+<resources>
+    <color name="ui_background">#FAFAFC</color>
+    <color name="ui_surface">#EEF0F4</color>
+    <color name="ui_ink">#171B22</color>
+    <color name="ui_muted">#555D68</color>
+    <color name="ui_divider">#DADFE6</color>
+    <color name="ui_primary">#155AB5</color>
+    <color name="ui_on_primary">#FFFFFF</color>
+    <color name="ui_selected">#DCE8FA</color>
+    <color name="ui_on_selected">#164C94</color>
+    <color name="ui_error">#A32626</color>
+</resources>

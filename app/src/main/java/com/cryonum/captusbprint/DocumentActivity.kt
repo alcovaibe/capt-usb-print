@@ -63,12 +63,14 @@ class DocumentActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         restoring = savedInstanceState
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,24,24,24) }
-        fun label(res: Int) { layout.addView(TextView(this).apply { setText(res); textSize = 16f }) }
-        label(R.string.document_title)
+        CaptUi.systemBars(window, this)
+        val inset = CaptUi.dp(this, 16)
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
+        fun label(res: Int) { layout.addView(TextView(this).apply { setText(res); CaptUi.section(this) }) }
+        layout.addView(CaptUi.title(this, R.string.document_title))
         pick = Button(this).apply {
             setText(R.string.document_pick)
+            CaptUi.button(this, selected = true, icon = R.drawable.ui_ic_file)
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
@@ -93,6 +95,7 @@ class DocumentActivity : Activity() {
         layout.addView(cancelImport)
         layout.addView(Button(this).apply {
             setText(R.string.queue_title)
+            CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_queue)
             setOnClickListener { startActivity(Intent(this@DocumentActivity, PrintQueueActivity::class.java)) }
         })
         message = TextView(this).apply { setText(R.string.document_pick_hint); setTextIsSelectable(true) }
@@ -126,7 +129,7 @@ class DocumentActivity : Activity() {
         rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         status = TextView(this).apply { setTextIsSelectable(true) }
         layout.addView(status)
-        print = Button(this).apply { setText(R.string.document_print); setOnClickListener { confirmPrint() } }
+        print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); setOnClickListener { confirmPrint() } }
         testPrint = Button(this).apply {
             setText(R.string.document_test_print)
             setOnClickListener { confirmTestPrint() }
@@ -140,12 +143,13 @@ class DocumentActivity : Activity() {
         }
         layout.addView(Button(this).apply {
             setText(R.string.document_report)
+            CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
             setOnClickListener { sharePdfReport() }
         })
-        val scroll = ScrollView(this).apply { addView(layout) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(layout) }
         printActions = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 0, 24, 16)
+            setPadding(inset, 0, inset, CaptUi.dp(this@DocumentActivity, 8))
             addView(print); addView(testPrint); addView(cancelTestPrint)
         }
         val root = LinearLayout(this).apply {

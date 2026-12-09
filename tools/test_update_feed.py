@@ -32,6 +32,63 @@ class FeedTests(unittest.TestCase):
     def candidate(self, build=150):
         return feed.manifest_from_apk(self.release(build), self.badging(build), "a"*64, "a"*64)
 
+    def trusted_run(self, build=150, **overrides):
+        run = {"id": 123, "run_attempt": 1, "path": feed.RELEASE_WORKFLOW,
+               "repository": {"full_name": feed.REPO}, "head_repository": {"full_name": feed.REPO},
+               "head_sha": "a" * 40, "head_branch": "main", "run_number": build,
+               "event": "push", "status": "completed", "conclusion": "success"}
+        return dict(run, **overrides)
+
+    def signed_jobs(self, **overrides):
+        job = {"name": feed.SIGNED_JOB, "run_id": 123, "status": "completed",
+               "conclusion": "success", "steps": [
+                   {"name": name, "status": "completed", "conclusion": "success"}
+                   for name in sorted(feed.REQUIRED_STEPS)]}
+        return {"jobs": [dict(job, **overrides)]}
+
+    def test_trigger_run_id_bypasses_eventually_consistent_search(self):
+        def api(endpoint):
+            if endpoint == "actions/runs/123": return self.trusted_run()
+            if endpoint == "actions/runs/123/attempts/1/jobs?per_page=100": return self.signed_jobs()
+            raise AssertionError(endpoint)
+        with patch.dict(os.environ, {"RELEASE_RUN_ID": "123"}), patch.object(feed, "api", side_effect=api):
+            feed.verify_release_provenance("a" * 40, 150)
+
+    def test_manual_search_retries_until_run_is_indexed(self):
+        queries = []
+        def api(endpoint):
+            if endpoint.startswith("actions/workflows/"):
+                self.assertNotIn("status=", endpoint)
+                queries.append(endpoint)
+                return {"workflow_runs": [] if len(queries) == 1 else [self.trusted_run()]}
+            if endpoint == "actions/runs/123": return self.trusted_run()
+            if endpoint == "actions/runs/123/attempts/1/jobs?per_page=100": return self.signed_jobs()
+            raise AssertionError(endpoint)
+        with patch.dict(os.environ, {"RELEASE_RUN_ID": ""}), patch.object(feed, "api", side_effect=api), \
+                patch.object(feed, "RETRY_DELAYS", (0, 5)), patch.object(feed.time, "sleep") as sleep:
+            feed.verify_release_provenance("a" * 40, 150)
+            self.assertEqual(2, len(queries))
+            sleep.assert_called_once_with(5)
+
+    def test_wrong_run_identity_or_skipped_publication_never_authorizes(self):
+        for overrides in ({"head_sha": "b" * 40}, {"run_number": 151}, {"head_branch": "other"},
+                          {"event": "pull_request"}, {"path": ".github/workflows/other.yml"},
+                          {"repository": {"full_name": "other/repo"}},
+                          {"head_repository": {"full_name": "other/repo"}},
+                          {"conclusion": "failure"}, {"status": "in_progress"}):
+            self.assertFalse(feed.trusted_release_run(self.trusted_run(**overrides), "a" * 40, 150))
+        for jobs in (self.signed_jobs(conclusion="skipped"), self.signed_jobs(steps=[]),
+                     self.signed_jobs(run_id=999)):
+            def api(endpoint):
+                if endpoint == "actions/runs/123": return self.trusted_run()
+                if endpoint.startswith("actions/workflows/"): return {"workflow_runs": [self.trusted_run()]}
+                if endpoint.startswith("actions/runs/123/attempts/"): return jobs
+                raise AssertionError(endpoint)
+            with patch.dict(os.environ, {"RELEASE_RUN_ID": "123"}), patch.object(feed, "api", side_effect=api), \
+                    patch.object(feed, "RETRY_DELAYS", (0,)):
+                with self.assertRaises(RuntimeError):
+                    feed.verify_release_provenance("a" * 40, 150)
+
     def test_content_write_uses_put_and_ref_creation_uses_post(self):
         with patch.object(feed.subprocess, "run", return_value=SimpleNamespace(stdout="{}")) as run:
             feed.api("contents/updates/android.json", {"content": "e30="}, method="PUT")
@@ -100,7 +157,8 @@ class FeedTests(unittest.TestCase):
 
     def test_publication_verifies_every_variant_and_rejects_one_bad_apk(self):
         expected = (feed.ROOT / "config/release-certificate.sha256").read_text().strip()
-        environment = {"GITHUB_REPOSITORY": feed.REPO, "GITHUB_REF": "refs/heads/main", "ANDROID_HOME": "/sdk"}
+        environment = {"GITHUB_REPOSITORY": feed.REPO, "GITHUB_REF": "refs/heads/main", "ANDROID_HOME": "/sdk",
+                       "RELEASE_RUN_ID": "123"}
         for mode in ("legacy", "split", "digest", "signature", "layout", "version"):
             with self.subTest(mode=mode):
                 variants = ["universal"] if mode == "legacy" else VARIANTS
@@ -135,8 +193,8 @@ class FeedTests(unittest.TestCase):
                     raise AssertionError(args)
                 def api(endpoint, *args, **kwargs):
                     if endpoint.startswith("commits/"): return {"sha": "a" * 40}
-                    if endpoint.startswith("actions/"):
-                        return {"workflow_runs": [{"conclusion": "success", "head_branch": "main", "event": "push"}]}
+                    if endpoint == "actions/runs/123": return self.trusted_run()
+                    if endpoint == "actions/runs/123/attempts/1/jobs?per_page=100": return self.signed_jobs()
                     if endpoint == "releases/1": return release
                     raise AssertionError("Unexpected publication: " + endpoint)
                 previous = {"content": base64.b64encode(json.dumps(self.candidate()).encode()).decode()}

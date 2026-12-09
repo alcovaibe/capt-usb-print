@@ -26,7 +26,7 @@
     <string name="probe_capt_failed">Запрос CAPT не выполнен: %1$s</string>
     <string name="probe_capt_unknown_error">неизвестная ошибка</string>
     <string name="refresh">Обновить список USB</string>
-    <string name="share_report">Поделиться JSON-ответом</string>
+    <string name="share_report">Экспорт JSON-отчёта</string>
     <string name="share_title">Поделиться JSON-отчётом</string>
     <string name="permission_request">Запросить доступ USB</string>
     <string name="permission_granted">Разрешение USB предоставлено</string>
@@ -60,14 +60,14 @@
     <string name="queue_cancelled">Отменено; уже принятый лист мог выйти</string>
     <string name="queue_error">Задание остановлено с ошибкой</string>
     <string name="queue_unknown">Исход неизвестен; возможна частичная печать</string>
-    <string name="document_print">Добавить документ в очередь печати</string>
+    <string name="document_print">В очередь печати</string>
     <string name="document_test_print">Тестовая печать PDF — один лист</string>
     <string name="document_test_action">Напечатать один лист</string>
     <string name="document_test_confirm">Напечатать текущую PDF-страницу %1$d прежним экспериментальным способом? Книжный A4, одна копия. Будут отправлены реальные команды принтеру. При выходе с экрана запрашивается отмена; принятый лист может выйти. Автоматического повтора нет.</string>
     <string name="document_test_preparing">Подготовка одной PDF-страницы перед тестовой печатью…</string>
     <string name="document_test_queue_busy">Сначала заверши или отмени ожидающие задания очереди. Тестовая PDF-печать запускается отдельно.</string>
     <string name="document_test_failed">Тестовая попытка прервана. Проверь принтер и последний JSON перед повтором.</string>
-    <string name="queue_share_reports">Поделиться общим JSON-отчётом печати</string>
+    <string name="queue_share_reports">Экспорт JSON-отчёта</string>
     <string name="document_print_confirm">Напечатать %1$d листов A4, копий: %2$d, исходные страницы: %3$s?
 Ориентация: %4$s. Поворот содержимого: %5$d°. Каждое задание отправляется один раз.</string>
     <string name="document_print_action">Добавить и напечатать</string>
@@ -77,8 +77,8 @@
     <string name="document_enqueuing">Сохраняем приватную копию для очереди…</string>
     <string name="document_enqueue_failed">Не удалось добавить задание (%1$s). Проверь свободное место. Команды печати для него не отправлялись.</string>
     <string name="document_queued">Задание добавлено в очередь. После закрытия документа печать управляется службой; прогресс и отмена доступны в очереди.</string>
-    <string name="document_portrait">книжная</string>
-    <string name="document_landscape">альбомная</string>
+    <string name="document_portrait">Книжная</string>
+    <string name="document_landscape">Альбомная</string>
     <string name="document_title">Документ и параметры печати</string>
     <string name="document_description">PDF, JPEG и PNG обрабатываются локально. Предпросмотр показывает чёрно-белый печатный растр. A4, вписывание с программным отступом около 11 мм; точность полей требует проверки отпечатка.</string>
     <string name="document_pick">Выбрать файл</string>
@@ -123,7 +123,7 @@
     <string name="preview_loading">Готовим печатный растр страницы…</string>
     <string name="preview_page">Страница %1$d из %2$d</string>
     <string name="system_service_name">CAPT USB Print</string>
-    <string name="system_settings">Настроить системную печать Android</string>
+    <string name="system_settings">Системная печать Android</string>
     <string name="system_settings_unavailable">Системный экран настройки печати недоступен.</string>
     <string name="system_setup_help">Для печати из других приложений включите службу CAPT USB Print в системных настройках печати. Подключите один Canon LBP2900 и выдайте USB-разрешение кнопкой ниже. Затем выберите его через «Печать» в приложении с документом. Служба работает офлайн; её можно отключить в тех же настройках.</string>
     <string name="system_usb_missing">Подключите и включите Canon LBP2900 по USB.</string>
@@ -141,7 +141,7 @@
     <string name="system_cancelling">Остановка новых отправок… Уже принятый лист может выйти.</string>
     <string name="system_report">Поделиться JSON системной печати</string>
     <string name="system_pdf_format">Системная печать (PDF)</string>
-    <string name="queue_open_usb">Открыть подключение USB и выдать разрешение</string>
+    <string name="queue_open_usb">Подключить принтер</string>
     <string name="queue_clear_all">Очистить очередь и принтер</string>
     <string name="queue_clear_confirm">Остановить активную печать, удалить все задания и очистить буфер принтера? Уже принятый лист может выйти. Без USB очистку принтера подтвердить нельзя.</string>
     <string name="queue_clear_busy">Останавливаем отправку и проверяем очистку принтера…</string>
@@ -156,5 +156,17 @@
     <string name="queue_paper_not_ready">Принтер ещё не сообщил готовность к продолжению. Проверьте загрузку бумаги и снова нажмите «Продолжить».</string>
     <string name="queue_paper_boundary_unknown">Не удалось точно определить последний вышедший лист. Проверьте отпечатки; продолжение этого задания запрещено</string>
     <string name="queue_resume_source_invalid">Сохранённые страницы повреждены или недоступны. Повторно выберите только оставшийся диапазон</string>
+    <string name="ui_back">Назад</string>
+    <string name="ui_usb_checking">Проверка USB</string>
+    <string name="ui_usb_ready">Принтер подключён</string>
+    <string name="ui_usb_permission">Требуется разрешение USB</string>
+    <string name="ui_usb_disconnected">Принтер не подключён</string>
+    <string name="ui_usb_other">USB-устройство обнаружено</string>
+    <string name="ui_queue_jobs">Задания печати</string>
+    <string name="ui_queue_job">Задание %1$s · %2$s</string>
+    <string name="ui_queue_count">%1$d / %2$d</string>
+    <string name="ui_usb_scan_error">Не удалось проверить USB</string>
+    <string name="ui_preview_expand">Увеличить предпросмотр</string>
+    <string name="ui_preview_collapse">Уменьшить предпросмотр</string>
 </resources>
 

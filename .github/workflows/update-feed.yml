@@ -5,6 +5,11 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: 'Optional trusted Android release run ID for recovery'
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -20,6 +25,7 @@ jobs:
       actions: read
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASE_RUN_ID: ${{ github.event.workflow_run.id || inputs.release_run_id || '' }}
     steps:
       # Always execute trusted main, never workflow artifacts or PR code.
       - uses: actions/checkout@v4
