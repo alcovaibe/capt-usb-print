@@ -43,7 +43,12 @@ android {
         // Keep CI debug APKs installable over previously tested builds (a2.22 used 1022).
         // The signed-release job supplies the same 1000 + run-number value explicitly.
         versionCode = signedVersionCode ?: ciRunNumber?.let { 1000 + it } ?: 1
-        versionName = if (ciRunNumber != null) "0.1.0-a2.$ciRunNumber" else "0.1.0-a2.local"
+        val configuredVersion = rootProject.file("config/release-version.txt").readText().trim()
+        require(configuredVersion == "legacy" || Regex("(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})").matches(configuredVersion)) {
+            "Expected legacy or MAJOR.MINOR.PATCH"
+        }
+        versionName = if (configuredVersion != "legacy") configuredVersion
+            else if (ciRunNumber != null) "0.1.0-a2.$ciRunNumber" else "0.1.0-a2.local"
         require(versionCode in 1..2_100_000_000) { "Invalid versionCode" }
 
         val revision = providers.environmentVariable("GITHUB_SHA")

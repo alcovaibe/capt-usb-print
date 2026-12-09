@@ -9,13 +9,14 @@ import re
 import subprocess
 import tempfile
 
-from release_apks import MAX_APK_BYTES, release_assets, verify_native_layout
+from release_apks import (MAX_APK_BYTES, release_assets, verify_native_layout, release_identity,
+                          recognized_release, release_tag, is_legacy, VARIANTS)
 
 REPO = "alcovaibe/capt-usb-print"
 APPID = "com.cryonum.captusbprint"
 BRANCH = "updates"
 PATH = "updates/android.json"
-TAG_PATTERN = r"v0\.1\.0-a2-signed\.build\.([1-9][0-9]{0,8})"
+V2_PATH = "updates/android-v2.json"
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -33,20 +34,18 @@ def api(endpoint, data=None, method=None):
 
 
 def manifest_from_apk(release, badging, certificate, expected):
-    match = re.fullmatch(TAG_PATTERN, release["tag_name"])
-    if not match or release["draft"]:
+    if release["draft"]:
         raise ValueError("Expected published signed release")
-    build = int(match[1])
-    name = f"0.1.0-a2.{build}"
+    build, name = release_identity(release["tag_name"])
     metadata = re.search(r"package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging)
     if (not metadata or metadata[1] != APPID or int(metadata[2]) != 1000 + build
             or metadata[3] != name or "application-debuggable" in badging
             or "sdkVersion:'29'" not in badging or certificate != expected):
         raise ValueError("APK identity, signature or version differs")
     url = f"https://github.com/{REPO}/releases/tag/{release['tag_name']}"
-    if release["html_url"] != url:
+    if release["html_url"] not in (url, url.replace("+", "%2B")):
         raise ValueError("Wrong release URL")
-    return {"schemaVersion": 1, "platform": "android", "channel": "experimental", "applicationId": APPID,
+    return {"schemaVersion": 1 if is_legacy(name) else 2, "platform": "android", "channel": "experimental", "applicationId": APPID,
             "release": {"versionCode": int(metadata[2]), "versionName": name, "minSdk": 29,
                         "releaseUrl": url,
                         "notes": {"ru": "Новая подписанная сборка CAPT USB Print.",
@@ -66,14 +65,35 @@ def merge_feed(previous, candidate):
                 or any(not isinstance(s, str) or not s.strip() or len(s) > 1500 for s in old["notes"].values())):
             raise ValueError("Invalid previous release")
         build = old["versionCode"] - 1000
-        if (old["versionName"] != f"0.1.0-a2.{build}" or build < 1
-                or old["releaseUrl"] != f"https://github.com/{REPO}/releases/tag/v0.1.0-a2-signed.build.{build}"):
+        name = old.get("versionName")
+        if not isinstance(name, str) or build < 1:
             raise ValueError("Invalid previous release identity")
+        tag = release_tag(build, name)
+        if old["releaseUrl"] != f"https://github.com/{REPO}/releases/tag/{tag}":
+            raise ValueError("Invalid previous release identity")
+        if candidate["schemaVersion"] == 1 and not is_legacy(name):
+            raise ValueError("Legacy feed cannot contain semantic versions")
+        if candidate["schemaVersion"] == 2:
+            validate_sizes(old.get("assetSizes"), name)
         if old["versionCode"] >= candidate["release"]["versionCode"]:
             if old["versionCode"] == candidate["release"]["versionCode"] and old != candidate["release"]:
                 raise ValueError("Conflicting release for same versionCode")
             return previous
     return candidate
+
+
+def validate_sizes(sizes, version):
+    if (not isinstance(sizes, dict)
+            or (set(sizes) != set(VARIANTS) and not (is_legacy(version) and set(sizes) == {"universal"}))
+            or any(type(n) is not int or not 10000 <= n <= MAX_APK_BYTES for n in sizes.values())):
+        raise ValueError("Invalid verified asset sizes")
+
+
+def modern_feed(candidate, assets):
+    sizes = {variant: asset["size"] for variant, asset in assets.items()}
+    validate_sizes(sizes, candidate["release"]["versionName"])
+    return {**candidate, "schemaVersion": 2,
+            "release": {**candidate["release"], "assetSizes": sizes}}
 
 
 def release_snapshot(release):
@@ -98,13 +118,13 @@ def publish():
     if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise RuntimeError("Publication requires trusted repository main")
     releases = json.loads(call("gh", "api", "--paginate", "--slurp", f"repos/{REPO}/releases?per_page=100"))
-    candidates = [r for page in releases for r in page if re.fullmatch(TAG_PATTERN, r["tag_name"]) and not r["draft"]]
+    candidates = [r for page in releases for r in page if recognized_release(r["tag_name"]) and not r["draft"]]
     if not candidates:
         print("No signed releases to advertise")
         return
-    release = max(candidates, key=lambda r: int(re.fullmatch(TAG_PATTERN, r["tag_name"])[1]))
+    release = max(candidates, key=lambda r: release_identity(r["tag_name"])[0])
     tag = release["tag_name"]
-    build = re.fullmatch(TAG_PATTERN, tag)[1]
+    build, version = release_identity(tag)
     commit = api(f"commits/{tag}")["sha"]
     runs = api(f"actions/workflows/android.yml/runs?head_sha={commit}&status=success&per_page=100")["workflow_runs"]
     if not any(r["conclusion"] == "success" and r["head_branch"] == "main" and r["event"] in {"push", "workflow_dispatch"} for r in runs):
@@ -145,7 +165,15 @@ def publish():
     if ref is None:
         # Separate metadata ref; never write main or create another signed release.
         api("git/refs", {"ref": f"refs/heads/{BRANCH}", "sha": os.environ["GITHUB_SHA"]})
-    entry = read_optional(f"contents/{PATH}?ref={BRANCH}")
+    # Publish the new feed first. Existing A2 clients must keep receiving only A2.
+    # Once semantic releases start, leave the last verified bridge in the v1 feed.
+    publish_feed(V2_PATH, modern_feed(candidate, assets), build)
+    if is_legacy(version):
+        publish_feed(PATH, candidate, build)
+
+
+def publish_feed(path, candidate, build):
+    entry = read_optional(f"contents/{path}?ref={BRANCH}")
     if entry is not None:
         raw = base64.b64decode(entry["content"], validate=False)
         if len(raw) > 16384:
@@ -158,8 +186,8 @@ def publish():
             "content": base64.b64encode((json.dumps(candidate, ensure_ascii=False, indent=2) + "\n").encode()).decode()}
     if entry is not None:
         body["sha"] = entry["sha"]  # Contents API rejects concurrent replacement; never force.
-    api(f"contents/{PATH}", body, method="PUT")
-    actual = api(f"contents/{PATH}?ref={BRANCH}")
+    api(f"contents/{path}", body, method="PUT")
+    actual = api(f"contents/{path}?ref={BRANCH}")
     if json.loads(base64.b64decode(actual["content"])) != candidate:
         raise RuntimeError("Published feed differs from verified candidate")
     print("Published verified update metadata:", candidate["release"]["versionName"])

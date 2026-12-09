@@ -5,6 +5,7 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -18,8 +19,10 @@ public final class UpdateManifest {
     public static final class Release {
         public final int versionCode, minSdk;
         public final String versionName, releaseUrl, ru, en;
-        private Release(int code, int sdk, String name, String url, String ru, String en) {
+        public final Map<String, Integer> assetSizes;
+        private Release(int code, int sdk, String name, String url, String ru, String en, Map<String, Integer> sizes) {
             versionCode = code; minSdk = sdk; versionName = name; releaseUrl = url; this.ru = ru; this.en = en;
+            assetSizes = Collections.unmodifiableMap(new LinkedHashMap<>(sizes));
         }
         public boolean isUpdateFor(long installedCode, int sdk) {
             return versionCode > installedCode && minSdk <= sdk;
@@ -35,19 +38,35 @@ public final class UpdateManifest {
         } catch (CharacterCodingException error) { throw invalid(); }
         Object root = new Parser(text).parse();
         Map<String, Object> manifest = object(root, "schemaVersion", "platform", "channel", "applicationId", "release");
-        if (integer(manifest.get("schemaVersion"), 1, 1) != 1
-                || !"android".equals(manifest.get("platform")) || !"experimental".equals(manifest.get("channel"))
+        int schema = integer(manifest.get("schemaVersion"), 1, 2);
+        if (!"android".equals(manifest.get("platform")) || !"experimental".equals(manifest.get("channel"))
                 || !UpdateUrls.APPLICATION_ID.equals(manifest.get("applicationId"))) throw invalid();
         if (manifest.get("release") == null) return new UpdateManifest(null);
-        Map<String, Object> release = object(manifest.get("release"), "versionCode", "versionName", "minSdk", "releaseUrl", "notes");
+        Map<String, Object> release = schema == 1
+                ? object(manifest.get("release"), "versionCode", "versionName", "minSdk", "releaseUrl", "notes")
+                : object(manifest.get("release"), "versionCode", "versionName", "minSdk", "releaseUrl", "notes", "assetSizes");
         int code = integer(release.get("versionCode"), 1, 2100000000);
         int sdk = integer(release.get("minSdk"), 1, 10000);
         String name = string(release.get("versionName"), 40);
-        UpdateUrls.tag(name);
+        if (schema == 1 && !UpdateUrls.isLegacy(name)) throw invalid();
+        if (schema == 2 && UpdateUrls.isLegacy(name) &&
+                code != 1000 + Integer.parseInt(name.substring(name.lastIndexOf('.') + 1))) throw invalid();
+        UpdateUrls.tag(name, code);
         String url = string(release.get("releaseUrl"), 300);
-        if (!UpdateUrls.release(url).getRawPath().equals("/alcovaibe/capt-usb-print/releases/tag/" + UpdateUrls.tag(name))) throw invalid();
+        if (!UpdateUrls.release(url).getRawPath().equals("/alcovaibe/capt-usb-print/releases/tag/" + UpdateUrls.tag(name, code))) throw invalid();
         Map<String, Object> notes = object(release.get("notes"), "ru", "en");
-        return new UpdateManifest(new Release(code, sdk, name, url, string(notes.get("ru"), 1500), string(notes.get("en"), 1500)));
+        Map<String, Integer> sizes = new LinkedHashMap<>();
+        if (schema == 2) {
+            Object value = release.get("assetSizes");
+            if (!(value instanceof Map)) throw invalid();
+            Map<?, ?> map = (Map<?, ?>) value;
+            HashSet<String> full = new HashSet<>(Arrays.asList("universal", "arm64-v8a", "armeabi-v7a", "x86_64"));
+            if (!map.keySet().equals(full) && !(UpdateUrls.isLegacy(name) && map.keySet().equals(Collections.singleton("universal"))))
+                throw invalid();
+            for (Map.Entry<?, ?> entry : map.entrySet())
+                sizes.put((String) entry.getKey(), integer(entry.getValue(), 10000, 1073741824));
+        }
+        return new UpdateManifest(new Release(code, sdk, name, url, string(notes.get("ru"), 1500), string(notes.get("en"), 1500), sizes));
     }
 
     private static IllegalArgumentException invalid() { return new IllegalArgumentException("Invalid update manifest"); }

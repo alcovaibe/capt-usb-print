@@ -116,7 +116,15 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
         val title = if (release != null) activity.getString(R.string.updates_available, release.versionName) else activity.getString(R.string.updates_check)
         content.addView(label(title, 20f).apply { setTypeface(typeface, Typeface.BOLD) })
         fun body(text: String) { content.addView(label(text).apply { setPadding(0, dp(12), 0, 0) }) }
-        if (release != null) body(if (activity.resources.configuration.locales[0].language == "ru") release.ru else release.en)
+        if (release != null) {
+            body(if (activity.resources.configuration.locales[0].language == "ru") release.ru else release.en)
+            val asset = GithubUpdateDownloader.selectAsset(release, android.os.Build.SUPPORTED_ABIS.toList())
+            body(activity.getString(R.string.updates_asset_abi, asset.abi ?: "universal"))
+            body(activity.getString(R.string.updates_asset_file, asset.name))
+            val size = asset.size?.let { android.text.format.Formatter.formatFileSize(activity, it.toLong()) }
+                ?: activity.getString(R.string.updates_asset_size_unknown)
+            body(activity.getString(R.string.updates_asset_size, size))
+        }
         val message = when (state.status) {
             UpdateStatus.CURRENT -> R.string.updates_current
             UpdateStatus.NETWORK_ERROR -> R.string.updates_network_error

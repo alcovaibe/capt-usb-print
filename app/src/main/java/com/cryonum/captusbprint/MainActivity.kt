@@ -586,6 +586,7 @@ class MainActivity : Activity() {
                 "permissionEventInSession" to PermissionEvents.outcome
             ),
             "commands" to diagnosticEvents.toList(),
+            "lastUpdateDownload" to getSharedPreferences("app_update_diagnostics", MODE_PRIVATE).all,
             "historyPolicy" to mapOf("maxEvents" to com.cryonum.captusbprint.core.DiagnosticEventRetention.MAX_EVENTS,
                 "maxEventBytesTotal" to com.cryonum.captusbprint.core.DiagnosticEventRetention.MAX_EVENTS_BYTES,
                 "wholeSessionEviction" to true),

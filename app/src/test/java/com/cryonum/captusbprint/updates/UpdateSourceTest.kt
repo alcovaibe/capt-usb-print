@@ -47,6 +47,21 @@ class UpdateSourceTest {
             assertEquals(1, calls)
         }
     }
+    @Test fun missingV2FallsBackOnlyToFixedLegacyEndpoint() = runBlocking {
+        val urls = mutableListOf<String>()
+        val client = SiteUpdateSource.newClient().newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            urls.add(request.url.toString())
+            val code = if (request.url.toString() == UpdateUrls.MANIFEST) 404 else 200
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("Fixture")
+                .body(json.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        SiteUpdateSource(client).use { source ->
+            assertNull(source.load(null).manifest.release)
+            assertEquals(listOf(UpdateUrls.MANIFEST, UpdateUrls.LEGACY_MANIFEST), urls)
+        }
+    }
+
     @Test fun tlsFailureIsReturnedWithoutRetryOrTrustOverride() = runBlocking {
         var calls = 0
         val client = SiteUpdateSource.newClient().newBuilder().addInterceptor {
