@@ -15,24 +15,38 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-internal data class UpdateSnapshot(val manifest: UpdateManifest, val etag: String?)
+internal data class UpdateSnapshot(val manifest: UpdateManifest, val etag: String?, val endpoint: String = UpdateUrls.MANIFEST)
 
 internal fun interface UpdateSource {
     suspend fun load(cached: UpdateSnapshot?): UpdateSnapshot
 }
 
 internal class InvalidUpdateResponse : IOException("Invalid update response")
+private class MissingManifest : IOException("Update manifest missing")
 
 /** Independent cookie-free client, not the privacy viewer or any authenticated app client. */
 internal class SiteUpdateSource(internal val client: OkHttpClient = newClient()) : UpdateSource, AutoCloseable {
     private val closed = AtomicBoolean()
 
-    override suspend fun load(cached: UpdateSnapshot?): UpdateSnapshot = suspendCancellableCoroutine { continuation ->
+    override suspend fun load(cached: UpdateSnapshot?): UpdateSnapshot {
+        val result = try {
+            loadEndpoint(UpdateUrls.MANIFEST, cached)
+        } catch (_: MissingManifest) {
+            if (cached?.endpoint == UpdateUrls.MANIFEST) throw InvalidUpdateResponse()
+            loadEndpoint(UpdateUrls.LEGACY_MANIFEST, cached)
+        }
+        if ((result.manifest.release?.versionCode ?: 0) < (cached?.manifest?.release?.versionCode ?: 0))
+            throw InvalidUpdateResponse()
+        return result
+    }
+
+    private suspend fun loadEndpoint(endpoint: String, previous: UpdateSnapshot?): UpdateSnapshot = suspendCancellableCoroutine { continuation ->
+        val cached = previous?.takeIf { it.endpoint == endpoint }
         if (closed.get()) {
             continuation.resumeWithException(IOException("Update client closed"))
             return@suspendCancellableCoroutine
         }
-        val request = Request.Builder().url(UpdateUrls.manifest(UpdateUrls.MANIFEST).toString())
+        val request = Request.Builder().url(UpdateUrls.manifest(endpoint).toString())
             .get().header("Accept", "application/json")
             .header("User-Agent", "CAPT-USB-Print-Updates/1")
             .header("Cache-Control", "no-cache")
@@ -46,7 +60,10 @@ internal class SiteUpdateSource(internal val client: OkHttpClient = newClient())
             }
             override fun onResponse(call: Call, response: Response) {
                 try {
-                    val snapshot = response.use { parseResponse(it, cached) }
+                    val snapshot = response.use {
+                        if (it.code == 404) throw MissingManifest()
+                        parseResponse(it, cached)
+                    }
                     if (continuation.isActive) continuation.resume(snapshot)
                 } catch (error: IOException) {
                     if (continuation.isActive) continuation.resumeWithException(error)
@@ -103,7 +120,7 @@ internal class SiteUpdateSource(internal val client: OkHttpClient = newClient())
             val etag = response.header("ETag")?.takeIf { value ->
                 value.length in 2..160 && Regex("(?:W/)?\"[\\x21\\x23-\\x7e]*\"").matches(value)
             }
-            return UpdateSnapshot(manifest, etag)
+            return UpdateSnapshot(manifest, etag, response.request.url.toString())
         }
     }
 }
