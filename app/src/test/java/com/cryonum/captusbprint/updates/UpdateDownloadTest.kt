@@ -44,6 +44,24 @@ class UpdateDownloadTest {
         assertThrows(IllegalArgumentException::class.java) { GithubUpdateDownloader.downloadUrl(release(), "../other") }
     }
 
+    @Test fun selectedAssetIsExactForSamsungAndSemanticRelease() {
+        val json = """{"schemaVersion":2,"platform":"android","channel":"experimental","applicationId":"com.cryonum.captusbprint","release":{"versionCode":1282,"versionName":"0.1.2","minSdk":29,"releaseUrl":"https://github.com/alcovaibe/capt-usb-print/releases/tag/v0.1.2+build.282","notes":{"ru":"Fix","en":"Fix"},"assetSizes":{"universal":235000000,"arm64-v8a":88000000,"armeabi-v7a":80000000,"x86_64":95000000}}}"""
+        val modern = UpdateManifest.parse(json.toByteArray()).release!!
+        val asset = GithubUpdateDownloader.selectAsset(modern, listOf("arm64-v8a", "armeabi-v7a"))
+        assertEquals("arm64-v8a", asset.abi)
+        assertEquals("CAPT-USB-Print-0.1.2-build-282-arm64-v8a.apk", asset.name)
+        assertEquals(88000000, asset.size)
+        assertTrue(asset.url.endsWith("/v0.1.2+build.282/" + asset.name))
+        assertEquals("armeabi-v7a", GithubUpdateDownloader.selectAsset(modern, listOf("armeabi-v7a")).abi)
+        assertEquals("x86_64", GithubUpdateDownloader.selectAsset(modern, listOf("x86_64")).abi)
+        assertNull(GithubUpdateDownloader.selectAsset(modern, listOf("unknown")).abi)
+        val old = UpdateManifest.parse(json.replace("0.1.2", "0.1.0-a2.282")
+            .replace("v0.1.0-a2.282+build.282", "v0.1.0-a2-signed.build.282")
+            .replace(",\"arm64-v8a\":88000000,\"armeabi-v7a\":80000000,\"x86_64\":95000000", "").toByteArray()).release!!
+        assertNull(GithubUpdateDownloader.selectAsset(old, listOf("arm64-v8a")).abi)
+        assertEquals(235000000, GithubUpdateDownloader.selectAsset(old, listOf("arm64-v8a")).size)
+    }
+
     @Test fun selectsDeviceApkAndFallsBackToUniversalOnlyForMissingAssets() = runBlocking {
         for (mode in listOf("split", "legacy", "server-error", "bad-signature", "both-missing")) {
             val urls = mutableListOf<String>()

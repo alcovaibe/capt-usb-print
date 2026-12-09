@@ -7,7 +7,8 @@ from pathlib import Path
 import tempfile
 import unittest
 import zipfile
-from release_apks import ABIS, VARIANTS, asset_name, built_apks, release_assets, verify_native_layout
+from release_apks import (ABIS, VARIANTS, asset_name, built_apks, release_assets, verify_native_layout,
+                          release_identity, release_tag, configured_version)
 
 
 class ReleaseApksTest(unittest.TestCase):
@@ -32,6 +33,28 @@ class ReleaseApksTest(unittest.TestCase):
         for abi in ABIS: self.assertTrue(asset_name(250, abi).endswith(f"-{abi}.apk"))
         for variant in ("arm", "../arm64-v8a", ""):
             with self.assertRaises(ValueError): asset_name(250, variant)
+
+    def test_semver_filenames_and_tags_round_trip(self):
+        for version in ("0.1.2", "1.0.1", "10.20.30"):
+            tag = release_tag(282, version)
+            self.assertEqual((282, version), release_identity(tag))
+            release = {"tag_name": tag, "assets": [{"name": asset_name(282, v, version),
+                         "state": "uploaded"} for v in VARIANTS]}
+            self.assertEqual(set(VARIANTS), set(release_assets(release)))
+            self.assertEqual(f"CAPT-USB-Print-{version}-build-282-arm64-v8a.apk",
+                             asset_name(282, "arm64-v8a", version))
+            release["assets"] = release["assets"][:1]
+            with self.assertRaises(ValueError): release_assets(release)
+        for version in ("0.01.2", "1.0", "latest", "../1.0.1"):
+            with self.assertRaises(ValueError): release_tag(282, version)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "config"
+            config.mkdir()
+            path = config / "release-version.txt"
+            path.write_text("legacy\n")
+            self.assertEqual("0.1.0-a2.282", configured_version(tmp, 282))
+            path.write_text("0.1.2\n")
+            self.assertEqual("0.1.2", configured_version(tmp, 282))
 
     def test_each_apk_contains_exactly_its_abis_and_required_bridges(self):
         with tempfile.TemporaryDirectory() as tmp:

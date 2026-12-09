@@ -50,6 +50,20 @@ public class UpdateManifestTest {
         assertThrows(IllegalArgumentException.class, () -> UpdateManifest.parse(new byte[16385]));
         assertThrows(IllegalArgumentException.class, () -> UpdateManifest.parse(new byte[]{(byte) 0xc3, 0x28}));
     }
+    @Test public void semanticVersionsRequireV2AndExactBuildTag() {
+        String modern = JSON.replace("\"schemaVersion\":1", "\"schemaVersion\":2")
+                .replace("\"versionCode\":100", "\"versionCode\":1282")
+                .replace("0.1.0-a2.120", "0.1.2")
+                .replace("v0.1.0-a2-signed.build.120", "v0.1.2+build.282")
+                .replace("\"notes\":", "\"assetSizes\":{\"universal\":235000000,\"arm64-v8a\":88000000,\"armeabi-v7a\":80000000,\"x86_64\":95000000},\"notes\":");
+        assertEquals("0.1.2", parse(modern).release.versionName);
+        assertEquals(Integer.valueOf(88000000), parse(modern).release.assetSizes.get("arm64-v8a"));
+        rejects(modern.replace("+build.282", "+build.283"));
+        rejects(modern.replace("\"schemaVersion\":2", "\"schemaVersion\":1"));
+        rejects(modern.replace("0.1.2", "0.01.2"));
+        rejects(modern.replace(",\"x86_64\":95000000", ""));
+    }
+
     @Test public void rejectsVersionUrlMismatch() {
         rejects(JSON.replace("/tag/v0.1.0-a2-signed.build.120", "/tag/v0.1.0-a2-signed.build.121"));
     }
