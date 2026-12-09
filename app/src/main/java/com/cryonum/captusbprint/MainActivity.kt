@@ -153,7 +153,11 @@ class MainActivity : Activity() {
         menuAction(R.string.queue_title, R.drawable.ui_ic_queue) {
             startActivity(Intent(this, com.cryonum.captusbprint.queue.PrintQueueActivity::class.java))
         }
-        menuAction(R.string.share_report, R.drawable.ui_ic_share) { shareReport() }
+        // Keep the diagnostic export visibly bound to an explicit button press.
+        content.addView(button(getString(R.string.share_report)) { shareReport() }.apply {
+            CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
+        }, LinearLayout.LayoutParams(-1, -2))
+        CaptUi.divider(content)
         devices = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         content.addView(devices)
         val scrolling = ScrollView(this).apply {
