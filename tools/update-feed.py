@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
+from urllib.parse import quote
 
 from release_apks import (MAX_APK_BYTES, release_assets, verify_native_layout, release_identity,
                           recognized_release, release_tag, is_legacy, VARIANTS)
@@ -114,6 +116,80 @@ def read_optional(endpoint):
     raise RuntimeError(result.stderr)
 
 
+# A completed workflow_run can arrive before the list/search API is indexed.
+# Use its exact run ID first; manual recovery can supply the same ID.
+RELEASE_WORKFLOW = ".github/workflows/android.yml"
+SIGNED_JOB = "Permanent-key signed APK and in-place upgrade"
+REQUIRED_STEPS = {
+    "Verify APK signature, stable package, prior release and versionCode",
+    "Verify initial install or in-place upgrade on Android 16",
+    "Publish verified signed APK only after emulator success",
+}
+RETRY_DELAYS = (0, 5, 10, 20, 40, 60)
+
+
+def trusted_release_run(run, commit, build):
+    return (
+        type(run.get("id")) is int and run["id"] > 0
+        and type(run.get("run_attempt")) is int and run["run_attempt"] > 0
+        and run.get("path") == RELEASE_WORKFLOW
+        and (run.get("repository") or {}).get("full_name") == REPO
+        and (run.get("head_repository") or {}).get("full_name") == REPO
+        and run.get("head_sha") == commit
+        and run.get("head_branch") == "main"
+        and run.get("run_number") == build
+        and run.get("event") in {"push", "workflow_dispatch"}
+        and run.get("status") == "completed"
+        and run.get("conclusion") == "success"
+    )
+
+
+def signed_job_succeeded(run):
+    result = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    for job in result["jobs"]:
+        if (job.get("name") == SIGNED_JOB and job.get("run_id") == run["id"]
+                and job.get("status") == "completed" and job.get("conclusion") == "success"):
+            successful = {step.get("name") for step in (job.get("steps") or [])
+                          if step.get("status") == "completed" and step.get("conclusion") == "success"}
+            if REQUIRED_STEPS <= successful:
+                return True
+    return False
+
+
+def verify_release_provenance(commit, build):
+    if not re.fullmatch(r"[0-9a-f]{40}", commit) or not 1 <= build <= 999999999:
+        raise RuntimeError("Invalid release commit or build")
+    hint = os.environ.get("RELEASE_RUN_ID", "")
+    if hint and not re.fullmatch(r"[1-9][0-9]{0,19}", hint):
+        raise RuntimeError("Invalid release workflow run ID")
+    for attempt, delay in enumerate(RETRY_DELAYS, 1):
+        if delay:
+            time.sleep(delay)
+        try:
+            candidates = []
+            if hint:
+                run = api(f"actions/runs/{hint}")
+                if trusted_release_run(run, commit, build) and signed_job_succeeded(run):
+                    print(f"Verified trusted signed release run {run['id']} (attempt {run['run_attempt']})")
+                    return
+            # The triggering run may be older than the newest published release.
+            # Do not filter by status on GitHub: check it locally, using bounded retries.
+            result = api(f"actions/workflows/android.yml/runs?head_sha={commit}&per_page=100")
+            candidates = result["workflow_runs"]
+            for row in candidates:
+                if not trusted_release_run(row, commit, build):
+                    continue
+                run = api(f"actions/runs/{row['id']}")
+                if trusted_release_run(run, commit, build) and signed_job_succeeded(run):
+                    print(f"Verified trusted signed release run {run['id']} (attempt {run['run_attempt']})")
+                    return
+        except subprocess.CalledProcessError:
+            # GitHub API may briefly return an error during indexing; never bypass the check.
+            print(f"GitHub API unavailable while checking release provenance (attempt {attempt})")
+        print(f"Trusted signed-release evidence not ready for build {build} (attempt {attempt}/{len(RETRY_DELAYS)})")
+    raise RuntimeError("No successful trusted signed-release workflow and publication job for tag commit")
+
+
 def publish():
     if os.environ.get("GITHUB_REPOSITORY") != REPO or os.environ.get("GITHUB_REF") != "refs/heads/main":
         raise RuntimeError("Publication requires trusted repository main")
@@ -125,10 +201,9 @@ def publish():
     release = max(candidates, key=lambda r: release_identity(r["tag_name"])[0])
     tag = release["tag_name"]
     build, version = release_identity(tag)
-    commit = api(f"commits/{tag}")["sha"]
-    runs = api(f"actions/workflows/android.yml/runs?head_sha={commit}&status=success&per_page=100")["workflow_runs"]
-    if not any(r["conclusion"] == "success" and r["head_branch"] == "main" and r["event"] in {"push", "workflow_dispatch"} for r in runs):
-        raise RuntimeError("No successful trusted signed-release workflow for tag commit")
+    encoded_tag = quote(tag, safe="")
+    commit = api(f"commits/{encoded_tag}")["sha"]
+    verify_release_provenance(commit, build)
     assets = release_assets(release)
     tools = Path(os.environ["ANDROID_HOME"]) / "build-tools/36.0.0"
     expected = (ROOT / "config/release-certificate.sha256").read_text().strip().lower()
@@ -159,7 +234,7 @@ def publish():
     fresh = api(f"releases/{release['id']}")
     if release_snapshot(fresh) != release_snapshot(release):
         raise RuntimeError("Release changed during verification")
-    if api(f"commits/{tag}")["sha"] != commit:
+    if api(f"commits/{encoded_tag}")["sha"] != commit:
         raise RuntimeError("Tag changed during verification")
     ref = read_optional(f"git/ref/heads/{BRANCH}")
     if ref is None:
