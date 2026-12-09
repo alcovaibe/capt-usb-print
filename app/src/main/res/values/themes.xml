@@ -1,5 +1,15 @@
 <resources>
     <style name="Theme.CaptUsbPrint" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/ui_background</item>
+        <item name="android:colorBackground">@color/ui_background</item>
+        <item name="android:colorAccent">@color/ui_primary</item>
+        <item name="android:textColorPrimary">@color/ui_ink</item>
+        <item name="android:textColorSecondary">@color/ui_muted</item>
+        <item name="android:buttonStyle">@style/CaptButton</item>
+        <item name="android:windowActionModeOverlay">true</item>
     </style>
 </resources>
