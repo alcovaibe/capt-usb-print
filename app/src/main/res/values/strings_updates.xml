@@ -17,4 +17,8 @@
     <string name="updates_download_error">Не удалось загрузить APK. Проверьте подключение и свободное место, затем повторите попытку.</string>
     <string name="updates_invalid_apk">APK не прошёл проверку пакета, версии или подписи. Установка не предложена.</string>
     <string name="updates_install_error">Не удалось открыть установщик. Можно повторить попытку.</string>
+    <string name="updates_asset_abi">Архитектура: %1$s</string>
+    <string name="updates_asset_file">Файл: %1$s</string>
+    <string name="updates_asset_size">Размер: %1$s</string>
+    <string name="updates_asset_size_unknown">не указан в старом канале</string>
 </resources>

@@ -47,6 +47,8 @@ internal interface UpdateDownloader {
 }
 
 /** Uses Android's durable system download queue so transfers survive activity/process death and reboot. */
+internal data class UpdateAsset(val abi: String?, val name: String, val url: String, val size: Int?)
+
 internal class SystemUpdateDownloader(
     context: Context,
     private val verifier: suspend (File, UpdateManifest.Release) -> Unit = { file, release ->
@@ -57,6 +59,7 @@ internal class SystemUpdateDownloader(
     private val manager = app.getSystemService(DownloadManager::class.java)
         ?: throw IllegalStateException("DownloadManager unavailable")
     private val prefs: SharedPreferences = app.getSharedPreferences("app_update_download", Context.MODE_PRIVATE)
+    private val diagnostics = app.getSharedPreferences("app_update_diagnostics", Context.MODE_PRIVATE)
     private val directory = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
         ?: throw IllegalStateException("App-specific downloads directory unavailable"), "updates")
 
@@ -80,9 +83,9 @@ internal class SystemUpdateDownloader(
                 if (savedId > 0L) manager.remove(savedId)
                 destination.delete()
                 directory.listFiles()?.filter { it.name.startsWith("capt-update-") && it != destination }?.forEach { it.delete() }
-                val request = DownloadManager.Request(Uri.parse(GithubUpdateDownloader.downloadUrl(
-                    release, GithubUpdateDownloader.preferredAbi(Build.SUPPORTED_ABIS.toList())
-                ).toString()))
+                val deviceAbis = Build.SUPPORTED_ABIS.toList()
+                val asset = GithubUpdateDownloader.selectAsset(release, deviceAbis)
+                val request = DownloadManager.Request(Uri.parse(asset.url))
                     .setTitle("CAPT USB Print · ${release.versionName}")
                     .setDescription("Загрузка обновления приложения")
                     .setMimeType("application/vnd.android.package-archive")
@@ -91,6 +94,11 @@ internal class SystemUpdateDownloader(
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationUri(Uri.fromFile(destination))
                 val newId = manager.enqueue(request)
+                diagnostics.edit().putString("deviceAbis", deviceAbis.joinToString(","))
+                    .putString("abi", asset.abi ?: "universal").putString("file", asset.name)
+                    .putString("url", asset.url).putLong("size", asset.size?.toLong() ?: -1L)
+                    .putInt("versionCode", release.versionCode).putLong("downloadId", newId).apply()
+                android.util.Log.i("CaptUpdate", "ABI=${asset.abi ?: "universal"} file=${asset.name} size=${asset.size} url=${asset.url}")
                 val payload = releaseJson(release)
                 if (!prefs.edit().putLong(KEY_ID, newId).putInt(KEY_CODE, release.versionCode)
                         .putString(KEY_RELEASE, payload).putLong(KEY_DOWNLOADED_AT, 0L).commit()) {
@@ -123,6 +131,8 @@ internal class SystemUpdateDownloader(
                             if (!destination.isFile || destination.length() != downloaded || downloaded !in 1..GithubUpdateDownloader.MAX_APK_BYTES) {
                                 throw InvalidUpdateApk()
                             }
+                            val expectedSize = GithubUpdateDownloader.selectAsset(release, Build.SUPPORTED_ABIS.toList()).size
+                            if (expectedSize != null && downloaded != expectedSize.toLong()) throw InvalidUpdateApk()
                             verify(destination, release)
                             synchronized(lock) {
                                 if (prefs.getLong(KEY_ID, -1L) == id && prefs.getLong(KEY_DOWNLOADED_AT, 0L) == 0L) {
@@ -187,11 +197,12 @@ internal class SystemUpdateDownloader(
     }
 
     private fun releaseJson(release: UpdateManifest.Release): String = JSONObject()
-        .put("schemaVersion", 1).put("platform", "android").put("channel", "experimental")
+        .put("schemaVersion", if (release.assetSizes.isEmpty()) 1 else 2).put("platform", "android").put("channel", "experimental")
         .put("applicationId", UpdateUrls.APPLICATION_ID)
         .put("release", JSONObject().put("versionCode", release.versionCode).put("versionName", release.versionName)
             .put("minSdk", release.minSdk).put("releaseUrl", release.releaseUrl)
-            .put("notes", JSONObject().put("ru", release.ru).put("en", release.en))).toString()
+            .put("notes", JSONObject().put("ru", release.ru).put("en", release.en))
+            .apply { if (release.assetSizes.isNotEmpty()) put("assetSizes", JSONObject(release.assetSizes)) }).toString()
 
     private companion object {
         val lock = Any()
@@ -362,13 +373,20 @@ internal class GithubUpdateDownloader(
         const val MAX_APK_BYTES = 1024L * 1024 * 1024
         val supportedAbis = setOf("arm64-v8a", "armeabi-v7a", "x86_64")
         fun preferredAbi(deviceAbis: List<String>): String? = deviceAbis.firstOrNull { it in supportedAbis }
+        fun selectAsset(release: UpdateManifest.Release, deviceAbis: List<String>): UpdateAsset {
+            val available = release.assetSizes
+            val abi = deviceAbis.firstOrNull { it in supportedAbis && (available.isEmpty() || available.containsKey(it)) }
+            val name = UpdateUrls.assetName(release.versionName, release.versionCode, abi)
+            return UpdateAsset(abi, name, downloadUrl(release, abi).toString(), available[abi ?: "universal"])
+        }
+
         fun downloadUrl(release: UpdateManifest.Release, abi: String? = null): HttpUrl {
             require(abi == null || abi in supportedAbis)
             UpdateUrls.release(release.releaseUrl)
-            require(release.releaseUrl.endsWith("/${UpdateUrls.tag(release.versionName)}"))
-            val build = release.versionName.substringAfterLast('.')
-            val suffix = abi?.let { "-$it" }.orEmpty()
-            return "https://github.com/alcovaibe/capt-usb-print/releases/download/${UpdateUrls.tag(release.versionName)}/CAPT-USB-Print-0.1.0-a2-build-$build$suffix.apk".toHttpUrl()
+            val tag = UpdateUrls.tag(release.versionName, release.versionCode)
+            require(release.releaseUrl.endsWith("/$tag"))
+            val name = UpdateUrls.assetName(release.versionName, release.versionCode, abi)
+            return "https://github.com/alcovaibe/capt-usb-print/releases/download/$tag/$name".toHttpUrl()
         }
         fun validatedRedirect(from: HttpUrl, location: String): HttpUrl {
             val url = from.resolve(location) ?: throw InvalidUpdateApk()
