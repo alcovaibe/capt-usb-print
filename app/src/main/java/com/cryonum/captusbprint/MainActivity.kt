@@ -165,7 +165,8 @@ class MainActivity : Activity() {
             val summary = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), 0, dp(8), 0)
+                minimumHeight = dp(64)
+                setPadding(dp(14), dp(8), dp(8), dp(8))
                 addView(TextView(this@MainActivity).apply {
                     setText(R.string.updates_check)
                     textSize = 14f
@@ -178,12 +179,13 @@ class MainActivity : Activity() {
                 })
                 setOnClickListener { updatePanel.check() }
             }
-            addView(summary, FrameLayout.LayoutParams(-1, -1).apply { marginEnd = dp(56) })
+            addView(summary, FrameLayout.LayoutParams(-1, -2).apply { marginEnd = dp(56) })
             addView(updatePanel.view, FrameLayout.LayoutParams(dp(56), dp(56), Gravity.END or Gravity.CENTER_VERTICAL))
         }
-        val root = FrameLayout(this).apply {
-            addView(scrolling, FrameLayout.LayoutParams(-1, -1))
-            addView(updateBar, FrameLayout.LayoutParams(-1, dp(64), Gravity.BOTTOM).apply {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(scrolling, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(updateBar, LinearLayout.LayoutParams(-1, -2).apply {
                 leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(8)
             })
         }
@@ -193,8 +195,8 @@ class MainActivity : Activity() {
                     WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout()
                 )
                 content.setPadding(dp(16) + safe.left, dp(16) + safe.top,
-                    dp(16) + safe.right, dp(80) + safe.bottom)
-                (updateBar.layoutParams as FrameLayout.LayoutParams).apply {
+                    dp(16) + safe.right, dp(16))
+                (updateBar.layoutParams as LinearLayout.LayoutParams).apply {
                     leftMargin = dp(16) + safe.left
                     rightMargin = dp(16) + safe.right
                     bottomMargin = dp(8) + safe.bottom
@@ -204,9 +206,9 @@ class MainActivity : Activity() {
                 content.setPadding(dp(16) + insets.systemWindowInsetLeft,
                     dp(16) + insets.systemWindowInsetTop,
                     dp(16) + insets.systemWindowInsetRight,
-                    dp(80) + insets.systemWindowInsetBottom)
+                    dp(16))
                 @Suppress("DEPRECATION")
-                (updateBar.layoutParams as FrameLayout.LayoutParams).apply {
+                (updateBar.layoutParams as LinearLayout.LayoutParams).apply {
                     leftMargin = dp(16) + insets.systemWindowInsetLeft
                     rightMargin = dp(16) + insets.systemWindowInsetRight
                     bottomMargin = dp(8) + insets.systemWindowInsetBottom
@@ -284,6 +286,8 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         val generation = ++scanGeneration
+        connectionTitle.setText(R.string.ui_usb_checking)
+        connectionTitle.setTextColor(CaptUi.color(this, R.color.ui_ink))
         status.text = PermissionEvents.outcome + "\nЧтение USB…"
         worker.execute {
             val scan = runCatching { UsbDiagnostic.scan(applicationContext) }
@@ -291,6 +295,8 @@ class MainActivity : Activity() {
                 if (isFinishing || isDestroyed || generation != scanGeneration) return@runOnUiThread
                 scan.onSuccess { render(it) }.onFailure {
                     val reason = it.javaClass.simpleName
+                    connectionTitle.setText(R.string.ui_usb_scan_error)
+                    connectionTitle.setTextColor(CaptUi.color(this, R.color.ui_error))
                     status.text = getString(R.string.scan_failed, reason)
                     lastSnapshot = null
                     currentReport = "Diagnostic scan failed: " + reason +

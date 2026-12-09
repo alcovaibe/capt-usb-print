@@ -45,6 +45,14 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         setTextColor(this@DocumentPreviewPanel.inkColor)
         gravity = Gravity.CENTER
     }
+    private val canvas = FrameLayout(context)
+    private var displayed: Bitmap? = null
+    private var expanded = false
+    private val expand = Button(context).apply {
+        setText(R.string.ui_preview_expand)
+        CaptUi.button(this, flat = true)
+        visibility = View.GONE
+    }
     private val navigation = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -73,7 +81,7 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
             setTextColor(muted)
             setPadding(0, dp(4), 0, dp(12))
         })
-        val canvas = FrameLayout(context).apply {
+        canvas.apply {
             setPadding(dp(10), dp(10), dp(10), dp(10))
             background = GradientDrawable().apply {
                 setColor(context.getColor(R.color.ui_background))
@@ -81,11 +89,20 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
             }
         }
         image.elevation = 0f
-        canvas.addView(image, FrameLayout.LayoutParams(-1, dp(420), Gravity.CENTER))
+        canvas.addView(image, FrameLayout.LayoutParams(-1, dp(220), Gravity.CENTER))
         canvas.addView(spinner, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
         canvas.addView(state, FrameLayout.LayoutParams(-1, -2,
             Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
-        addView(canvas, LayoutParams(-1, dp(440)))
+        addView(canvas, LayoutParams(-1, dp(240)))
+        addView(expand, LayoutParams(-1, -2))
+        expand.setOnClickListener {
+            expanded = !expanded
+            expand.setText(if (expanded) R.string.ui_preview_collapse else R.string.ui_preview_expand)
+            resizePreview()
+        }
+        canvas.addOnLayoutChangeListener { _, l, _, r, _, oldL, _, oldR, _ ->
+            if (r - l != oldR - oldL) fitImage()
+        }
         previous.setOnClickListener { onPrevious() }
         next.setOnClickListener { onNext() }
         navigation.addView(previous, LayoutParams(0, -2, 1f))
@@ -98,6 +115,7 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     fun showDocument() { visibility = View.VISIBLE }
 
     fun setLoading() {
+        expand.visibility = View.GONE
         spinner.visibility = View.VISIBLE
         state.setText(R.string.preview_loading)
         state.visibility = View.VISIBLE
@@ -107,14 +125,9 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     }
 
     fun showBitmap(bitmap: Bitmap, position: Int, total: Int) {
-        val maxWidth = minOf((resources.displayMetrics.widthPixels - dp(82))
-            .coerceAtLeast(dp(180)), dp(500))
-        val maxHeight = dp(420)
-        val factor = minOf(maxWidth.toFloat() / bitmap.width,
-            maxHeight.toFloat() / bitmap.height)
-        image.layoutParams = FrameLayout.LayoutParams(
-            (bitmap.width * factor).roundToInt().coerceAtLeast(1),
-            (bitmap.height * factor).roundToInt().coerceAtLeast(1), Gravity.CENTER)
+        displayed = bitmap
+        resizePreview()
+        expand.visibility = View.VISIBLE
         image.setImageBitmap(bitmap)
         image.visibility = View.VISIBLE
         spinner.visibility = View.GONE
@@ -125,8 +138,27 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         next.isEnabled = position < total - 1
     }
 
+    private fun resizePreview() {
+        val height = dp(if (expanded) 420 else 220)
+        canvas.layoutParams = LayoutParams(-1, height + dp(20))
+        fitImage()
+    }
+
+    private fun fitImage() {
+        val bitmap = displayed ?: return
+        if (bitmap.isRecycled) return
+        val available = if (canvas.width > 0) canvas.width - canvas.paddingLeft - canvas.paddingRight
+            else resources.displayMetrics.widthPixels - dp(82)
+        val maxWidth = minOf(available.coerceAtLeast(1), dp(500))
+        val maxHeight = dp(if (expanded) 420 else 220)
+        val factor = minOf(maxWidth.toFloat() / bitmap.width, maxHeight.toFloat() / bitmap.height)
+        image.layoutParams = FrameLayout.LayoutParams(
+            (bitmap.width * factor).roundToInt().coerceAtLeast(1),
+            (bitmap.height * factor).roundToInt().coerceAtLeast(1), Gravity.CENTER)
+    }
+
     fun showError(message: String) {
-        image.setImageDrawable(null)
+        clearImage()
         image.visibility = View.INVISIBLE
         spinner.visibility = View.GONE
         state.text = message
@@ -136,6 +168,8 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     }
 
     fun clearImage() {
+        displayed = null
+        expand.visibility = View.GONE
         image.setImageDrawable(null)
     }
 }

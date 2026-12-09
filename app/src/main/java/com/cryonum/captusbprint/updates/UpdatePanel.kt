@@ -187,11 +187,15 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             window?.setGravity(Gravity.BOTTOM)
             show()
             window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            @Suppress("DEPRECATION")
-            window?.navigationBarColor = color(android.R.attr.colorBackground)
             window?.let { w ->
-                androidx.core.view.WindowCompat.getInsetsController(w, w.decorView).isAppearanceLightNavigationBars =
-                    (activity.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
+                com.cryonum.captusbprint.CaptUi.systemBars(w, activity)
+                androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(sheet) { view, insets ->
+                    val safe = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars() or
+                        androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+                    view.setPadding(dp(24) + safe.left, dp(24), dp(24) + safe.right, dp(24) + safe.bottom)
+                    insets
+                }
+                androidx.core.view.ViewCompat.requestApplyInsets(sheet)
             }
         }
     }
