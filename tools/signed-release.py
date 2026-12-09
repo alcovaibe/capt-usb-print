@@ -8,7 +8,8 @@ import shutil
 import subprocess
 import sys
 
-from release_apks import ABIS, VARIANTS, MAX_APK_BYTES, asset_name, built_apks, verify_native_layout
+from release_apks import (ABIS, VARIANTS, MAX_APK_BYTES, asset_name, built_apks, verify_native_layout,
+                          configured_version, release_identity, release_tag, recognized_release, is_legacy)
 
 ROOT = Path.cwd()
 OUTPUT = ROOT / "release-output"
@@ -53,16 +54,17 @@ def verify():
     OUTPUT.mkdir(exist_ok=True)
     build = int(os.environ["GITHUB_RUN_NUMBER"])
     code = int(os.environ["APP_VERSION_CODE"])
+    version = configured_version(ROOT, build)
     expected = expected_certificate()
     apks = built_apks(ROOT / "app/build/outputs/apk/release", signed=True)
     checksums = []
     for variant, apk in apks.items():
         if not 10000 <= apk.stat().st_size <= MAX_APK_BYTES or fingerprint(apk) != expected:
             raise RuntimeError(f"Invalid size or signer: {variant}")
-        if badging(apk) != (code, f"0.1.0-a2.{build}"):
+        if badging(apk) != (code, version):
             raise RuntimeError(f"Unexpected release version: {variant}")
         verify_native_layout(apk, variant)
-        target = OUTPUT / asset_name(build, variant)
+        target = OUTPUT / asset_name(build, variant, version)
         shutil.copyfile(apk, target)
         checksums.append(f"{sha(target)}  {target.name}\n")
     mapping = ROOT / "app/build/outputs/mapping/release/mapping.txt"
@@ -70,16 +72,20 @@ def verify():
         raise RuntimeError("R8 mapping is missing")
     shutil.copyfile(mapping, OUTPUT / "mapping.txt")
     old = json.loads(call("gh", "release", "list", "--limit", "100", "--json", "tagName"))
-    prior = [(int(m[1]), row["tagName"]) for row in old
-             if (m := re.fullmatch(r"v0\.1\.0-a2-signed\.build\.([1-9][0-9]*)", row["tagName"]))]
+    prior = [(release_identity(row["tagName"])[0], row["tagName"]) for row in old
+             if recognized_release(row["tagName"])]
     if prior:
         previous_build, previous_tag = max(prior)
+        _, previous_version = release_identity(previous_tag)
+        if not is_legacy(previous_version) and (is_legacy(version) or
+                tuple(map(int, version.split("."))) < tuple(map(int, previous_version.split(".")))):
+            raise RuntimeError("Refusing to revert semantic release version")
         # Select one compatible prior asset, never the first file in a directory.
         metadata = json.loads(call("gh", "release", "view", previous_tag, "--json", "assets"))
         names = {a["name"] for a in metadata["assets"]}
-        name = asset_name(previous_build, "x86_64")
+        name = asset_name(previous_build, "x86_64", previous_version)
         if name not in names:
-            name = asset_name(previous_build)
+            name = asset_name(previous_build, version=previous_version)
         if name not in names:
             raise RuntimeError("Previous release has no compatible emulator APK")
         directory = ROOT / "upgrade-input"
@@ -95,20 +101,21 @@ def verify():
         raise RuntimeError("Verified corresponding Office source bundle required")
     shutil.copyfile(sources, OUTPUT / sources.name)
     shutil.copyfile(checksum, OUTPUT / checksum.name)
-    (OUTPUT / "release-name.txt").write_text(asset_name(build) + "\n")
-    (OUTPUT / "emulator-release-name.txt").write_text(asset_name(build, "x86_64") + "\n")
+    (OUTPUT / "release-name.txt").write_text(asset_name(build, version=version) + "\n")
+    (OUTPUT / "emulator-release-name.txt").write_text(asset_name(build, "x86_64", version) + "\n")
     (OUTPUT / "SHA256SUMS.txt").write_text("".join(checksums))
     print("Verified signed R8 APKs:", ", ".join(VARIANTS))
 
 
 def publish():
     build = int(os.environ["GITHUB_RUN_NUMBER"])
-    tag = f"v0.1.0-a2-signed.build.{build}"
+    version = configured_version(ROOT, build)
+    tag = release_tag(build, version)
     if not (OUTPUT / "upgrade-check.txt").read_text().startswith("PASS:"):
         raise RuntimeError("Emulator upgrade check missing")
     expected = expected_certificate()
     sums = dict(line.split("  ", 1)[::-1] for line in (OUTPUT / "SHA256SUMS.txt").read_text().splitlines())
-    apks = [OUTPUT / asset_name(build, variant) for variant in VARIANTS]
+    apks = [OUTPUT / asset_name(build, variant, version) for variant in VARIANTS]
     if set(sums) != {apk.name for apk in apks}:
         raise RuntimeError("Incomplete APK checksums")
     for variant, apk in zip(VARIANTS, apks):
@@ -130,7 +137,7 @@ Android 10+, постоянная подпись и обновление пов�
     note_path = OUTPUT / "notes.md"
     note_path.write_text(notes)
     call("gh", "release", "create", tag, *apks, sources, checksum, OUTPUT / "SHA256SUMS.txt",
-         "--target", os.environ["GITHUB_SHA"], "--title", f"CAPT USB Print · build {build}",
+         "--target", os.environ["GITHUB_SHA"], "--title", f"CAPT USB Print {version} · build {build}",
          "--notes-file", note_path, "--latest=true")
     print("PUBLISHED:", call("gh", "release", "view", tag, "--json", "url", "--jq", ".url").strip())
 
