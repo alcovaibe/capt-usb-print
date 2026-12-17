@@ -68,6 +68,65 @@ class StageCQueueTest {
         assertEquals(listOf(5,5,4,4,3,3),p.reviseWaiting("4-6",2,false).outputPageOrder)
         assertThrows(IllegalArgumentException::class.java) { p.reviseWaiting("1",1,true) }
     }
+    @Test fun layoutCombinationMatrixPreservesSelectionCopiesAndRecoveryOrRejectsInvalidMixes() {
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val parities = com.cryonum.captusbprint.core.PageParity.entries
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        var valid = 0
+        var invalid = 0
+        for (parity in parities) for (reverse in listOf(false,true))
+        for (copies in listOf(1,2)) for (collated in listOf(false,true))
+        for (duplex in listOf(false,true)) for (n in listOf(1,2,4,8))
+        for (orientation in listOf(o,l)) for (rotation in listOf(0,90))
+        for (scale in listOf(0,100)) for (auto in listOf(false,true)) {
+            val selected = (0..7).filter { parity.name == "ALL" ||
+                (parity.name == "ODD" && it%2==0) || (parity.name == "EVEN" && it%2==1) }
+                .let { if(reverse) it.reversed() else it }
+            val allowed = (!duplex || (copies==1 && parity.name=="ALL" && !reverse)) &&
+                (n==1 || (!duplex && orientation==o && rotation==0 && !auto)) &&
+                (scale==0 || n==1)
+            val build = {
+                com.cryonum.captusbprint.core.JobSpecification.create(8,"",copies,orientation,
+                    contentRotationDegrees=rotation,parity=parity,reverse=reverse,collated=collated,
+                    manualDuplex=duplex,pagesPerSheet=n,scalePercent=scale,tonerSaver=true,contrastPercent=125,
+                    margins=com.cryonum.captusbprint.core.PrintMargins(12,15,20,25),
+                    autoOrientations=if(auto) List(8){ if(it%2==0) o else l } else null)
+            }
+            if (!allowed) {
+                assertThrows(IllegalArgumentException::class.java) { build() }; invalid++; continue
+            }
+            val plan = build(); valid++
+            assertEquals(selected,plan.pageIndices)
+            assertEquals(selected,plan.sheetGroups.flatten())
+            val keys=selected.chunked(n).map { it.first() }
+            val expected=if(duplex) selected.filterIndexed { i,_ -> i%2==0 } +
+                selected.filterIndexed { i,_ -> i%2==1 }.reversed()
+                else if(collated) List(copies){keys}.flatten() else keys.flatMap { key -> List(copies){key} }
+            assertEquals(expected,plan.outputPageOrder)
+            val offset=plan.outputPageOrder.size/2
+            val remaining=plan.remainingAfterManualCheck(offset)
+            val restored=com.cryonum.captusbprint.core.JobSpecification.restorePrepared(
+                remaining.pageIndices,remaining.copies,remaining.orientation,remaining.contentRotationDegrees,
+                remaining.layout,remaining.pageOrientations,remaining.outputOffset,remaining.collated,
+                remaining.manualDuplex,remaining.pagesPerSheet,remaining.scalePercent,remaining.tonerSaver,
+                remaining.contrastPercent,remaining.margins)
+            assertEquals(remaining,restored)
+            assertEquals(expected.drop(offset),restored.outputPageOrder)
+            for (limit in listOf(1,4,8,16)) {
+                var base=0
+                val result=ArrayList<Int>()
+                while(base<expected.size) {
+                    val segment=c.segment(plan,base,true,limit)
+                    assertTrue(segment.size in 1..limit)
+                    plan.paperTurnAt?.let { turn -> if(base<turn) assertTrue(base+segment.size<=turn) }
+                    result.addAll(segment); base+=segment.size
+                }
+                assertEquals(expected,result)
+            }
+        }
+        assertTrue(valid>0 && invalid>0)
+    }
     @Test fun autoOrientationUsesEachSelectedPageAndPersistsAcrossManualRecovery() {
         val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
         val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
