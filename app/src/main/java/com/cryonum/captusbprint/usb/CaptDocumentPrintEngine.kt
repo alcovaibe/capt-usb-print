@@ -19,7 +19,6 @@ import com.cryonum.captusbprint.core.CaptPageCounters
 import com.cryonum.captusbprint.core.DocumentPageProgress
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.core.CaptPrinterInfoParser
-import java.util.Locale
 import com.cryonum.captusbprint.document.PreparedCaptPage
 import com.cryonum.captusbprint.document.OfflinePdfHiscoaPreparation
 
@@ -107,9 +106,7 @@ internal object CaptDocumentPrintEngine {
             check(!Thread.currentThread().isInterrupted) { "Worker interrupted; connection state uncertain" }
             if (!cleanupMode && cancelled()) throw CaptPrintCancelled()
         }
-        fun hex(raw: ByteArray): String = raw.joinToString(" ") {
-            String.format(Locale.ROOT, "%02X", it.toInt() and 0xff)
-        }
+        fun hex(raw: ByteArray): String = CaptProtocolTrace.hex(raw)
 
         try {
             // Every sheet was bounded and compressed by the caller BEFORE USB.
