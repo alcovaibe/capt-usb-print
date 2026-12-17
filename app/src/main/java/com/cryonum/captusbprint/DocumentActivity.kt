@@ -18,6 +18,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.core.Orientation
+import com.cryonum.captusbprint.core.PageParity
 import com.cryonum.captusbprint.document.*
 import com.cryonum.captusbprint.office.*
 import java.util.UUID
@@ -37,6 +38,7 @@ class DocumentActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var pageRange: EditText
     private lateinit var startPage: EditText
+    private lateinit var parity: Spinner
     private lateinit var copies: EditText
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
@@ -116,6 +118,12 @@ class DocumentActivity : Activity() {
         }
         layout.addView(startPage)
         layout.addView(TextView(this).apply { setText(R.string.document_start_page_help) })
+        label(R.string.document_page_parity)
+        parity = Spinner(this).apply {
+            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
+        }
+        layout.addView(parity)
         label(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
@@ -209,11 +217,12 @@ class DocumentActivity : Activity() {
         val keys = (listOf(key) + (prefs.getString("selectionKeys", "") ?: "")
             .split(",").filter { it.startsWith("selection-") && it != key }).distinct()
         val editor = prefs.edit()
-        keys.drop(20).forEach { editor.remove(it).remove(it + "-start") }
+        keys.drop(20).forEach { editor.remove(it).remove(it + "-start").remove(it + "-parity") }
         editor.putString("selectionKeys", keys.take(20).joinToString(","))
             .putString("lastSelectionKey", key)
             .putString(key, pageRange.text.toString())
             .putString(key + "-start", startPage.text.toString())
+            .putInt(key + "-parity", parity.selectedItemPosition)
             .apply()
     }
 
@@ -301,6 +310,7 @@ class DocumentActivity : Activity() {
                     val remembered = prefs.contains(key)
                     pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
                     startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
+                    parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
                     copies.setText(saved?.getString("copies") ?: "1")
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
@@ -366,7 +376,8 @@ class DocumentActivity : Activity() {
         }
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
-            contentRotationDegrees = if (rotation.isChecked) 90 else 0)
+            contentRotationDegrees = if (rotation.isChecked) 90 else 0,
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)])
     }
 
     private fun updatePrintActions() {
@@ -552,6 +563,7 @@ class DocumentActivity : Activity() {
         sourceUri?.let { outState.putString("uri", it.toString()) }
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
         outState.putString("startPage", startPage.text.toString())
+        outState.putInt("parity", parity.selectedItemPosition)
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

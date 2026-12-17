@@ -8,6 +8,7 @@ package com.cryonum.captusbprint.core
 enum class Orientation { PORTRAIT, LANDSCAPE }
 enum class Paper { A4 }
 enum class DocumentLayout { APP_FIT, ANDROID_PDF, PREPARED_PDF }
+enum class PageParity { ALL, ODD, EVEN }
 
 @ConsistentCopyVisibility
 data class JobSpecification private constructor(
@@ -62,8 +63,9 @@ data class JobSpecification private constructor(
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
-        fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int): JobSpecification {
-            val validated = create(orientations.size, pages, copies)
+        fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int,
+                        parity: PageParity = PageParity.ALL): JobSpecification {
+            val validated = create(orientations.size, pages, copies, parity = parity)
             val selected = validated.pageIndices.associateWith { orientations[it] }
             return JobSpecification(validated.pageIndices, copies, selected.getValue(validated.pageIndices.first()),
                 0, Paper.A4, DocumentLayout.PREPARED_PDF,
@@ -87,13 +89,14 @@ data class JobSpecification private constructor(
             copies: Int,
             orientation: Orientation = Orientation.PORTRAIT,
             paper: Paper = Paper.A4,
-            contentRotationDegrees: Int = 0
+            contentRotationDegrees: Int = 0,
+            parity: PageParity = PageParity.ALL
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
             require(contentRotationDegrees == 0 || contentRotationDegrees == 90) { "Invalid number of copies" }
             require(pages.length <= 256) { "Page selection too long" }
-            val selected = if (pages.isBlank()) {
+            val requested = if (pages.isBlank()) {
                 (0 until sourcePageCount).toList()
             } else {
                 val seen = mutableSetOf<Int>()
@@ -118,6 +121,8 @@ data class JobSpecification private constructor(
                 }
                 result
             }
+            val selected = requested.filter { parity == PageParity.ALL ||
+                (it % 2 == 0 && parity == PageParity.ODD) || (it % 2 == 1 && parity == PageParity.EVEN) }
             require(selected.isNotEmpty() && selected.size.toLong() * copies <= MAX_OUTPUT_PAGES) {
                 "Too many output pages"
             }

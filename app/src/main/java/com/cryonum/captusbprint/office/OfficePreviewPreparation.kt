@@ -117,10 +117,12 @@ internal class OfficePreviewPreparation(
 
     /** Exact reviewed version/range/copies. Returns a HELD common-queue job; caller confirms activation. */
     fun enqueueHeld(version: Long, range: String, copies: Int, device: String,
-                    success: (Long) -> Unit, failure: (OfficeFailure) -> Unit, documentName: String? = null): Boolean =
+                    success: (Long) -> Unit, failure: (OfficeFailure) -> Unit, documentName: String? = null,
+                    reviewedPlan: JobSpecification? = null): Boolean =
         core.read(version, { ready, stale ->
             val session = requireNotNull(ready.document).session
-            val plan = JobSpecification.preparedPdf(requireNotNull(session.preparedPdfLayout).orientations, range, copies)
+            val plan = reviewedPlan ?: JobSpecification.preparedPdf(requireNotNull(session.preparedPdfLayout).orientations, range, copies)
+            session.validatePlan(plan)
             if (stale.asBoolean) throw CancellationException()
             val resources = OfficeResourceMonitor(app)
             resources.before(session.overview.copiedBytes + 256L * 1024 * 1024) { stale.asBoolean }

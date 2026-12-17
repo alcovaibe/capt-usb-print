@@ -150,6 +150,15 @@ class StageCQueueTest {
         assertEquals(2L, q.next()!!.id)
     }
 
+    @Test fun oddEvenFilterUsesOriginalPageNumbersAndRejectsEmptySelection() {
+                assertEquals(listOf(2, 4, 6), com.cryonum.captusbprint.core.JobSpecification.create(10, "2-8", 1,
+            parity = com.cryonum.captusbprint.core.PageParity.ODD).pageIndices)
+        assertEquals(listOf(1, 3, 5, 7), com.cryonum.captusbprint.core.JobSpecification.create(10, "2-8", 1,
+            parity = com.cryonum.captusbprint.core.PageParity.EVEN).pageIndices)
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(1, "", 1, parity = com.cryonum.captusbprint.core.PageParity.EVEN)
+        }
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)
