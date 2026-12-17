@@ -99,7 +99,7 @@ class PdfBatchEngineTest {
                 P.RELEASE_UNIT -> if (failReleaseRead) throw IOException("Missing release reply")
                 P.DISCARD_DATA, P.CLEAR_MIS_PRINT, P.CLEAR_ERROR, P.SET_LED_STATUS -> Unit
                 P.START_PRINT -> {
-                    val number = payload[0].toInt() and 255
+                    val number = (payload[0].toInt() and 255) or ((payload[1].toInt() and 255) shl 8)
                     starts.add(number)
                     if (drainOnStart) bufferSlots = 15
                     if (number != stalledPage && number != paperAfterStartOnPage) completed = number
@@ -120,8 +120,12 @@ class PdfBatchEngineTest {
                             it[4] = 0x12; it[5] = 0x8a.toByte(); it[13] = 0x40; it[14] = 0
                             it[12] = if (paperDeliveryActive) 0x84.toByte() else 0x80.toByte()
                         }
-                        for (offset in listOf(18, 38)) { it[offset] = decoded.toByte(); it[offset + 1] = 0 }
-                        for (offset in listOf(20, 22, 24)) { it[offset] = completed.toByte(); it[offset + 1] = 0 }
+                        for (offset in listOf(18, 38)) {
+                            it[offset] = decoded.toByte(); it[offset + 1] = (decoded ushr 8).toByte()
+                        }
+                        for (offset in listOf(20, 22, 24)) {
+                            it[offset] = completed.toByte(); it[offset + 1] = (completed ushr 8).toByte()
+                        }
                     }
                 }
                 else -> error("Unexpected query $command")
@@ -165,6 +169,21 @@ class PdfBatchEngineTest {
             assertEquals((1..pages).toList(), printer.starts)
             assertEquals(if (pages == 1) listOf(1,6) else listOf(1,2,6), printer.flags)
             assertEquals(1, printer.commands.count { it == P.RESERVE_UNIT })
+        }
+    }
+
+    @Test fun syntheticLargeJobsPreserveAllSheetNumbersAcrossTheEightBitBoundary() {
+        for (pages in listOf(151, 500)) {
+            val printer = Printer()
+            val checkpoints = ArrayList<Int?>()
+            val result = run(printer, pages, checkpoint = { checkpoints.add(it.printerConfirmedPages) })
+            assertEquals(result.trace.joinToString("\n"), "printer_counter_confirmed", result.outcome)
+            assertEquals(pages, result.printerConfirmedPages)
+            assertEquals((1..pages).toList(), printer.starts)
+            assertEquals((1..pages).toList(), checkpoints)
+            assertEquals(listOf(1, 2, 6), printer.flags)
+            assertEquals(1, printer.commands.count { it == P.RESERVE_UNIT })
+            assertEquals(1, printer.commands.count { it == P.RELEASE_UNIT })
         }
     }
 
