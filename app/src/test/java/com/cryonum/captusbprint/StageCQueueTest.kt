@@ -216,6 +216,17 @@ class StageCQueueTest {
         q.resumeAfterInspection(true)
         assertEquals(3, q.next()!!.confirmed)
     }
+    @Test fun nUpGroupsCountPhysicalSheetsAndKeepCopyAndRecoveryMapping() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7, "", 2, pagesPerSheet = 4)
+        assertEquals(listOf(listOf(0,1,2,3), listOf(4,5,6)), plan.sheetGroups)
+        assertEquals(listOf(0,4,0,4), plan.outputPageOrder)
+        assertEquals(listOf(4,0,4), plan.remainingAfterManualCheck(1).outputPageOrder)
+        assertEquals(2, plan.copyForSheet(2))
+        assertEquals(listOf(4,5,6), plan.sourceGroup(4))
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(6, "", 1, manualDuplex = true, pagesPerSheet = 2)
+        }
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)

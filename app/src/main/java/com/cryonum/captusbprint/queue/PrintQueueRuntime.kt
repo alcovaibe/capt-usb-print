@@ -142,7 +142,7 @@ internal object PrintQueueRuntime {
         }
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1))
         check(plan.outputPageOrder.size == record.sheets)
         val file = File(directory, "source.bin")
         check(file.isFile && file.length() == json.getLong("sourceBytes") &&
@@ -162,7 +162,7 @@ internal object PrintQueueRuntime {
             "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "layout" to work.plan.layout.name,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
@@ -296,7 +296,7 @@ internal object PrintQueueRuntime {
         } ?: emptyMap()
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1))
         check(plan.outputPageOrder.size == record.sheets)
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
@@ -349,7 +349,7 @@ internal object PrintQueueRuntime {
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
             "layout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
@@ -793,9 +793,10 @@ internal object PrintQueueRuntime {
                     "format" to record.format, "sourcePageNumbers" to work.plan.pageIndices.map { it + 1 },
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet,
                     "manualRecoveryFromJobId" to work.recoveredFrom,
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
+                    "outputSourceGroups" to work.plan.outputPageOrder.map { key -> work.plan.sourceGroup(key).map { it + 1 } },
                     "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
                     "segmentCopies" to (segmentBase until segmentBase + segmentSheets).map { work.plan.copyForSheet(it) },
                     "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
@@ -849,9 +850,14 @@ internal object PrintQueueRuntime {
                         if (cache.containsKey(page)) continue
                         val pageStarted = android.os.SystemClock.elapsedRealtime()
                         cache[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
-                            produce = { accept -> requireNotNull(work.source).forEachPrintBand(page, work.plan.orientationForPage(page),
-                                work.plan.contentRotationDegrees, { cancelled(id) }, accept,
-                                preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT) },
+                            produce = { accept ->
+                                val source = requireNotNull(work.source)
+                                if (work.plan.pagesPerSheet > 1) source.forEachNUpBand(work.plan.sourceGroup(page),
+                                    work.plan.pagesPerSheet, { cancelled(id) }, accept)
+                                else source.forEachPrintBand(page, work.plan.orientationForPage(page),
+                                    work.plan.contentRotationDegrees, { cancelled(id) }, accept,
+                                    preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT)
+                            },
                             encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
                             cancelled = { cancelled(id) }, reserve = { synchronized(this) { reserve(id, it) } })
                         preparedPages = maxOf(preparedPages,

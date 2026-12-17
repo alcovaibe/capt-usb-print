@@ -53,7 +53,7 @@
     <string name="queue_progress">Подтверждено CAPT: %1$d из %2$d листов</string>
     <string name="queue_queued">Ожидает своей очереди</string>
     <string name="queue_preparing">Подготовка документа</string>
-    <string name="queue_preparation_progress">Подготовлено исходных страниц: %1$d из %2$d</string>
+    <string name="queue_preparation_progress">Подготовлено макетов печати: %1$d из %2$d</string>
     <string name="document_start_page">Начать печать со страницы</string>
     <string name="document_start_page_help">Укажите начало или диапазон выше, но не оба одновременно. Число копий нового документа по умолчанию — 1.</string>
     <string name="queue_next_source_page">Следующая неподтверждённая страница PDF: %1$d · копия %2$d</string>
@@ -76,6 +76,9 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_nup">Страниц на одном листе</string>
+    <string name="document_nup_help">2, 4 или 8: только PDF, A4 книжной ориентации, без поворота и двустороннего режима. Последняя неполная группа дополняется пустыми ячейками.</string>
+    <string name="document_nup_confirm">На каждом физическом листе до %1$d исходных страниц. Проверьте собранный предпросмотр.</string>
     <string name="document_manual_duplex">Ручная двусторонняя печать</string>
     <string name="document_duplex_confirm">Два прохода, %1$d физических листов. Только одна копия и чётное число выбранных страниц PDF без фильтра и обратного порядка. Перед второй стороной будет пауза. Сначала проверьте ориентацию подачи на двух пробных страницах.</string>
     <string name="queue_duplex_turn">Первый проход завершён. Разложите полностью вышедшие листы в обратном порядке и подайте чистой стороной для оборота. Ориентацию проверьте на пробном листе.</string>

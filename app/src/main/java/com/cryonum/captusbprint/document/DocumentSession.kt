@@ -334,13 +334,76 @@ class DocumentSession internal constructor(
         }
     }
 
+    /** Compose a portrait A4 sheet directly at 600 dpi, in bounded tiles.
+     * Each source page stays within its own cell; the incomplete last group is blank.
+     * No full ARGB sheet or intermediate PDF is allocated. */
+    fun forEachNUpBand(group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean,
+                      consumer: (Int, ByteArray) -> Unit) {
+        check(!closed && overview.format == DocumentFormat.PDF && preparedPdfLayout == null)
+        require(pagesPerSheet in setOf(2, 4, 8) && group.size in 1..pagesPerSheet &&
+            group.distinct().size == group.size && group.all { it in 0 until overview.pageCount })
+        val columns = if (pagesPerSheet == 2) 1 else 2
+        val rows = pagesPerSheet / columns
+        val tileRows = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64
+        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
+        val width = CaptTestPage.WIDTH
+        val height = CaptTestPage.HEIGHT
+        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
+            descriptor.close(); throw error
+        }
+        renderer.use { pdf ->
+            val tile = Bitmap.createBitmap(width, tileRows, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(width * 64)
+            try {
+                for (y in 0 until height step tileRows) {
+                    if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                    val lines = minOf(tileRows, height - y)
+                    tile.eraseColor(Color.WHITE)
+                    group.forEachIndexed { index, sourceIndex ->
+                        val column = index % columns
+                        val row = index / columns
+                        val left = inset + (width - 2 * inset) * column / columns + 24
+                        val right = inset + (width - 2 * inset) * (column + 1) / columns - 24
+                        val top = inset + (height - 2 * inset) * row / rows + 24
+                        val bottom = inset + (height - 2 * inset) * (row + 1) / rows - 24
+                        if (bottom <= y || top >= y + lines) return@forEachIndexed
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        pdf.openPage(sourceIndex).use { page ->
+                            val factor = minOf((right-left).toFloat() / page.width, (bottom-top).toFloat() / page.height)
+                            val w = page.width * factor
+                            val h = page.height * factor
+                            val x = (left + right - w) / 2f
+                            val t = (top + bottom - h) / 2f - y
+                            val matrix = sourceToDestination(page.width, page.height, RectF(x, t, x+w, t+h), 0)
+                            page.render(tile, Rect(left, maxOf(0, top-y), right, minOf(lines, bottom-y)),
+                                matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        }
+                    }
+                    for (offset in 0 until lines step 64) {
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        val bandLines = minOf(64, lines-offset)
+                        tile.getPixels(pixels, 0, width, 0, offset, width, bandLines)
+                        consumer(y+offset, MonochromeBands.packArgb(
+                            if (bandLines == 64) pixels else pixels.copyOf(width*bandLines),
+                            width, y+offset, bandLines))
+                    }
+                }
+            } finally { tile.recycle() }
+        }
+    }
+
     /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
-        cancelled: () -> Boolean): Bitmap {
+        cancelled: () -> Boolean): Bitmap =
+        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, cancelled)
+
+    fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
+        group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean): Bitmap {
         val raw = ByteArray(620 * 7016)
-        forEachPrintBand(pageIndex, orientation, rotation, cancelled) { y, band ->
-            band.copyInto(raw, y * 620)
-        }
+        val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
+        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept)
+        else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016

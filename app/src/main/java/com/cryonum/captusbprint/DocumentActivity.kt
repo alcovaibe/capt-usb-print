@@ -43,6 +43,9 @@ class DocumentActivity : Activity() {
     private lateinit var copies: EditText
     private lateinit var collate: CheckBox
     private lateinit var manualDuplex: CheckBox
+    private lateinit var nUp: Spinner
+    private var reviewedGroup: List<Int> = emptyList()
+    private var reviewedNUp = 1
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
     private lateinit var preview: DocumentPreviewPanel
@@ -152,6 +155,12 @@ class DocumentActivity : Activity() {
         layout.addView(collate)
         manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
         layout.addView(manualDuplex)
+        label(R.string.document_nup)
+        nUp = Spinner(this).apply {
+            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item, listOf("1", "2", "4", "8"))
+        }
+        layout.addView(nUp)
+        layout.addView(TextView(this).apply { setText(R.string.document_nup_help) })
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -163,6 +172,14 @@ class DocumentActivity : Activity() {
         layout.addView(orientation)
         rotation = CheckBox(this).apply { setText(R.string.document_rotate) }
         layout.addView(rotation)
+        nUp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val source = session ?: return
+                val first = runCatching { plan(source).outputPageOrder.first() }.getOrNull() ?: return
+                requestPreview(first)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         orientation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         status = TextView(this).apply { setTextIsSelectable(true) }
@@ -407,6 +424,8 @@ class DocumentActivity : Activity() {
                     collate.isChecked = saved?.getBoolean("collate", true) ?: true
                     manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
+                    nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
+                    nUp.isEnabled = source.overview.format == DocumentFormat.PDF
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -441,10 +460,13 @@ class DocumentActivity : Activity() {
         val render = ++previewGeneration
         val orientation = selectedOrientation()
         val degrees = if (rotation.isChecked) 90 else 0
+        val currentPlan = runCatching { plan(source) }.getOrNull()
+        val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
+        val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderPrintPreview(page, orientation, degrees) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -453,6 +475,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
+                    reviewedGroup = group; reviewedNUp = n
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -469,11 +492,12 @@ class DocumentActivity : Activity() {
             require(first in 1..source.overview.pageCount)
             "$first-${source.overview.pageCount}"
         }
-        require(!manualDuplex.isChecked || source.overview.format == DocumentFormat.PDF)
+        val n = listOf(1, 2, 4, 8)[nUp.selectedItemPosition.coerceIn(0, 3)]
+        require((!manualDuplex.isChecked && n == 1) || source.overview.format == DocumentFormat.PDF)
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n)
     }
 
     private fun updatePrintActions() {
@@ -578,8 +602,9 @@ class DocumentActivity : Activity() {
         val source = session ?: return
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
-        if (frozen.pageIndices.first() != displayedPage) {
-            requestPreview(frozen.pageIndices.first())
+        val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet) {
+            requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
         }
@@ -596,7 +621,8 @@ class DocumentActivity : Activity() {
                     (if (frozen.pageIndices.size > 20) ", …" else ""),
                 getString(if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait
                     else R.string.document_landscape), frozen.contentRotationDegrees) +
-                if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "")
+                (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
+                (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else ""))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
@@ -664,6 +690,7 @@ class DocumentActivity : Activity() {
         outState.putBoolean("reverse", reverse.isChecked)
         outState.putBoolean("collate", collate.isChecked)
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
+        outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)
