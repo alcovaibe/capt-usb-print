@@ -26,6 +26,12 @@ class StageCQueueTest {
         assertFalse(shouldPreserveUnknownSpool(false, true))
         assertFalse(shouldPreserveUnknownSpool(true, false))
     }
+    @Test fun systemOriginSurvivesQueueRestoreWithoutLiveFrameworkHandle() {
+        val q = DocumentQueue()
+        q.restore(listOf(QueueRecord(1, "SYSTEM_PDF", 6), job(2)), publishedQueued = setOf(1L, 2L))
+        assertTrue(q.snapshot().first().isSystemPrint)
+        assertFalse(q.snapshot().last().isSystemPrint)
+    }
     @Test fun optionalDocumentNameHintNeverNeedsProviderMetadataOrOpaqueId() {
         assertEquals("report.pdf", documentNameHint("primary:Download/report.pdf"))
         assertEquals("word.DOCX", documentNameHint("word.DOCX"))

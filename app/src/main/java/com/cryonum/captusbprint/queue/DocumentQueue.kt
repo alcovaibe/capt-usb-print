@@ -15,7 +15,10 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
     val submissionId: String? = null, val documentName: String? = null,
     val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
-    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null)
+    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null) {
+    // Persisted origin, independent of the volatile framework handle or Work.
+    val isSystemPrint: Boolean get() = format == "SYSTEM_PDF"
+}
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {

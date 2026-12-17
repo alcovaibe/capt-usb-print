@@ -182,6 +182,7 @@ internal object PrintQueueRuntime {
             check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
         }
         return Work(null, plan, "", directory,
+            systemMetadata = if (record.isSystemPrint) mapOf("restoredSystemJob" to true) else null,
             staged = plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex,
             sourceDigest = digest, recoveredFrom = record.recoveredFromId)
     }
@@ -384,7 +385,8 @@ internal object PrintQueueRuntime {
             null
         }
         val prepared = keys.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
-        val metadata = json.optJSONObject("systemPrint")?.let { mapOf("restoredPausedSystemJob" to true) }
+        val metadata = if (record.isSystemPrint || json.optJSONObject("systemPrint") != null)
+            mapOf("restoredPausedSystemJob" to true) else null
         return Work(null, plan, "", directory, metadata, prepared, staged, digest)
     }
     /** Hash the immutable private PDF only for an explicitly resumable paper pause. */
@@ -868,7 +870,7 @@ internal object PrintQueueRuntime {
         // Explicit cancellation is not an unexpected service failure.
         if (!directOnly) cancelVersion++ // Also invalidate in-flight system pipes and pending intake.
         queue.snapshot().filter { !it.phase.terminal &&
-            (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
+            (!directOnly || !it.isSystemPrint) }.forEach {
             queue.cancel(it.id)
             if (it.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) cleanup(it.id)
         }
@@ -877,7 +879,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun serviceFailure(directOnly: Boolean = false) {
         if (!directOnly) cancelVersion++
         queue.snapshot().filter { !it.phase.terminal &&
-            (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
+            (!directOnly || !it.isSystemPrint) }.forEach {
             if (it.phase in setOf(QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER,
                     QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION)) {
                 // A worker still owns the file: request a bounded stop, not destructive cleanup.
