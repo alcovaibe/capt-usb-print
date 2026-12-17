@@ -125,6 +125,15 @@
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
     <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_filter_title">Поиск и фильтрация заданий</string>
+    <string name="queue_filter_count">Фильтр: показано %1$d из %2$d</string>
+    <string name="queue_filter_all">Все задания</string>
+    <string name="queue_filter_live">Текущие и ожидающие</string>
+    <string name="queue_filter_completed">Завершённые</string>
+    <string name="queue_filter_failed">Ошибки и отменённые</string>
+    <string name="queue_filter_query">Имя, ID, формат или код ошибки</string>
+    <string name="queue_filter_reset">Сбросить</string>
+    <string name="queue_filter_empty">По выбранному фильтру ничего не найдено</string>
     <string name="queue_details">Подробности задания</string>
     <string name="queue_detail_usb">Начата USB-попытка: %1$s</string>
     <string name="queue_detail_parent">Связанное исходное задание: %1$s</string>

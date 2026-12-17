@@ -21,6 +21,15 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun historyFilterDoesNotMutateQueueOrMatchDocumentContents() {
+        val rows=listOf(job(1).copy(documentName="Report.pdf"),
+            job(2).copy(phase=QueuePhase.ERROR,failure="USB_TIMEOUT"),
+            job(3).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10))
+        assertEquals(listOf(1L),filterQueue(rows,QueueFilter.LIVE,"REPORT").map { it.id })
+        assertEquals(listOf(2L),filterQueue(rows,QueueFilter.FAILED,"timeout").map { it.id })
+        assertEquals(listOf(3L),filterQueue(rows,QueueFilter.COMPLETED,"").map { it.id })
+        assertEquals(3,rows.size)
+    }
     @Test fun removeSingleHistoryNeverDeletesLiveJobs() {
         val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.cancel(1)
         assertThrows(IllegalStateException::class.java) { q.removeHistory(2) }

@@ -351,3 +351,19 @@ internal data class QueueStorageEstimate(val sourceBytes: Long, val batchPages: 
     val fitsMinimum: Boolean get() = availableBytes >= minimumBytes
     val fitsMaximum: Boolean get() = availableBytes >= maximumBytes
 }
+
+/** Search local display labels and identifiers only; never inspect document bytes. */
+internal enum class QueueFilter { ALL, LIVE, COMPLETED, FAILED }
+internal fun filterQueue(records: List<QueueRecord>, filter: QueueFilter, query: String): List<QueueRecord> {
+    val term = query.trim().take(160)
+    return records.filter { row ->
+        val matches = when (filter) {
+            QueueFilter.ALL -> true
+            QueueFilter.LIVE -> !row.phase.terminal
+            QueueFilter.COMPLETED -> row.phase == QueuePhase.COUNTER_CONFIRMED
+            QueueFilter.FAILED -> row.phase.terminal && row.phase != QueuePhase.COUNTER_CONFIRMED
+        }
+        matches && (term.isEmpty() || row.id.toString().contains(term) || row.format.contains(term, true) ||
+            row.documentName?.contains(term, true) == true || row.failure?.contains(term, true) == true)
+    }
+}

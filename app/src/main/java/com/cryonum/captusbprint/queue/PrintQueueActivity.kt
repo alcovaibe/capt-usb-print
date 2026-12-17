@@ -22,9 +22,13 @@ class PrintQueueActivity : Activity() {
     private lateinit var jobs: LinearLayout
     private val exportWorker = Executors.newSingleThreadExecutor()
     private var exporting = false
+    private var filter = QueueFilter.ALL
+    private var search = ""
     private val listener: () -> Unit = { if (!isDestroyed && !isFinishing) render() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        filter = QueueFilter.entries.getOrElse(savedInstanceState?.getInt("filter") ?: 0) { QueueFilter.ALL }
+        search = savedInstanceState?.getString("search").orEmpty().take(160)
         CaptUi.systemBars(window, this)
         PrintQueueRuntime.initialize(this)
         val inset = CaptUi.dp(this, 16)
@@ -182,8 +186,15 @@ class PrintQueueActivity : Activity() {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         if (records.isEmpty()) jobs.addView(TextView(this).apply { setText(R.string.queue_empty) })
+        val shown = filterQueue(records, filter, search)
+        jobs.addView(Button(this).apply {
+            text = getString(R.string.queue_filter_count,shown.size,records.size)
+            setOnClickListener { configureFilter() }
+        })
+        if (shown.isEmpty() && records.isNotEmpty())
+            jobs.addView(TextView(this).apply { setText(R.string.queue_filter_empty) })
         val waiting = records.filter { it.phase == QueuePhase.QUEUED && it.ready && !it.usbStarted && it.confirmed == 0 }
-        (records.filter { !it.phase.terminal } + records.filter { it.phase.terminal }.asReversed()).forEach { record ->
+        (shown.filter { !it.phase.terminal } + shown.filter { it.phase.terminal }.asReversed()).forEach { record ->
             val c = this
             val row = LinearLayout(c).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -349,6 +360,30 @@ class PrintQueueActivity : Activity() {
             setOnClickListener { shareAllReports() }
         })
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("filter",filter.ordinal); outState.putString("search",search)
+    }
+    private fun configureFilter() {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,0,24,0) }
+        val mode = Spinner(this).apply {
+            adapter = ArrayAdapter(this@PrintQueueActivity,android.R.layout.simple_spinner_dropdown_item,
+                listOf(R.string.queue_filter_all,R.string.queue_filter_live,R.string.queue_filter_completed,R.string.queue_filter_failed).map { getString(it) })
+            setSelection(filter.ordinal); panel.addView(this)
+        }
+        val input = EditText(this).apply {
+            setSingleLine(true); hint = getString(R.string.queue_filter_query); setText(search)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(160)); panel.addView(this)
+        }
+        AlertDialog.Builder(this).setTitle(R.string.queue_filter_title).setView(panel)
+            .setNegativeButton(android.R.string.cancel,null)
+            .setNeutralButton(R.string.queue_filter_reset) { _, _ -> filter=QueueFilter.ALL; search=""; render() }
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                filter=QueueFilter.entries[mode.selectedItemPosition.coerceIn(0,QueueFilter.entries.lastIndex)]
+                search=input.text.toString().trim(); render()
+            }.show()
+    }
+
     private fun showDetails(id: Long) {
         val row = PrintQueueRuntime.snapshot().firstOrNull { it.id == id } ?: return
         val plan = PrintQueueRuntime.localPlan(id)
