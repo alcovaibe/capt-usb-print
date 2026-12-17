@@ -304,3 +304,6 @@ internal fun documentNameHint(segment: String?): String? {
             setOf("pdf", "jpg", "jpeg", "png", "doc", "docx", "xls", "xlsx")
     }
 }
+
+/** Unknown job directories are not disposable when the durable index was lost. */
+internal fun shouldPreserveUnknownSpool(historyLost: Boolean, directory: Boolean): Boolean = historyLost && directory

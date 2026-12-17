@@ -50,6 +50,10 @@ class PrintQueueActivity : Activity() {
             setPadding(0, 0, 0, CaptUi.dp(this@PrintQueueActivity, 12))
         })
         val records = PrintQueueRuntime.snapshot()
+        val preserved = PrintQueueRuntime.preservedUnknownBytes()
+        if (preserved > 0) jobs.addView(TextView(this).apply {
+            text = getString(R.string.queue_history_preserved, android.text.format.Formatter.formatFileSize(this@PrintQueueActivity, preserved))
+        })
         val maintenance = PrintQueueRuntime.maintenanceState()
         val busy = PrintQueueRuntime.isMaintenanceBusy()
         val maintenanceText = when (maintenance) {

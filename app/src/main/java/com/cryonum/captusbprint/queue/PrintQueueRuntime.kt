@@ -59,13 +59,17 @@ internal object PrintQueueRuntime {
                             val recoveredFrom: Long? = null)
     private fun root() = File(app.noBackupFilesDir, "print-queue").apply { mkdirs() }
     private fun history() = File(app.noBackupFilesDir, "print-history.json")
+    private fun preservationMarker() = File(app.noBackupFilesDir, "print-history-preserve-spool.json")
+    private var preserveUnknownSpool = false
+    @Synchronized fun preservedUnknownBytes(): Long = if (preserveUnknownSpool) orphanBytes else 0L
 
     @Synchronized fun initialize(context: Context) {
         if (initialized) return
         app = context.applicationContext
         val f = history()
+        preserveUnknownSpool = preservationMarker().exists()
         try {
-            if (f.isFile) {
+            if (f.isFile || File(f.path + ".bak").isFile) {
                 check(f.length() <= 1024 * 1024)
                 val json = JSONObject(AtomicFile(f).openRead().bufferedReader().use { it.readText() })
                 if (json.optBoolean("maintenancePending"))
@@ -108,8 +112,13 @@ internal object PrintQueueRuntime {
                 check(allocations.values.sum() <= MAX_DISK_BYTES)
                 // Never replay at boot: all restored, published PDF jobs require explicit resume.
                 queue.restore(records, json.optBoolean("paused"), resumable, parked)
+            } else if (root().listFiles()?.any { it.isDirectory } == true) {
+                error("HISTORY_MISSING_WITH_SPOOL")
             }
         } catch (_: Exception) {
+            // Unknown files may be the only copies of interrupted documents.
+            // Persist a fail-closed marker before replacing unreadable history.
+            preserveUnknownSpool = true
             // Corrupt metadata must not prevent manual diagnostics or imply a successful print.
             sources.clear(); allocations.clear()
             queue.restore(listOf(QueueRecord(ids.incrementAndGet(), "UNKNOWN", 1,
@@ -132,7 +141,8 @@ internal object PrintQueueRuntime {
         // An unacknowledged release still requires explicit verified printer maintenance.
         // It remains paused until the user presses Continue; CRC is checked before USB.
         sweepOrphans()
-        ids.set(maxOf(ids.get(), queue.snapshot().maxOfOrNull { it.id } ?: 0))
+        ids.set(maxOf(ids.get(), queue.snapshot().maxOfOrNull { it.id } ?: 0,
+            root().listFiles()?.mapNotNull { it.name.toLongOrNull()?.takeIf { id -> id in 1 until Long.MAX_VALUE } }?.maxOrNull() ?: 0))
         initialized = true
         persist()
     }
@@ -422,6 +432,8 @@ internal object PrintQueueRuntime {
         // Queue history is bounded. An evicted terminal record must release its
         // private source and per-job report, unless a worker still holds a lease.
         val known = queue.snapshot().map { it.id }.toSet()
+        if (preserveUnknownSpool && !preservationMarker().exists())
+            atomicWrite(preservationMarker(), mapOf("schemaVersion" to 1, "preserveUnknownSpool" to true))
         atomicWrite(history(), mapOf("schemaVersion" to 2, "paused" to queue.paused,
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
@@ -600,7 +612,7 @@ internal object PrintQueueRuntime {
         orphanBytes = 0
         root().listFiles()?.filter { it.name.toLongOrNull() !in owned }?.forEach { directory ->
             val id = directory.name.toLongOrNull()
-            if (!directory.deleteRecursively())
+            if (shouldPreserveUnknownSpool(preserveUnknownSpool, directory.isDirectory) || !directory.deleteRecursively())
                 orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             if (id != null) allocations.remove(id)
         }

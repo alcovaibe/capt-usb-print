@@ -21,6 +21,11 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun unknownSpoolIsNotDisposableAfterHistoryLoss() {
+        assertTrue(shouldPreserveUnknownSpool(true, true))
+        assertFalse(shouldPreserveUnknownSpool(false, true))
+        assertFalse(shouldPreserveUnknownSpool(true, false))
+    }
     @Test fun optionalDocumentNameHintNeverNeedsProviderMetadataOrOpaqueId() {
         assertEquals("report.pdf", documentNameHint("primary:Download/report.pdf"))
         assertEquals("word.DOCX", documentNameHint("word.DOCX"))
