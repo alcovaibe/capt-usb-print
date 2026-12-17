@@ -53,6 +53,7 @@
     <string name="queue_progress">Подтверждено CAPT: %1$d из %2$d листов</string>
     <string name="queue_queued">Ожидает своей очереди</string>
     <string name="queue_preparing">Подготовка документа</string>
+    <string name="queue_preparation_progress">Подготовлено страниц: %1$d из %2$d (печать ещё не началась)</string>
     <string name="queue_waiting_printer">Проверка принтера</string>
     <string name="queue_transmitting">Передача принтеру</string>
     <string name="queue_waiting_confirmation">Ожидание подтверждения CAPT</string>
