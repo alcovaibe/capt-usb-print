@@ -21,6 +21,14 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun etaIncludesMeasuredBatchOverheadWithoutInventingSamples() {
+        val eta = QueueEta()
+        eta.raster(1000); eta.raster(1000); eta.printed(2000); eta.printed(2000)
+        assertEquals(4L to 12L, eta.estimate(4,4,2))
+        eta.batchOverhead(3000); eta.batchOverhead(1000)
+        assertEquals(4L to 16L, eta.estimate(4,4,2))
+        assertEquals(0L to 0L, eta.estimate(0,0,0))
+    }
     @Test fun storageEstimateUsesBoundedSpoolRangeAndNeverGuessesCompression() {
         val mib = 1024L * 1024
         val e = QueueStorageEstimate(5*mib, 4, 30*mib)

@@ -238,6 +238,9 @@ internal class QueueEta {
     private var rasterCount = 0
     private var printMillis = 0L
     private var printCount = 0
+    private var overheadMillis = 0L
+    private var overheadCount = 0
+    fun batchOverhead(ms: Long) { require(ms >= 0); overheadMillis += ms; overheadCount++ }
     fun raster(ms: Long) { require(ms >= 0); rasterMillis += ms.coerceAtLeast(1); rasterCount++ }
     fun printed(ms: Long) { require(ms >= 0); printMillis += ms.coerceAtLeast(1); printCount++ }
     private fun remaining(ms: Long, count: Int, left: Int): Long? {
@@ -246,10 +249,15 @@ internal class QueueEta {
         if (count < 2) return null
         return kotlin.math.ceil(ms.toDouble() / count * left / 1000).toLong().coerceAtLeast(1)
     }
-    fun estimate(rasterLeft: Int, sheetsLeft: Int): Pair<Long?, Long?> {
+    fun estimate(rasterLeft: Int, sheetsLeft: Int, batchesLeft: Int = 0): Pair<Long?, Long?> {
+        require(batchesLeft >= 0)
         val prep = remaining(rasterMillis, rasterCount, rasterLeft)
         val print = remaining(printMillis, printCount, sheetsLeft)
-        return prep to if (prep != null && print != null) prep + print else null
+        // Measured admission/validation/release overhead, not a fictional fixed
+        // printer speed. Before the first completed batch this component is unknown.
+        val overhead = if (overheadCount == 0) 0L
+            else kotlin.math.ceil(overheadMillis.toDouble() / overheadCount * batchesLeft / 1000).toLong()
+        return prep to if (prep != null && print != null) prep + print + overhead else null
     }
 }
 

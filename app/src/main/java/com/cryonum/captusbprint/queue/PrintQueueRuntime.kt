@@ -1058,12 +1058,21 @@ internal object PrintQueueRuntime {
             var rasterLeft = 0
             var etaPreparation: Long? = null
             var etaTotal: Long? = null
+            var measuredBatchOverheadMillis = 0L
+            fun batchesRemaining(confirmed: Int): Int {
+                var base = confirmed; var count = 0
+                while (base < record.sheets) {
+                    base += DocumentContinuation.segment(work.plan, base, work.staged, work.batchLimit).size
+                    count++
+                }
+                return count
+            }
             fun updateEta(confirmed: Int) {
                 val nextPage = work.plan.outputPageOrder.getOrNull(confirmed)
                 synchronized(this) {
                     queue.position(id, nextPage?.plus(1), nextPage?.let { work.plan.copyForSheet(confirmed) })
                 }
-                val estimates = eta.estimate(rasterLeft, record.sheets - confirmed)
+                val estimates = eta.estimate(rasterLeft, record.sheets - confirmed, batchesRemaining(confirmed))
                 etaPreparation = estimates.first
                 etaTotal = estimates.second
                 progress(estimate(id, etaPreparation, etaTotal))
@@ -1109,6 +1118,7 @@ internal object PrintQueueRuntime {
                     "rasterElapsedMillis" to ((rasterElapsedMillis ?: 0L) +
                         (rasterStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "validationElapsedMillis" to validationElapsedMillis,
+                    "measuredBatchOverheadMillis" to measuredBatchOverheadMillis,
                     "usbElapsedMillis" to (priorUsbMillis +
                         (usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "usbAttemptStarted" to (attemptUsbStarted || phase == "USB_ATTEMPT_STARTED"),
@@ -1152,11 +1162,13 @@ internal object PrintQueueRuntime {
                     // A read-only readiness probe prevents expensive rendering for a
                     // disconnected, paper-out, busy or non-responsive printer.
                     check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
+                    val admissionStart = android.os.SystemClock.elapsedRealtime()
                     val preflightDevice = currentDevice()
                     attemptStage = "CAPT_READ_ONLY_PREFLIGHT"
                     report("PREPARING")
                     CaptPrinterMaintenance.checkReady(app, preflightDevice) { cancelled(id) }
                     currentDevice()
+                    var batchOverhead = android.os.SystemClock.elapsedRealtime() - admissionStart
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())
                     val requiredPages = order.distinct()
@@ -1194,8 +1206,9 @@ internal object PrintQueueRuntime {
                     report("PREPARING")
                     val validationStartedAt = android.os.SystemClock.elapsedRealtime()
                     cache.values.forEach { it.validate { cancelled(id) } }
-                    validationElapsedMillis = (validationElapsedMillis ?: 0L) +
-                        android.os.SystemClock.elapsedRealtime() - validationStartedAt
+                    val validationDuration = android.os.SystemClock.elapsedRealtime() - validationStartedAt
+                    validationElapsedMillis = (validationElapsedMillis ?: 0L) + validationDuration
+                    batchOverhead += validationDuration
                     attemptStage = "PERSISTING_SPOOL"
                     writeWork(work, segmentBase, false) // Invalidate any resume intent before USB.
                     if (cancelled(id)) throw CancellationException()
@@ -1243,6 +1256,10 @@ internal object PrintQueueRuntime {
                         priorUsbMillis += android.os.SystemClock.elapsedRealtime() - requireNotNull(usbStartedAt)
                         usbStartedAt = null
                         completedSegments++
+                        // The tail after the last confirmed sheet includes END/RELEASE.
+                        batchOverhead += (android.os.SystemClock.elapsedRealtime() - sheetStarted).coerceAtLeast(0)
+                        measuredBatchOverheadMillis += batchOverhead
+                        eta.batchOverhead(batchOverhead)
                         if (confirmed < record.sheets) {
                             report("SEGMENT_CONFIRMED")
                             if (cancelled(id)) throw CancellationException()
