@@ -98,9 +98,9 @@ internal object PrintQueueRuntime {
         // A retained terminal PDF is never runnable: only a new explicit operator
         // recovery action may create a suffix job after verified maintenance.
         queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets }
-            .sortedByDescending { it.id }.firstOrNull {
+            .sortedByDescending { it.id }.filter {
                 File(File(root(), it.id.toString()), "manual-recovery.json").isFile
-            }?.let { record ->
+            }.take(4).forEach { record ->
                 runCatching { readManualRecovery(record) }.onSuccess { work ->
                     val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                     if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
@@ -165,7 +165,7 @@ internal object PrintQueueRuntime {
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
     }
 
-    /** Retain at most one terminal private PDF, under the existing disk quota.
+    /** Retain up to four terminal private PDFs, under the existing disk quota.
      * Its metadata describes the original plan, never a new automatic print intent. */
     @Synchronized private fun retainManualRecovery(id: Long, work: Work): Boolean {
         val record = queue.snapshot().firstOrNull { it.id == id } ?: return false
@@ -182,9 +182,9 @@ internal object PrintQueueRuntime {
         work.prepared = null
         writeManualManifest(id, work) { false }
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        sources.filter { (other, item) -> other != id && manualFile(item).isFile &&
-            queue.snapshot().any { it.id == other && it.phase.terminal } }.keys.toList()
-            .forEach { cleanup(it) }
+        sources.filter { (other, item) -> manualFile(item).isFile &&
+            queue.snapshot().any { it.id == other && it.phase.terminal } }.keys
+            .sortedDescending().drop(4).forEach { cleanup(it) }
         main.post { listeners.forEach { it() } }
         return true
     }
@@ -198,8 +198,12 @@ internal object PrintQueueRuntime {
         cleanup(id); persist()
     }
 
+    @Synchronized fun recoverySlotAvailable(): Boolean = queue.snapshot().let { records ->
+        records.count { !it.phase.terminal } < 4 &&
+            records.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }
+    }
     @Synchronized fun requestManualRecovery(id: Long, lastPrinted: Int) {
-        check(!maintenanceBusy && !hasWork() && intakes.isEmpty() && canRecover(id))
+        check(!maintenanceBusy && recoverySlotAvailable() && intakes.isEmpty() && canRecover(id))
         val old = queue.snapshot().single { it.id == id }
         require(lastPrinted in 0 until old.sheets)
         beginMaintenance()
@@ -215,7 +219,7 @@ internal object PrintQueueRuntime {
         var committed = false
         try {
             val work = synchronized(this) {
-                check(maintenanceBusy && !hasWork() && canRecover(id))
+                check(maintenanceBusy && recoverySlotAvailable() && canRecover(id))
                 sources.getValue(id)
             }
             val plan = work.plan.remainingAfterManualCheck(lastPrinted)
@@ -233,7 +237,7 @@ internal object PrintQueueRuntime {
             if (!result.cleared || !result.paperReady) return
             val device = CaptPrinterMaintenance.deviceKey(app)
             synchronized(this) {
-                check(maintenanceBusy && !hasWork() && intakes.isEmpty() && canRecover(id))
+                check(maintenanceBusy && recoverySlotAvailable() && intakes.isEmpty() && canRecover(id))
                 val nextId = ids.incrementAndGet()
                 newId = nextId
                 val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
@@ -242,7 +246,7 @@ internal object PrintQueueRuntime {
                 copied = source.copyForPrint(directory) { reserve(nextId, it) }
                 val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
                 writeManualManifest(nextId, newWork) { false }
-                queue.add(QueueRecord(nextId, "PDF", plan.outputPageOrder.size))
+                queue.addPriority(QueueRecord(nextId, "PDF", plan.outputPageOrder.size))
                 sources[nextId] = newWork
                 queue.resumeAfterInspection()
                 persist()
@@ -483,7 +487,7 @@ internal object PrintQueueRuntime {
         }
     }
     @Synchronized fun cancel(id: Long) {
-        if (queue.snapshot().none { it.id == id }) return
+        if (queue.snapshot().none { it.id == id && !it.phase.terminal }) return
         queue.cancel(id)
         if (queue.snapshot().firstOrNull { it.id == id }?.phase == QueuePhase.CANCELLED) cleanup(id)
         persist()

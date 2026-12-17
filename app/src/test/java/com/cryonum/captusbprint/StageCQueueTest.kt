@@ -33,6 +33,14 @@ class StageCQueueTest {
         }
         assertEquals(1, duplicate.snapshot().size)
     }
+    @Test fun manualRecoveryGetsPriorityWithoutMergingOrDiscardingQueuedJobs() {
+        val q = DocumentQueue()
+        q.add(job(1)); q.add(job(2)); q.pauseForPrinter()
+        q.addPriority(job(3))
+        q.resumeAfterInspection()
+        assertEquals(3L, q.next()!!.id)
+        assertEquals(setOf(1L, 2L), q.snapshot().filter { it.phase == QueuePhase.QUEUED }.map { it.id }.toSet())
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

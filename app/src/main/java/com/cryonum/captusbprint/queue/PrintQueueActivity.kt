@@ -207,7 +207,7 @@ class PrintQueueActivity : Activity() {
                 jobs.addView(TextView(this).apply { setText(R.string.queue_manual_recovery_help) })
                 jobs.addView(Button(this).apply {
                     setText(R.string.queue_manual_recovery)
-                    isEnabled = !busy && !PrintQueueRuntime.hasWork()
+                    isEnabled = !busy && PrintQueueRuntime.recoverySlotAvailable()
                     setOnClickListener { manualRecovery(record) }
                 })
                 jobs.addView(Button(this).apply {

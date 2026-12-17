@@ -32,6 +32,12 @@ internal class DocumentQueue {
         records.add(record)
         while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal }.also { check(it >= 0) })
     }
+    @Synchronized fun addPriority(record: QueueRecord) {
+        check(active == null)
+        add(record)
+        records.removeAt(records.indexOfFirst { it.id == record.id })
+        records.add(0, record)
+    }
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
         check(index >= 0 && records[index].phase == QueuePhase.QUEUED && !records[index].ready)

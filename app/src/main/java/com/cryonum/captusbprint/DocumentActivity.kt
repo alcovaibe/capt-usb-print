@@ -294,9 +294,10 @@ class DocumentActivity : Activity() {
                     pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
                     startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
                     copies.setText(saved?.getString("copies") ?: "1")
-                    if (runCatching { plan(source) }.isFailure) {
-                        pageRange.setText(""); startPage.setText(""); copies.setText("1")
-                    }
+                    // Keep an invalid remembered selection visible; never silently
+                    // replace it with an all-pages print. ConfirmPrint validates again.
+                    val invalidSelection = runCatching { plan(source) }.isFailure
+                    if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
                     val choice = (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
                     (orientation.getChildAt(choice) as RadioButton).isChecked = true
                     rotation.isChecked = saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false)

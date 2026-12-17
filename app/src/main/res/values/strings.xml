@@ -71,6 +71,7 @@
     <string name="queue_cancel_waiting_confirm">Отменить только ожидающие задания? Активное задание не прерывается.</string>
     <string name="queue_clear_history_only">Очистить историю</string>
     <string name="queue_clear_history_confirm">Удалить завершённые записи и их отчёты, кроме заданий с сохранённым PDF для восстановления?</string>
+    <string name="document_saved_range_invalid">Сохранённый диапазон больше не подходит этому документу. Исправьте его вручную перед печатью.</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>
