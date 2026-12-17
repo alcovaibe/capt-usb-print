@@ -521,6 +521,34 @@ class StageCQueueTest {
         assertNull(q.snapshot().first().totalEtaSeconds)
     }
 
+    @Test fun processDeathAtEveryActivePhaseNeverReplaysAndPreservesDurableCheckpoint() {
+        for (phase in listOf(QueuePhase.PREPARING,QueuePhase.WAITING_PRINTER,QueuePhase.TRANSMITTING,
+            QueuePhase.WAITING_CONFIRMATION)) {
+            for (started in listOf(false,true)) {
+                val boundary = if (started) 8 else 0
+                val persisted = QueueRecord(10,"PDF",151,phase=phase,confirmed=boundary,
+                    usbStarted=started,preparedPages=16,preparationTotal=151)
+                val restored = DocumentQueue()
+                restored.restore(listOf(persisted,job(11)),publishedQueued=setOf(11L))
+                val failed = restored.snapshot().single { it.id==10L }
+                assertEquals(if (started) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,failed.phase)
+                assertEquals(boundary,failed.confirmed)
+                assertEquals("PROCESS_INTERRUPTED",failed.failure)
+                assertNull(restored.next())
+                restored.resumeAfterInspection()
+                assertEquals(11L,restored.next()!!.id)
+            }
+        }
+        // A proven parked boundary, unlike an in-flight USB attempt, is resumable
+        // only after explicit inspection. A held intake is never published.
+        val q=DocumentQueue()
+        q.restore(listOf(QueueRecord(20,"PDF",151,confirmed=8,usbStarted=true),
+            job(21).copy(ready=false)),publishedQueued=setOf(20L,21L))
+        assertNull(q.next())
+        assertEquals(QueuePhase.ERROR,q.snapshot().last().phase)
+        q.resumeAfterInspection()
+        assertEquals(8,q.next()!!.confirmed)
+    }
     @Test fun interruptedPreparationRemainsExplicitlyRecoverableButNeverRunnable() {
         val q = DocumentQueue()
         q.restore(listOf(job(1).copy(phase = QueuePhase.PREPARING, confirmed = 0),
