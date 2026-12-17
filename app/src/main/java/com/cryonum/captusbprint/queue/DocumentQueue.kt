@@ -374,7 +374,9 @@ internal fun filterQueue(records: List<QueueRecord>, filter: QueueFilter, query:
 
 /** Evidence from retained queue history, not the printer's lifetime meter. */
 internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, val failed: Int,
-    val cancelled: Int, val uncertain: Int, val confirmedSides: Long, val live: Int) {
+    val cancelled: Int, val uncertain: Int, val confirmedSides: Long, val live: Int,
+    val systemJobs: Int, val systemConfirmedSides: Long, val reprintJobs: Int,
+    val uncertainConfirmedSides: Long) {
     companion object {
         fun from(rows: List<QueueRecord>) = QueueHistoryStatistics(rows.size,
             rows.count { it.phase == QueuePhase.COUNTER_CONFIRMED },
@@ -382,7 +384,11 @@ internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, va
             rows.count { it.phase == QueuePhase.CANCELLED },
             rows.count { it.phase == QueuePhase.OUTCOME_UNKNOWN },
             rows.sumOf { it.confirmed.toLong() },
-            rows.count { !it.phase.terminal })
+            rows.count { !it.phase.terminal },
+            rows.count { it.isSystemPrint },
+            rows.filter { it.isSystemPrint }.sumOf { it.confirmed.toLong() },
+            rows.count { it.reprintOfId != null },
+            rows.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN }.sumOf { it.confirmed.toLong() })
     }
 }
 

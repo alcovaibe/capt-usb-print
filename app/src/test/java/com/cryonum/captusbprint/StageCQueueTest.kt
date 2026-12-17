@@ -51,6 +51,15 @@ class StageCQueueTest {
         assertEquals(1,stats.cancelled); assertEquals(1,stats.live)
         assertEquals(14L,stats.confirmedSides)
         assertEquals(0L,QueueHistoryStatistics.from(emptyList()).confirmedSides)
+        val mixed=QueueHistoryStatistics.from(listOf(
+            QueueRecord(10,"SYSTEM_PDF",10,phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10),
+            job(11).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=3,reprintOfId=8),
+            job(12)))
+        assertEquals(13L,mixed.confirmedSides)
+        assertEquals(1,mixed.systemJobs)
+        assertEquals(10L,mixed.systemConfirmedSides)
+        assertEquals(1,mixed.reprintJobs)
+        assertEquals(3L,mixed.uncertainConfirmedSides)
     }
     @Test fun historyFilterDoesNotMutateQueueOrMatchDocumentContents() {
         val rows=listOf(job(1).copy(documentName="Report.pdf"),

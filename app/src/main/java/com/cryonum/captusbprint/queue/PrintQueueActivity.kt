@@ -95,7 +95,10 @@ class PrintQueueActivity : Activity() {
                 val stats = QueueHistoryStatistics.from(PrintQueueRuntime.snapshot())
                 AlertDialog.Builder(this@PrintQueueActivity).setTitle(R.string.queue_statistics)
                     .setMessage(getString(R.string.queue_statistics_body,stats.jobs,stats.completed,stats.failed,
-                        stats.cancelled,stats.uncertain,stats.live,stats.confirmedSides))
+                        stats.cancelled,stats.uncertain,stats.live,stats.confirmedSides) +
+                        "\n\n" + getString(R.string.queue_statistics_origin,
+                            stats.jobs-stats.systemJobs,stats.confirmedSides-stats.systemConfirmedSides,
+                            stats.systemJobs,stats.systemConfirmedSides,stats.reprintJobs,stats.uncertainConfirmedSides))
                     .setPositiveButton(android.R.string.ok,null).show()
             }
         })
