@@ -1042,7 +1042,7 @@ internal object PrintQueueRuntime {
     }
 
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
-        usbStarted: Boolean? = null, failure: String? = null) {
+        usbStarted: Boolean? = null, failure: String? = null, paperObserved: Boolean = false) {
         val previous = queue.snapshot().single { it.id == id }.phase
         queue.update(id, phase, confirmed, usbStarted, failure)
         if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED",
@@ -1053,7 +1053,7 @@ internal object PrintQueueRuntime {
             val row = queue.snapshot().single { it.id == id }
             main.post { runCatching {
                 QueueEventNotifications.completed(app,row)
-                QueueEventNotifications.paper(app,row)
+                QueueEventNotifications.paper(app,row,paperObserved)
                 if (phase == QueuePhase.TRANSMITTING) QueueEventNotifications.clearPaper(app)
             } }
         }
@@ -1485,7 +1485,12 @@ internal object PrintQueueRuntime {
                     }
                     etaPreparation = null; etaTotal = null
                     report(final.name)
-                    change(id, final, confirmed, failure = failure)
+                    val paperObserved = (local.protocolDiagnostics["events"] as? List<*>)?.any { entry ->
+                        val event = entry as? Map<*,*>
+                        event?.get("event") == "PAPER_OUT_OBSERVED" ||
+                            (event?.get("event") == "PRINT_STOPPED" && event["primaryFailureCode"] == "PAPER_OUT")
+                    } == true
+                    change(id, final, confirmed, failure = failure, paperObserved = paperObserved)
                     break
                 }
             } catch (error: Throwable) {

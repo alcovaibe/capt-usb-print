@@ -146,6 +146,7 @@
     <string name="queue_filter_empty">По выбранному фильтру ничего не найдено</string>
     <string name="queue_event_channel">События печати</string>
     <string name="queue_event_pause">Откройте очередь и подтвердите продолжение после проверки листов.</string>
+    <string name="queue_event_paper_uncertain">Обнаружена нехватка бумаги; результат печати неопределён</string>
     <string name="queue_event_paper">Подтверждено %1$d/%2$d сторон. Проверьте бумагу и фактические листы в очереди. Автоповтора нет.</string>
     <string name="queue_event_complete">Печать подтверждена принтером</string>
     <string name="queue_statistics">Статистика печати</string>

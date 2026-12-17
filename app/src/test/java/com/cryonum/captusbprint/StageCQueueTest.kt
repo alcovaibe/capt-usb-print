@@ -21,6 +21,13 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun paperNotificationNeverTreatsUncertainBoundaryAsResumable() {
+        assertEquals(PaperEvent.WAITING,paperEvent(job(1).copy(phase=QueuePhase.WAITING_PAPER),false))
+        assertEquals(PaperEvent.UNCERTAIN,paperEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,
+            failure="PRINTER_CLEAR_REQUIRED"),true))
+        assertNull(paperEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,failure="USB_TIMEOUT"),false))
+        assertNull(paperEvent(job(1).copy(phase=QueuePhase.CANCELLED),true))
+    }
     @Test fun completionNotificationRequiresConfirmedOutcomeNotJustFullCount() {
         assertTrue(isCompletionEvent(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10)))
         assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=10)))

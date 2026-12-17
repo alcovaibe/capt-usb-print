@@ -388,3 +388,11 @@ internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, va
 
 internal fun isCompletionEvent(row: QueueRecord): Boolean =
     row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets
+
+internal enum class PaperEvent { WAITING, UNCERTAIN }
+internal fun paperEvent(row: QueueRecord, observed: Boolean): PaperEvent? = when {
+    row.phase == QueuePhase.WAITING_PAPER -> PaperEvent.WAITING
+    row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT" -> PaperEvent.WAITING
+    row.phase == QueuePhase.OUTCOME_UNKNOWN && (observed || row.failure in setOf("PAPER_OUT","PAPER_BOUNDARY_UNKNOWN")) -> PaperEvent.UNCERTAIN
+    else -> null
+}

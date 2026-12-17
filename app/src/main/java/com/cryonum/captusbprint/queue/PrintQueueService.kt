@@ -160,10 +160,11 @@ internal object QueueEventNotifications {
             .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle(title).setContentText(message)
             .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
     }
-    fun paper(context: Context, row: QueueRecord) {
-        if (row.phase == QueuePhase.WAITING_PAPER || (row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT"))
-            post(context,PAPER,context.getString(R.string.queue_waiting_paper),
-                context.getString(R.string.queue_event_paper,row.confirmed,row.sheets))
+    fun paper(context: Context, row: QueueRecord, observed: Boolean = false) {
+        val event = paperEvent(row,observed) ?: return
+        val title = if (event == PaperEvent.UNCERTAIN) R.string.queue_event_paper_uncertain else R.string.queue_waiting_paper
+        post(context,PAPER,context.getString(title),
+            context.getString(R.string.queue_event_paper,row.confirmed,row.sheets))
     }
     @android.annotation.SuppressLint("MissingPermission")
     fun paused(context: Context) {
