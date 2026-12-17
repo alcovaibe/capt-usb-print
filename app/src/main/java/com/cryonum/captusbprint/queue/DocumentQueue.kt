@@ -38,6 +38,18 @@ internal class DocumentQueue {
         records.removeAt(records.indexOfFirst { it.id == record.id })
         records.add(0, record)
     }
+    /** Reorder unstarted, activated jobs only; an active/parked job is never displaced. */
+    @Synchronized fun moveWaiting(id: Long, delta: Int): Boolean {
+        require(delta == -1 || delta == 1)
+        val eligible = records.indices.filter { index ->
+            val item = records[index]
+            item.phase == QueuePhase.QUEUED && item.ready && !item.usbStarted && item.confirmed == 0
+        }
+        val from = eligible.indexOfFirst { records[it].id == id }
+        if (from < 0 || from + delta !in eligible.indices) return false
+        java.util.Collections.swap(records, eligible[from], eligible[from + delta])
+        return true
+    }
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
         check(index >= 0 && records[index].phase == QueuePhase.QUEUED && !records[index].ready)

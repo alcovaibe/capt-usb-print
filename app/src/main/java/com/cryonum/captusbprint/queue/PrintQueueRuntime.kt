@@ -494,6 +494,10 @@ internal object PrintQueueRuntime {
         if (queue.snapshot().firstOrNull { it.id == id }?.phase == QueuePhase.CANCELLED) cleanup(id)
         persist()
     }
+    @Synchronized fun moveWaiting(id: Long, delta: Int) {
+        check(!maintenanceBusy)
+        if (queue.moveWaiting(id, delta)) persist()
+    }
     @Synchronized fun pauseAtBoundary() {
         check(!maintenanceBusy)
         queue.pauseForPrinter()

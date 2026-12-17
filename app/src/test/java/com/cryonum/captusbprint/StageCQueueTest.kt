@@ -53,6 +53,20 @@ class StageCQueueTest {
         assertEquals(1L, q.next()!!.id)
         assertEquals(8, q.snapshot().first().confirmed)
     }
+    @Test fun reorderWaitingNeverDisplacesActiveOrPartiallyPrintedOwner() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
+        q.next()
+        assertFalse(q.moveWaiting(1, 1))
+        assertTrue(q.moveWaiting(3, -1))
+        assertEquals(listOf(1L, 3L, 2L), q.snapshot().map { it.id })
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        q.pauseForPrinter(); q.parkSegment(1, 8)
+        assertFalse(q.moveWaiting(1, 1))
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

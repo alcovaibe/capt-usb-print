@@ -152,7 +152,8 @@ class PrintQueueActivity : Activity() {
             typeface = android.graphics.Typeface.DEFAULT_BOLD
         })
         if (records.isEmpty()) jobs.addView(TextView(this).apply { setText(R.string.queue_empty) })
-        records.asReversed().forEach { record ->
+        val waiting = records.filter { it.phase == QueuePhase.QUEUED && it.ready && !it.usbStarted && it.confirmed == 0 }
+        (records.filter { !it.phase.terminal } + records.filter { it.phase.terminal }.asReversed()).forEach { record ->
             val c = this
             val row = LinearLayout(c).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -196,6 +197,20 @@ class PrintQueueActivity : Activity() {
                 setPadding(CaptUi.dp(c, 12), 0, 0, 0)
             })
             jobs.addView(row)
+            val waitingIndex = waiting.indexOfFirst { it.id == record.id }
+            if (waitingIndex >= 0 && waiting.size > 1) {
+                jobs.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    addView(Button(this@PrintQueueActivity).apply {
+                        setText(R.string.queue_move_up); isEnabled = !busy && waitingIndex > 0
+                        setOnClickListener { runCatching { PrintQueueRuntime.moveWaiting(record.id, -1) } }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(Button(this@PrintQueueActivity).apply {
+                        setText(R.string.queue_move_down); isEnabled = !busy && waitingIndex < waiting.lastIndex
+                        setOnClickListener { runCatching { PrintQueueRuntime.moveWaiting(record.id, 1) } }
+                    }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+            }
             if (record.phase == QueuePhase.WAITING_PAPER) {
                 jobs.addView(TextView(this).apply {
                     setText(if (record.failure == "PRINTER_CLEAR_REQUIRED")
