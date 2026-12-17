@@ -409,6 +409,8 @@ class PrintQueueActivity : Activity() {
             appendLine(phase(row.phase))
             appendLine(getString(R.string.ui_queue_count,row.confirmed,row.sheets))
             row.failure?.let { appendLine(getString(R.string.queue_failure,failure(it))); appendLine(it) }
+            if (row.phase == QueuePhase.OUTCOME_UNKNOWN)
+                appendLine(getString(R.string.queue_failure_unknown_help))
             appendLine(getString(R.string.queue_detail_usb, row.usbStarted.toString()))
             row.recoveredFromId?.let { appendLine(getString(R.string.queue_detail_parent,it.toString())) }
             row.reprintOfId?.let { appendLine(getString(R.string.queue_detail_parent,it.toString())) }
@@ -545,7 +547,19 @@ class PrintQueueActivity : Activity() {
         "PRINTER_CLEAR_REQUIRED" -> R.string.queue_clear_required
         "RESUME_SOURCE_INVALID" -> R.string.queue_resume_source_invalid
         "PROCESS_INTERRUPTED", "SERVICE_INTERRUPTED" -> R.string.failure_interrupted
-        "HISTORY_UNREADABLE" -> R.string.failure_history
+        "HISTORY_UNREADABLE", "HISTORY_MISSING_WITH_SPOOL", "QUEUE_PERSIST_FAILED" -> R.string.queue_failure_history_preserve
+        "BATCH_RELEASE_NOT_VERIFIED", "CLEAR_NOT_CONFIRMED", "CLEANUP_FAILED", "PAPER_DELIVERY_UNSETTLED" -> R.string.queue_failure_release
+        "CAPT_COMMAND_REJECTED" -> R.string.queue_failure_rejected
+        "QUEUE_SPOOL_MISSING", "RESUME_SOURCE_MISSING", "CONTINUATION_STATE_FAILED" -> R.string.queue_failure_spool
+        "QUEUE_SPOOL_DELETE_FAILED" -> R.string.queue_failure_storage_cleanup
+        "INTAKE_INTERRUPTED", "SYSTEM_INTAKE_FAILED" -> R.string.queue_failure_intake
+        "JOB_EDITED" -> R.string.queue_failure_edited
+        "JOB_EDIT_STALE", "JOB_EDIT_FAILED", "REPRINT_UNAVAILABLE" -> R.string.queue_failure_edit
+        "RECOVERY_LINK_FAILED", "MANUAL_RECOVERY_FAILED" -> R.string.queue_manual_recovery_failed
+        "SERVICE_START_FAILED" -> R.string.queue_start_failed
+        "PRINTER_BUSY" -> R.string.failure_busy
+        "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
+        "DUPLICATE_SUBMISSION" -> R.string.queue_duplicate_intent
         else -> R.string.failure_preparation
     })
     private fun phase(phase: QueuePhase): String = getString(when (phase) {
