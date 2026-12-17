@@ -310,3 +310,12 @@ internal fun documentNameHint(segment: String?): String? {
 
 /** Unknown job directories are not disposable when the durable index was lost. */
 internal fun shouldPreserveUnknownSpool(historyLost: Boolean, directory: Boolean): Boolean = historyLost && directory
+
+/** Conservative range; the compressed size cannot be known before rendering. */
+internal data class QueueStorageEstimate(val sourceBytes: Long, val batchPages: Int, val availableBytes: Long) {
+    init { require(sourceBytes in 0..256L*1024*1024 && batchPages in 0..16 && availableBytes >= 0) }
+    val minimumBytes: Long get() = sourceBytes + batchPages * (12L + 110L * 5L)
+    val maximumBytes: Long get() = sourceBytes + batchPages * (12L * 1024 * 1024 + 452)
+    val fitsMinimum: Boolean get() = availableBytes >= minimumBytes
+    val fitsMaximum: Boolean get() = availableBytes >= maximumBytes
+}

@@ -69,6 +69,15 @@ internal object PrintQueueRuntime {
     @Synchronized private fun newBatchLimit(): Int = DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
         Runtime.getRuntime().maxMemory(), minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(),
             root().usableSpace - HEADROOM).coerceAtLeast(0))
+    @Synchronized private fun availableSpoolBytes(): Long =
+        minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM).coerceAtLeast(0)
+    @Synchronized fun estimateStorage(sourceBytes: Long, pdf: Boolean, outputSheets: Int): QueueStorageEstimate {
+        val available = availableSpoolBytes()
+        val limit = if (pdf) DocumentContinuation.chooseBatchLimit(requestedBatchLimit(), Runtime.getRuntime().maxMemory(),
+            (available - sourceBytes).coerceAtLeast(0)) else 1
+        return QueueStorageEstimate(sourceBytes, minOf(outputSheets, limit), available)
+    }
+    @Synchronized private fun prefetchStopped(): Boolean = queue.paused || maintenanceBusy
     @Synchronized private fun canPrefetch(pages: Int): Boolean =
         DocumentContinuation.canPrefetch(pages, Runtime.getRuntime().maxMemory(),
             minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM))
@@ -505,6 +514,8 @@ internal object PrintQueueRuntime {
         source.validatePlan(plan)
         val (id, directory, generation) = synchronized(this) {
             check(hasRoom()) { "Queue full" }
+            check(estimateStorage(source.overview.copiedBytes, source.overview.format.name == "PDF",
+                plan.outputPageOrder.size).minimumBytes <= availableSpoolBytes()) { "QUEUE_STORAGE_LIMIT" }
             check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
             val nextId = ids.incrementAndGet()
             val path = File(root(), nextId.toString()).apply { check(mkdir()) }
@@ -989,7 +1000,7 @@ internal object PrintQueueRuntime {
                 val stop = java.util.concurrent.atomic.AtomicBoolean(false)
                 val task = java.util.concurrent.FutureTask<Map<Int, Pair<Int, Long>>> {
                     val results = linkedMapOf<Int, Pair<Int, Long>>()
-                    val guard = { stop.get() || cancelled(id) || isPaused() }
+                    val guard = { stop.get() || cancelled(id) || prefetchStopped() }
                     for (page in pages) {
                         if (guard()) throw CancellationException()
                         val start = android.os.SystemClock.elapsedRealtime()
@@ -1149,6 +1160,11 @@ internal object PrintQueueRuntime {
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())
                     val requiredPages = order.distinct()
+                    // Minimum legal spool size; the actual strip-by-strip reservation
+                    // remains authoritative for incompressible documents.
+                    check(QueueStorageEstimate(0, requiredPages.count { it !in cache }, availableSpoolBytes()).fitsMinimum) {
+                        "QUEUE_STORAGE_LIMIT"
+                    }
                     rasterStartedAt = android.os.SystemClock.elapsedRealtime()
                     for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()

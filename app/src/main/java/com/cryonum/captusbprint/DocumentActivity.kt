@@ -662,6 +662,13 @@ class DocumentActivity : Activity() {
             UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
         }.singleOrNull()
         if (device == null || !usb.hasPermission(device)) { status.setText(R.string.document_no_printer); return }
+        val storage = PrintQueueRuntime.estimateStorage(source.overview.copiedBytes,
+            source.overview.format == DocumentFormat.PDF, frozen.outputPageOrder.size)
+        if (!storage.fitsMinimum) { status.setText(R.string.queue_storage_limit); return }
+        val storageText = getString(R.string.document_storage_estimate,
+            android.text.format.Formatter.formatFileSize(this, storage.maximumBytes),
+            android.text.format.Formatter.formatFileSize(this, storage.availableBytes)) +
+            if (!storage.fitsMaximum) "\n" + getString(R.string.document_storage_uncertain) else ""
         val request = generation
         val submission = UUID.randomUUID().toString()
         AlertDialog.Builder(this).setTitle(R.string.document_print)
@@ -672,7 +679,8 @@ class DocumentActivity : Activity() {
                     else R.string.document_landscape), frozen.contentRotationDegrees) +
                 (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
                 (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
-                (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else ""))
+                (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
+                "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||

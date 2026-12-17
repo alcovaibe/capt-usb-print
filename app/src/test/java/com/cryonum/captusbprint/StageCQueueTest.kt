@@ -21,6 +21,15 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun storageEstimateUsesBoundedSpoolRangeAndNeverGuessesCompression() {
+        val mib = 1024L * 1024
+        val e = QueueStorageEstimate(5*mib, 4, 30*mib)
+        assertTrue(e.fitsMinimum); assertFalse(e.fitsMaximum)
+        assertEquals(5*mib + 4*562, e.minimumBytes)
+        assertEquals(53*mib + 4*452, e.maximumBytes)
+        assertFalse(QueueStorageEstimate(5*mib, 1, 5*mib).fitsMinimum)
+        assertTrue(QueueStorageEstimate(0, 0, 0).fitsMaximum)
+    }
     @Test fun speculativePreparationNeedsSeparateBoundedDiskAndMemoryBudget() {
         val c = com.cryonum.captusbprint.core.DocumentContinuation
         val mib = 1024L * 1024
