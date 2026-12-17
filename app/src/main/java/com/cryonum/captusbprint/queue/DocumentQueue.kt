@@ -367,3 +367,17 @@ internal fun filterQueue(records: List<QueueRecord>, filter: QueueFilter, query:
             row.documentName?.contains(term, true) == true || row.failure?.contains(term, true) == true)
     }
 }
+
+/** Evidence from retained queue history, not the printer's lifetime meter. */
+internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, val failed: Int,
+    val cancelled: Int, val uncertain: Int, val confirmedSides: Long, val live: Int) {
+    companion object {
+        fun from(rows: List<QueueRecord>) = QueueHistoryStatistics(rows.size,
+            rows.count { it.phase == QueuePhase.COUNTER_CONFIRMED },
+            rows.count { it.phase == QueuePhase.ERROR },
+            rows.count { it.phase == QueuePhase.CANCELLED },
+            rows.count { it.phase == QueuePhase.OUTCOME_UNKNOWN },
+            rows.sumOf { it.confirmed.toLong() },
+            rows.count { !it.phase.terminal })
+    }
+}

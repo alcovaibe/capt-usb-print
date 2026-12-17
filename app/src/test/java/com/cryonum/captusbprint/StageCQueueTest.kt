@@ -21,6 +21,16 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun statisticsCountsOnlyConfirmedSidesAndDistinguishesUncertainJobs() {
+        val rows=listOf(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10),
+            job(2).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=4),job(3),
+            job(4).copy(phase=QueuePhase.CANCELLED))
+        val stats=QueueHistoryStatistics.from(rows)
+        assertEquals(4,stats.jobs); assertEquals(1,stats.completed); assertEquals(1,stats.uncertain)
+        assertEquals(1,stats.cancelled); assertEquals(1,stats.live)
+        assertEquals(14L,stats.confirmedSides)
+        assertEquals(0L,QueueHistoryStatistics.from(emptyList()).confirmedSides)
+    }
     @Test fun historyFilterDoesNotMutateQueueOrMatchDocumentContents() {
         val rows=listOf(job(1).copy(documentName="Report.pdf"),
             job(2).copy(phase=QueuePhase.ERROR,failure="USB_TIMEOUT"),

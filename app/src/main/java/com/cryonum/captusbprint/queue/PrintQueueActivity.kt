@@ -76,6 +76,16 @@ class PrintQueueActivity : Activity() {
             setOnCheckedChangeListener { _, checked -> PrintQueueRuntime.setKeepCompletedPdf(checked) }
         })
         val records = PrintQueueRuntime.snapshot()
+        jobs.addView(Button(this).apply {
+            setText(R.string.queue_statistics)
+            setOnClickListener {
+                val stats = QueueHistoryStatistics.from(PrintQueueRuntime.snapshot())
+                AlertDialog.Builder(this@PrintQueueActivity).setTitle(R.string.queue_statistics)
+                    .setMessage(getString(R.string.queue_statistics_body,stats.jobs,stats.completed,stats.failed,
+                        stats.cancelled,stats.uncertain,stats.live,stats.confirmedSides))
+                    .setPositiveButton(android.R.string.ok,null).show()
+            }
+        })
         val preserved = PrintQueueRuntime.preservedUnknownBytes()
         if (preserved > 0) jobs.addView(TextView(this).apply {
             text = getString(R.string.queue_history_preserved, android.text.format.Formatter.formatFileSize(this@PrintQueueActivity, preserved))

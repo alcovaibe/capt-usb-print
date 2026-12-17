@@ -146,6 +146,8 @@
     <string name="queue_event_pause">Откройте очередь и подтвердите продолжение после проверки листов.</string>
     <string name="queue_event_paper">Подтверждено %1$d/%2$d сторон. Проверьте бумагу и фактические листы в очереди. Автоповтора нет.</string>
     <string name="queue_event_complete">Печать подтверждена принтером</string>
+    <string name="queue_statistics">Статистика печати</string>
+    <string name="queue_statistics_body">По сохранённым записям (не счётчик принтера за всё время):\nЗаданий: %1$d\nЗавершено: %2$d\nОшибок: %3$d\nОтменено: %4$d\nНеопределённый результат: %5$d\nТекущих: %6$d\nПодтверждённых сторон: %7$d\nУдаление истории меняет статистику. Двусторонняя печать считается по сторонам.</string>
     <string name="queue_details">Подробности задания</string>
     <string name="queue_detail_usb">Начата USB-попытка: %1$s</string>
     <string name="queue_detail_parent">Связанное исходное задание: %1$s</string>
