@@ -125,6 +125,10 @@
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
     <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_keep_completed">Сохранять до 4 завершённых PDF для повторной печати (приватно, в общей квоте; выключено по умолчанию)</string>
+    <string name="queue_reprint">Повторить печать</string>
+    <string name="queue_reprint_confirm">Создать новое задание с тем же сохранённым планом на %1$d сторон? Старые счётчики не переносятся. Это повторная печать, не продолжение.</string>
+    <string name="queue_reprint_failed">Повторная печать недоступна: проверьте исходник, очередь, квоту и USB.</string>
     <string name="queue_edit_waiting">Редактировать ожидающий PDF</string>
     <string name="queue_edit_range">Поддиапазон исходного выбора (пусто — без изменений)</string>
     <string name="queue_edit_help">Очередь на паузе. Текущие параметры: копий %1$d, сторон %2$d. Можно уменьшить выбор страниц или изменить копии; макет сохранится. Для дуплекса и N-up диапазон не меняется.</string>

@@ -21,6 +21,17 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun completedHistoryRetentionNeverMakesOldRecordRunnable() {
+        val q = DocumentQueue(); q.add(job(1)); q.next()
+        q.update(1,QueuePhase.WAITING_PRINTER); q.update(1,QueuePhase.TRANSMITTING,usbStarted=true)
+        q.update(1,QueuePhase.WAITING_CONFIRMATION,10); q.update(1,QueuePhase.COUNTER_CONFIRMED,10)
+        q.markHistoryRetained(1,true)
+        q.add(job(2).copy(ready=false,reprintOfId=1))
+        assertNull(q.next())
+        assertEquals(10,q.snapshot().first().confirmed)
+        assertEquals(0,q.snapshot().last().confirmed)
+        assertTrue(q.snapshot().first().historyRetained)
+    }
     @Test fun editingAnUnstartedPdfKeepsQueuePositionAndConsumesOldIntent() {
         val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
         assertFalse(q.canReplaceWaiting(2))

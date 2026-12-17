@@ -15,7 +15,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
     val submissionId: String? = null, val documentName: String? = null,
     val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
-    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null) {
+    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null,
+    val historyRetained: Boolean = false, val reprintOfId: Long? = null) {
     // Persisted origin, independent of the volatile framework handle or Work.
     val isSystemPrint: Boolean get() = format == "SYSTEM_PDF"
 }
@@ -219,6 +220,11 @@ internal class DocumentQueue {
         records.removeAt(at)
         records.add(0, old.copy(phase = QueuePhase.QUEUED, cancelRequested = false, failure = null, ready = true))
         paused = false
+    }
+    @Synchronized fun markHistoryRetained(id: Long, retained: Boolean) {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0 && records[at].phase == QueuePhase.COUNTER_CONFIRMED)
+        records[at] = records[at].copy(historyRetained = retained)
     }
     @Synchronized fun clearHistory(retain: Set<Long>) {
         records.removeAll { it.phase.terminal && it.id !in retain }

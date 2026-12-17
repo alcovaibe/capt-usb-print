@@ -66,6 +66,11 @@ class PrintQueueActivity : Activity() {
             setText(R.string.queue_low_memory); isChecked = PrintQueueRuntime.lowMemoryMode()
             setOnCheckedChangeListener { _, checked -> PrintQueueRuntime.setLowMemoryMode(checked) }
         })
+        jobs.addView(CheckBox(this).apply {
+            setText(R.string.queue_keep_completed)
+            isChecked = PrintQueueRuntime.keepCompletedPdf()
+            setOnCheckedChangeListener { _, checked -> PrintQueueRuntime.setKeepCompletedPdf(checked) }
+        })
         val records = PrintQueueRuntime.snapshot()
         val preserved = PrintQueueRuntime.preservedUnknownBytes()
         if (preserved > 0) jobs.addView(TextView(this).apply {
@@ -236,6 +241,35 @@ class PrintQueueActivity : Activity() {
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                 })
             }
+            val reprint = PrintQueueRuntime.reprintPlan(record.id)
+            if (reprint != null) jobs.addView(Button(this).apply {
+                setText(R.string.queue_reprint)
+                isEnabled = !busy && usbReady && !PrintQueueRuntime.isPaused() && PrintQueueRuntime.hasRoom()
+                setOnClickListener {
+                    AlertDialog.Builder(this@PrintQueueActivity)
+                        .setMessage(getString(R.string.queue_reprint_confirm,reprint.outputPageOrder.size))
+                        .setNegativeButton(android.R.string.cancel,null)
+                        .setPositiveButton(R.string.queue_reprint) { _, _ ->
+                            val device = CanonUsbAvailability.grantedDevice(this@PrintQueueActivity) ?: return@setPositiveButton
+                            exportWorker.execute {
+                                val result = runCatching { PrintQueueRuntime.reprint(record.id, reprint, device.deviceName) }
+                                runOnUiThread {
+                                    if (isDestroyed || isFinishing) {
+                                        result.getOrNull()?.let { PrintQueueRuntime.cancel(it) }; return@runOnUiThread
+                                    }
+                                    result.fold({ id ->
+                                        runCatching {
+                                            PrintQueueService.start(this@PrintQueueActivity)
+                                            PrintQueueRuntime.activate(id)
+                                            PrintQueueService.start(this@PrintQueueActivity)
+                                        }.onFailure { PrintQueueRuntime.cancel(id) }
+                                    }, { Toast.makeText(this@PrintQueueActivity,R.string.queue_reprint_failed,Toast.LENGTH_LONG).show() })
+                                    render()
+                                }
+                            }
+                        }.show()
+                }
+            })
             val editable = PrintQueueRuntime.editablePlan(record.id)
             if (editable != null) jobs.addView(Button(this).apply {
                 setText(R.string.queue_edit_waiting)

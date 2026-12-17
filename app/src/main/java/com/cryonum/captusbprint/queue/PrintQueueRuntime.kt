@@ -122,7 +122,9 @@ internal object PrintQueueRuntime {
                         documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }),
                         manualDuplex = o.optBoolean("manualDuplex"), duplexAwaitingTurn = o.optBoolean("duplexAwaitingTurn"),
                         recoveryChildId = o.optLong("recoveryChildId", 0).takeIf { it > 0 },
-                        recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 })
+                        recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 },
+                        historyRetained = o.optBoolean("historyRetained"),
+                        reprintOfId = o.optLong("reprintOfId", 0).takeIf { it > 0 })
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -165,6 +167,16 @@ internal object PrintQueueRuntime {
             .sortedByDescending { it.id }.filter {
                 File(File(root(), it.id.toString()), "manual-recovery.json").isFile
             }.take(4).forEach { record ->
+                runCatching { readManualRecovery(record) }.onSuccess { work ->
+                    val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
+                        sources[record.id] = work; allocations[record.id] = bytes
+                    }
+                }
+            }
+        // A successful job's retained PDF is a local history artifact, never runnable.
+        queue.snapshot().filter { it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained }
+            .sortedByDescending { it.id }.take(4).forEach { record ->
                 runCatching { readManualRecovery(record) }.onSuccess { work ->
                     val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                     if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
@@ -261,10 +273,72 @@ internal object PrintQueueRuntime {
         writeManualManifest(id, work) { false }
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         sources.filter { (other, item) -> manualFile(item).isFile &&
-            queue.snapshot().any { it.id == other && it.phase.terminal } }.keys
+            queue.snapshot().any { it.id == other && it.phase.terminal && it.confirmed < it.sheets } }.keys
             .sortedDescending().drop(4).forEach { cleanup(it) }
         main.post { listeners.forEach { it() } }
         return true
+    }
+
+    @Synchronized fun keepCompletedPdf(): Boolean = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getBoolean("keepCompletedPdf", false)
+    @Synchronized fun setKeepCompletedPdf(enabled: Boolean) {
+        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putBoolean("keepCompletedPdf", enabled).apply()
+    }
+    @Synchronized private fun retainCompletedPdf(id: Long, work: Work): Boolean {
+        if (!keepCompletedPdf() || fileLeases.held(id)) return false
+        val row = queue.snapshot().firstOrNull { it.id == id } ?: return false
+        if (row.phase != QueuePhase.COUNTER_CONFIRMED || row.format != "PDF" ||
+            !File(work.directory, "source.bin").isFile || !manualFile(work).isFile) return false
+        work.directory.listFiles()?.filter { it.name !in setOf("source.bin", "manual-recovery.json") }?.forEach {
+            check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
+        }
+        work.prepared = null
+        allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        queue.markHistoryRetained(id, true)
+        persist()
+        queue.snapshot().filter { it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained }
+            .sortedByDescending { it.id }.drop(4).forEach {
+                queue.markHistoryRetained(it.id, false); persist(); cleanup(it.id)
+            }
+        return true
+    }
+    @Synchronized fun reprintPlan(id: Long): JobSpecification? =
+        if (!fileLeases.held(id) && queue.snapshot().any { it.id == id && it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained })
+            sources[id]?.takeIf { manualFile(it).isFile && File(it.directory, "source.bin").isFile }?.plan
+        else null
+
+    /** User-confirmed new held job. Reuses bytes, never old USB state or counters. */
+    @Synchronized fun reprint(id: Long, expected: JobSpecification, deviceKey: String): Long {
+        check(!isPaused() && hasRoom() && reprintPlan(id) == expected) { "REPRINT_UNAVAILABLE" }
+        val original = sources.getValue(id)
+        val digest = requireNotNull(original.sourceDigest)
+        val nextId = ids.incrementAndGet()
+        val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
+        var published = false
+        try {
+            Os.link(File(original.directory, "source.bin").absolutePath, File(directory, "source.bin").absolutePath)
+            val limit = newBatchLimit()
+            val work = Work(null, expected, deviceKey, directory, batchLimit = limit,
+                staged = expected.outputPageOrder.size > limit || expected.manualDuplex, sourceDigest = digest)
+            rejectDuplicate(work)
+            writeManualManifest(nextId, work) { false }
+            val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            // Conservative accounting charges both logical owners despite shared inode.
+            check(orphanBytes + allocations.values.sum() + bytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+            queue.add(QueueRecord(nextId,"PDF",expected.outputPageOrder.size,ready=false,
+                documentName=queue.snapshot().single { it.id == id }.documentName,
+                manualDuplex=expected.manualDuplex, reprintOfId=id))
+            sources[nextId] = work; allocations[nextId] = bytes; published = true
+            persist()
+            return nextId
+        } catch (error: Throwable) {
+            if (published) {
+                queue.cancel(nextId)
+                runCatching { persist() }; cleanup(nextId)
+            } else if (!directory.deleteRecursively())
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            throw error
+        }
     }
 
     @Synchronized fun canRecover(id: Long): Boolean =
@@ -483,7 +557,8 @@ internal object PrintQueueRuntime {
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
                 "submissionId" to r.submissionId, "documentName" to r.documentName,
                 "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
-                "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId) }))
+                "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId,
+                "historyRetained" to r.historyRetained, "reprintOfId" to r.reprintOfId) }))
         // Delete evicted files only AFTER the new history snapshot is durable.
         sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
             cleanup(id)
@@ -1164,6 +1239,7 @@ internal object PrintQueueRuntime {
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
             "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
                     "manualRecoveryFromJobId" to (record.recoveredFromId ?: work.recoveredFrom),
+                    "reprintOfJobId" to record.reprintOfId,
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
                     "outputSourceGroups" to work.plan.outputPageOrder.map { key -> work.plan.sourceGroup(key).map { it + 1 } },
                     "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
@@ -1390,8 +1466,10 @@ internal object PrintQueueRuntime {
                     val deletionRequested = fileLeases.release(id)
                     val phase = queue.snapshot().firstOrNull { it.id == id }?.phase
                     if (phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
-                        val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
-                        if (!retained) cleanup(id)
+                        val retained = runCatching {
+                            retainCompletedPdf(id, work) || retainManualRecovery(id, work)
+                        }.getOrDefault(false)
+                        if (!retained && queue.snapshot().none { it.id == id && it.historyRetained }) cleanup(id)
                     } else if (deletionRequested && phase == null) cleanup(id)
                     interrupted.remove(id)
                 }
