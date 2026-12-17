@@ -56,6 +56,7 @@ class PdfBatchEngineTest {
         var refuseReserve = false
         var stalledPage = 0
         var disconnectOnPage = 0
+        var disconnectOnCommand: Int? = null
         var noPaperOnPage = 0
         var rejectedPaperOnPage = 0
         var paperAfterStartOnPage = 0
@@ -72,6 +73,7 @@ class PdfBatchEngineTest {
 
         override fun query(command: Int, payload: ByteArray): ByteArray {
             commands.add(command)
+            if (command == disconnectOnCommand) throw IOException("Injected USB disconnect")
             if (command == rejectAck) return CaptFrame.encode(command, byteArrayOf(0x88.toByte(), 0))
             when (command) {
                 P.GET_PRINTER_INFO -> return info.copyOf()
@@ -449,6 +451,35 @@ class PdfBatchEngineTest {
             assertEquals(listOf(1), printer.starts)
             assertTrue(printer.closed)
         }
+    }
+
+    @Test fun detachAtControlExchangeNeverRetriesOrAdvancesPastUnknownBoundary() {
+        for (command in listOf(P.GET_PRINTER_INFO,P.RESERVE_UNIT,P.SET_POWER_DOWN,
+            P.SET_JOB_INFO2,P.START_PRINT,P.RELEASE_UNIT)) {
+            val printer = Printer().apply { disconnectOnCommand = command }
+            val result = run(printer)
+            assertNotEquals("printer_counter_confirmed",result.outcome)
+            assertEquals(1,printer.commands.count { it == command })
+            assertTrue(printer.commands.count { it == P.RESERVE_UNIT } <= 1)
+            assertEquals(printer.starts.distinct(),printer.starts)
+            assertTrue(printer.closed)
+            assertEquals(false,result.protocolDiagnostics["releaseAcknowledged"])
+            when (command) {
+                P.GET_PRINTER_INFO -> {
+                    assertEquals("failed_before_print_commands",result.outcome)
+                    assertTrue(printer.starts.isEmpty())
+                }
+                P.RELEASE_UNIT -> assertEquals(3,result.printerConfirmedPages)
+                else -> assertTrue((result.printerConfirmedPages ?: 0) <= 1)
+            }
+        }
+        // Open failure itself must not issue even one CAPT command.
+        var opens = 0
+        val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet), { false },
+            openSession = { opens++; throw IOException("Injected detach before open") },
+            now = { 0L },pause = {})
+        assertEquals(1,opens)
+        assertEquals("failed_before_print_commands",result.outcome)
     }
 
     @Test fun failedCheckpointStopsBeforeAnyNextCommand() {
