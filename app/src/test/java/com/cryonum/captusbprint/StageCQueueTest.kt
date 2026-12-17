@@ -21,6 +21,16 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun optionalDocumentNameHintNeverNeedsProviderMetadataOrOpaqueId() {
+        assertEquals("report.pdf", documentNameHint("primary:Download/report.pdf"))
+        assertEquals("word.DOCX", documentNameHint("word.DOCX"))
+        assertEquals("scan.png", documentNameHint("raw:/storage/emulated/0/scan.png"))
+        assertNull(documentNameHint("msf:12345"))
+        assertNull(documentNameHint("opaque-token"))
+        assertNull(documentNameHint(null))
+        assertNull(documentNameHint(".pdf"))
+        assertEquals("word.docx", documentNameHint("word\u202e.docx"))
+    }
     @Test fun multiFileHandoffIsAtomicAndNeverMergesDocuments() {
         val q = DocumentQueue()
         for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, ready = false))

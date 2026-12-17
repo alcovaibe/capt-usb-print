@@ -284,11 +284,22 @@ class DocumentActivity : Activity() {
             val outcome = runCatching {
                 for (uri in uris) {
                     if (request != generation) throw CancellationException()
-                    val label = runCatching {
-                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-                    }.getOrNull()?.let { com.cryonum.captusbprint.queue.safeDocumentName(it) }
-                    DocumentInspector.openSession(applicationContext, uri) { request != generation }.use { source ->
+                    val label = com.cryonum.captusbprint.queue.documentNameHint(uri.lastPathSegment)
+                    // Same bounded, isolated, metadata-free provider intake as single-file import.
+                    val snapshot = OfficeWorkerClient.importSource(applicationContext, uri,
+                        cancelled = { request != generation }, allowStandard = true).use { imported ->
+                        check(imported.importedKind == null) { "UNSUPPORTED_MULTI_FILE_FORMAT" }
+                        val directory = File(cacheDir, "stage-c-inspection").apply { check(isDirectory || mkdirs()) }
+                        val target = File(directory, "${UUID.randomUUID()}.bin")
+                        try {
+                            java.nio.file.Files.move(imported.file.toPath(), target.toPath())
+                            DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }
+                        } catch (error: Throwable) {
+                            target.delete()
+                            throw error
+                        }
+                    }
+                    snapshot.use { source ->
                         val meta = source.overview
                         val plan = JobSpecification.create(meta.pageCount, "", 1,
                             PageOrientationChoice.AUTO.resolve(meta.width, meta.height))
@@ -378,10 +389,9 @@ class DocumentActivity : Activity() {
             var officeSource: File? = null
             var officeKind: OfficeKind? = null
             var candidateSession: DocumentSession? = null
-            val name = runCatching {
-                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            }.getOrNull()?.let { com.cryonum.captusbprint.queue.safeDocumentName(it) }
+            // A name is optional, local-only and untrusted. Never query the provider
+            // (including DISPLAY_NAME): a granted stream need not support metadata.
+            val name = com.cryonum.captusbprint.queue.documentNameHint(uri.lastPathSegment)
             val result = runCatching {
                 OfficeWorkerClient.importSource(applicationContext, uri,
                     cancelled = { request != generation }, allowStandard = true).use { imported ->

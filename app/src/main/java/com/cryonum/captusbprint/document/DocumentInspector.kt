@@ -7,7 +7,6 @@ import android.media.ExifInterface
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.os.StatFs
-import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -46,14 +45,9 @@ object DocumentInspector {
         }
         checkCancelled()
         require(uri.scheme == "content") { "Only user-granted content URI is supported" }
-        val reportedSize = context.contentResolver.query(uri,
-            arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null
-        }
-        checkCancelled()
-        if (reportedSize != null && reportedSize > MAX_SOURCE_BYTES)
-            throw PrivateDocumentImport.Failure(PrivateDocumentImport.Reason.TOO_LARGE)
-
+        // Provider metadata is optional, untrusted and may block or crash.
+        // PrivateDocumentImport enforces the actual byte limit and free-space
+        // checks while copying the stream, independent of declared size.
         val directory = File(context.cacheDir, "stage-c-inspection").apply {
             if (!exists() && !mkdirs()) throw IOException("Private temp directory unavailable")
         }

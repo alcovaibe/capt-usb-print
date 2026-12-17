@@ -293,3 +293,14 @@ internal fun hasQueueAdmission(live: Int, pending: Int, limit: Int = 4): Boolean
     require(live >= 0 && pending >= 0 && limit > 0)
     return live.toLong() + pending < limit
 }
+
+/** Best-effort filename-shaped URI hint; never a provider call, format decision,
+ * raw URI, or opaque document ID. A missing hint uses the normal format/job label. */
+internal fun documentNameHint(segment: String?): String? {
+    val name = safeDocumentName(segment?.substringAfterLast(':')) ?: return null
+    if (name.substringBeforeLast('.', "").isBlank()) return null
+    return name.takeIf {
+        it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in
+            setOf("pdf", "jpg", "jpeg", "png", "doc", "docx", "xls", "xlsx")
+    }
+}
