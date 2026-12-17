@@ -8,8 +8,9 @@ internal object DocumentContinuation {
      * continuation finish the interrupted batch, not a new overlapping batch. */
     fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean): List<Int> {
         val remaining = remaining(plan, confirmed)
-        return if (!staged) remaining else
-            remaining.take(PDF_BATCH_SHEETS - confirmed % PDF_BATCH_SHEETS)
+        val limit = if (staged) PDF_BATCH_SHEETS - confirmed % PDF_BATCH_SHEETS else remaining.size
+        val beforeTurn = plan.paperTurnAt?.takeIf { confirmed < it }?.minus(confirmed) ?: remaining.size
+        return remaining.take(minOf(limit, beforeTurn))
     }
 
     /** Source pages prepared at least once, not necessarily still on disk. */

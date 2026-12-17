@@ -127,15 +127,19 @@ class PrintQueueActivity : Activity() {
         if (PrintQueueRuntime.isPaused() && !busy && maintenance !in setOf("REQUIRED", "TRANSPORT_INVALID") &&
             records.none { it.phase == QueuePhase.WAITING_PAPER || it.phase in setOf(QueuePhase.PREPARING,
                 QueuePhase.WAITING_PRINTER, QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION) }) {
-            jobs.addView(TextView(this).apply { text = getString(R.string.queue_paused) })
+            val paperTurn = records.firstOrNull { it.phase == QueuePhase.QUEUED && it.duplexAwaitingTurn }
+            jobs.addView(TextView(this).apply {
+                text = getString(if (paperTurn != null) R.string.queue_duplex_turn else R.string.queue_paused)
+            })
             jobs.addView(Button(this).apply {
-                text = getString(R.string.queue_resume)
+                text = getString(if (paperTurn != null) R.string.queue_duplex_resume else R.string.queue_resume)
                 setOnClickListener {
-                    AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_resume_confirm)
+                    AlertDialog.Builder(this@PrintQueueActivity).setMessage(
+                        if (paperTurn != null) R.string.queue_duplex_turn_confirm else R.string.queue_resume_confirm)
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.queue_resume) { _, _ ->
                             runCatching {
-                                PrintQueueRuntime.resumeAfterInspection()
+                                PrintQueueRuntime.resumeAfterInspection(turned = paperTurn != null)
                                 runCatching { PrintQueueService.start(this@PrintQueueActivity) }.onFailure {
                                     PrintQueueRuntime.pauseAtBoundary()
                                     throw it
@@ -169,7 +173,7 @@ class PrintQueueActivity : Activity() {
             val detail = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(c).apply {
-                    text = (record.documentName?.let { "$it\n" } ?: "") + getString(R.string.ui_queue_job, record.id.toString().takeLast(6),
+                    text = (record.documentName?.let { "$it\n" } ?: "") + (if (record.manualDuplex) getString(R.string.document_manual_duplex) + "\n" else "") + getString(R.string.ui_queue_job, record.id.toString().takeLast(6),
                         if (record.format == "SYSTEM_PDF") getString(R.string.system_pdf_format) else record.format)
                     textSize = 15f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
@@ -191,7 +195,7 @@ class PrintQueueActivity : Activity() {
             row.addView(detail, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(TextView(c).apply {
                 text = getString(R.string.ui_queue_count, record.confirmed, record.sheets)
-                contentDescription = getString(R.string.queue_progress, record.confirmed, record.sheets)
+                contentDescription = getString(if (record.manualDuplex) R.string.queue_duplex_sides else R.string.queue_progress, record.confirmed, record.sheets)
                 textSize = 14f
                 setTypeface(typeface, android.graphics.Typeface.BOLD)
                 setPadding(CaptUi.dp(c, 12), 0, 0, 0)
@@ -275,7 +279,8 @@ class PrintQueueActivity : Activity() {
             setSingleLine(true)
         }
         val dialog = AlertDialog.Builder(this).setTitle(R.string.queue_manual_recovery)
-            .setMessage(getString(R.string.queue_manual_count, record.sheets, record.confirmed))
+            .setMessage(getString(R.string.queue_manual_count, record.sheets, record.confirmed) +
+                if (record.manualDuplex) "\n" + getString(R.string.queue_duplex_recovery) else "")
             .setView(input)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(android.R.string.ok, null).create()

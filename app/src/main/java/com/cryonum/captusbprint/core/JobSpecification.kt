@@ -20,16 +20,24 @@ data class JobSpecification private constructor(
     val layout: DocumentLayout = DocumentLayout.APP_FIT,
     val pageOrientations: Map<Int, Orientation> = emptyMap(),
     val outputOffset: Int = 0,
-    val collated: Boolean = true
+    val collated: Boolean = true,
+    val manualDuplex: Boolean = false
 ) {
+    // User physically arranges the stack: first pass in selected order,
+    // second pass in reverse pair order. Each CAPT count is one printed SIDE.
+    val paperTurnAt: Int? get() = if (manualDuplex)
+        (pageIndices.size / 2 - outputOffset).takeIf { it > 0 } else null
     val outputPageOrder: List<Int>
-        get() = (if (collated) List(copies) { pageIndices }.flatten()
+        get() = (if (manualDuplex) {
+            val pairs = pageIndices.chunked(2)
+            pairs.map { it[0] } + pairs.asReversed().map { it[1] }
+        } else if (collated) List(copies) { pageIndices }.flatten()
             else pageIndices.flatMap { page -> List(copies) { page } }).drop(outputOffset)
 
     /** Physical sheet within the original collated plan, not a CAPT local counter. */
     fun copyForSheet(sheet: Int): Int {
         require(sheet in outputPageOrder.indices)
-        return if (collated) (outputOffset + sheet) / pageIndices.size + 1
+        return if (manualDuplex) 1 else if (collated) (outputOffset + sheet) / pageIndices.size + 1
         else (outputOffset + sheet) % copies + 1
     }
 
@@ -53,16 +61,18 @@ data class JobSpecification private constructor(
         internal fun restorePrepared(indices: List<Int>, copies: Int, orientation: Orientation,
                                      rotation: Int, layout: DocumentLayout,
                                      pageOrientations: Map<Int, Orientation> = emptyMap(),
-                                     outputOffset: Int = 0, collated: Boolean = true): JobSpecification {
+                                     outputOffset: Int = 0, collated: Boolean = true, manualDuplex: Boolean = false): JobSpecification {
             val validated = systemPdf(MAX_SOURCE_PAGES, indices, copies, orientation)
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
                 require(rotation == 0 && pageOrientations.keys == indices.toSet())
                 require(pageOrientations.getValue(indices.first()) == orientation)
             } else require(pageOrientations.isEmpty())
+            require(!manualDuplex || (copies == 1 && indices.size >= 2 && indices.size % 2 == 0 &&
+                layout == DocumentLayout.APP_FIT))
             require(outputOffset in 0 until indices.size * copies)
             return JobSpecification(validated.pageIndices, copies, orientation, rotation, Paper.A4, layout,
-                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated)
+                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated, manualDuplex)
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
@@ -93,7 +103,8 @@ data class JobSpecification private constructor(
             orientation: Orientation = Orientation.PORTRAIT,
             paper: Paper = Paper.A4,
             contentRotationDegrees: Int = 0,
-            parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true
+            parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
+            manualDuplex: Boolean = false
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -130,7 +141,10 @@ data class JobSpecification private constructor(
             require(selected.isNotEmpty() && selected.size.toLong() * copies <= MAX_OUTPUT_PAGES) {
                 "Too many output pages"
             }
-            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper, collated = collated)
+            require(!manualDuplex || (copies == 1 && selected.size >= 2 && selected.size % 2 == 0 &&
+                parity == PageParity.ALL && !reverse)) { "MANUAL_DUPLEX_REQUIRES_EVEN_SELECTION" }
+            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper,
+                collated = collated, manualDuplex = manualDuplex)
         }
     }
 }

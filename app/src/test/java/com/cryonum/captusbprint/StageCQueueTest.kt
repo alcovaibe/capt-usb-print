@@ -197,6 +197,25 @@ class StageCQueueTest {
         assertEquals(listOf(4, 8, 8), remaining.outputPageOrder)
         assertEquals(2, remaining.copyForSheet(0))
     }
+    @Test fun manualDuplexRequiresExplicitTurnAndCannotCrossPassInOneSegment() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(6, "", 1, manualDuplex = true)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        assertEquals(listOf(0, 2, 4, 5, 3, 1), plan.outputPageOrder)
+        assertEquals(3, plan.paperTurnAt)
+        assertEquals(listOf(0, 2, 4), c.segment(plan, 0, true))
+        assertEquals(listOf(5, 3, 1), c.segment(plan, 3, true))
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(5, "", 1, manualDuplex = true)
+        }
+        val q = DocumentQueue(); q.add(QueueRecord(1, "PDF", 6, manualDuplex = true)); q.next()
+        q.update(1, QueuePhase.WAITING_PRINTER); q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 3); q.pauseForPrinter()
+        q.parkSegment(1, 3, true)
+        assertThrows(IllegalStateException::class.java) { q.resumeAfterInspection() }
+        assertNull(q.next())
+        q.resumeAfterInspection(true)
+        assertEquals(3, q.next()!!.confirmed)
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)

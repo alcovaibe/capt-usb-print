@@ -13,7 +13,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val preparedPages: Int = 0, val preparationTotal: Int = 0,
     val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
-    val submissionId: String? = null, val documentName: String? = null)
+    val submissionId: String? = null, val documentName: String? = null,
+    val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -111,14 +112,15 @@ internal class DocumentQueue {
     }
 
     /** Park only after an acknowledged batch, preserving the physical offset. */
-    @Synchronized fun parkSegment(id: Long, confirmed: Int): QueueRecord {
+    @Synchronized fun parkSegment(id: Long, confirmed: Int, paperTurn: Boolean = false): QueueRecord {
         check(paused && active == id)
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)
         val old = records[at]
         check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted && !old.cancelRequested)
         require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
-        val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null)
+        val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null,
+            duplexAwaitingTurn = paperTurn)
         records.removeAt(at); records.add(0, parked); active = null
         return parked
     }
@@ -159,8 +161,12 @@ internal class DocumentQueue {
         if (old.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) update(id, QueuePhase.CANCELLED)
         else records[at] = old.copy(cancelRequested = true, preparationEtaSeconds = null, totalEtaSeconds = null)
     }
-    @Synchronized fun resumeAfterInspection() {
-        check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER }); paused = false
+    @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
+        check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER })
+        val turning = records.indices.filter { records[it].phase == QueuePhase.QUEUED && records[it].duplexAwaitingTurn }
+        check(turning.isEmpty() || turned) { "PAPER_TURN_REQUIRED" }
+        turning.forEach { records[it] = records[it].copy(duplexAwaitingTurn = false) }
+        paused = false
     }
     @Synchronized fun pauseForPrinter() { paused = true }
     @Synchronized fun resumePaper(id: Long) {

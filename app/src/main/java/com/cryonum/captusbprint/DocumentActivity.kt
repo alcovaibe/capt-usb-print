@@ -42,6 +42,7 @@ class DocumentActivity : Activity() {
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var collate: CheckBox
+    private lateinit var manualDuplex: CheckBox
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
     private lateinit var preview: DocumentPreviewPanel
@@ -149,6 +150,8 @@ class DocumentActivity : Activity() {
         layout.addView(copies)
         collate = CheckBox(this).apply { setText(R.string.document_collate); isChecked = true }
         layout.addView(collate)
+        manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
+        layout.addView(manualDuplex)
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -402,6 +405,8 @@ class DocumentActivity : Activity() {
                     reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
                     copies.setText(saved?.getString("copies") ?: "1")
                     collate.isChecked = saved?.getBoolean("collate", true) ?: true
+                    manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
+                    manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -464,10 +469,11 @@ class DocumentActivity : Activity() {
             require(first in 1..source.overview.pageCount)
             "$first-${source.overview.pageCount}"
         }
+        require(!manualDuplex.isChecked || source.overview.format == DocumentFormat.PDF)
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked)
     }
 
     private fun updatePrintActions() {
@@ -589,7 +595,8 @@ class DocumentActivity : Activity() {
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
                     (if (frozen.pageIndices.size > 20) ", …" else ""),
                 getString(if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait
-                    else R.string.document_landscape), frozen.contentRotationDegrees))
+                    else R.string.document_landscape), frozen.contentRotationDegrees) +
+                if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "")
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
@@ -656,6 +663,7 @@ class DocumentActivity : Activity() {
         outState.putInt("parity", parity.selectedItemPosition)
         outState.putBoolean("reverse", reverse.isChecked)
         outState.putBoolean("collate", collate.isChecked)
+        outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

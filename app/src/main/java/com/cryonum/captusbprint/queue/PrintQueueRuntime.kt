@@ -52,7 +52,7 @@ internal object PrintQueueRuntime {
                             val systemMetadata: Map<String, Any?>? = null,
                             var prepared: Map<Int, StoredCaptPage>? = null,
                             val staged: Boolean = source?.overview?.format?.name == "PDF" &&
-                                plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS,
+                                (plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex),
                             var sourceDigest: String? = null,
                             val recoveredFrom: Long? = null)
     private fun root() = File(app.noBackupFilesDir, "print-queue").apply { mkdirs() }
@@ -77,7 +77,8 @@ internal object PrintQueueRuntime {
                         o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"),
                         preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0),
                         submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" },
-                        documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }))
+                        documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }),
+                        manualDuplex = o.optBoolean("manualDuplex"), duplexAwaitingTurn = o.optBoolean("duplexAwaitingTurn"))
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -141,7 +142,7 @@ internal object PrintQueueRuntime {
         }
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false))
         check(plan.outputPageOrder.size == record.sheets)
         val file = File(directory, "source.bin")
         check(file.isFile && file.length() == json.getLong("sourceBytes") &&
@@ -161,6 +162,7 @@ internal object PrintQueueRuntime {
             "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
+            "manualDuplex" to work.plan.manualDuplex,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "layout" to work.plan.layout.name,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
@@ -201,7 +203,7 @@ internal object PrintQueueRuntime {
 
     @Synchronized fun recoverySlotAvailable(): Boolean = queue.snapshot().let { records ->
         records.count { !it.phase.terminal } < 4 &&
-            records.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }
+            records.none { !it.phase.terminal && (it.phase != QueuePhase.QUEUED || it.duplexAwaitingTurn) }
     }
     @Synchronized fun requestManualRecovery(id: Long, lastPrinted: Int) {
         check(!maintenanceBusy && recoverySlotAvailable() && intakes.isEmpty() && canRecover(id))
@@ -248,7 +250,7 @@ internal object PrintQueueRuntime {
                 val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
                 writeManualManifest(nextId, newWork) { false }
                 queue.addPriority(QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
-                    documentName = queue.snapshot().single { it.id == id }.documentName))
+                    documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex))
                 sources[nextId] = newWork
                 queue.resumeAfterInspection()
                 persist()
@@ -294,7 +296,7 @@ internal object PrintQueueRuntime {
         } ?: emptyMap()
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false))
         check(plan.outputPageOrder.size == record.sheets)
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
@@ -306,7 +308,7 @@ internal object PrintQueueRuntime {
             page
         }.toSet()
         val digest = if (staged) {
-            check(plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS)
+            check(plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex)
             check(keys.size <= DocumentContinuation.PDF_BATCH_SHEETS &&
                 keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true)))
             val source = File(directory, "source.bin")
@@ -347,6 +349,7 @@ internal object PrintQueueRuntime {
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
+            "manualDuplex" to work.plan.manualDuplex,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
             "layout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
@@ -368,7 +371,8 @@ internal object PrintQueueRuntime {
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
                 "usbStarted" to r.usbStarted, "failure" to r.failure,
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
-                "submissionId" to r.submissionId, "documentName" to r.documentName) }))
+                "submissionId" to r.submissionId, "documentName" to r.documentName,
+                "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn) }))
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -403,7 +407,7 @@ internal object PrintQueueRuntime {
             checkpoint()
             val work = Work(copied, plan, deviceKey, directory)
             if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkpoint(); false }
-            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName)))
+            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName), manualDuplex = plan.manualDuplex))
             sources[id] = work
             persist()
             return id
@@ -513,9 +517,9 @@ internal object PrintQueueRuntime {
         queue.pauseForPrinter()
         persist()
     }
-    @Synchronized fun resumeAfterInspection() {
+    @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
         check(!maintenanceBusy && !CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
-        queue.resumeAfterInspection(); persist()
+        queue.resumeAfterInspection(turned); persist()
     }
     @Synchronized fun owns(id: Long) = sources.containsKey(id)
     @Synchronized fun maintenanceState(): String = when {
@@ -667,9 +671,10 @@ internal object PrintQueueRuntime {
         main.post { listeners.forEach { it() } }
         return record
     }
-    @Synchronized private fun nextSegment(id: Long, confirmed: Int): QueueRecord {
+    @Synchronized private fun nextSegment(id: Long, confirmed: Int, paperTurn: Boolean = false): QueueRecord {
         if (cancelled(id)) throw CancellationException()
-        val record = if (queue.paused) queue.parkSegment(id, confirmed) else queue.nextSegment(id, confirmed)
+        if (paperTurn) queue.pauseForPrinter()
+        val record = if (queue.paused) queue.parkSegment(id, confirmed, paperTurn) else queue.nextSegment(id, confirmed)
         persist()
         return record
     }
@@ -788,6 +793,7 @@ internal object PrintQueueRuntime {
                     "format" to record.format, "sourcePageNumbers" to work.plan.pageIndices.map { it + 1 },
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
+            "manualDuplex" to work.plan.manualDuplex,
                     "manualRecoveryFromJobId" to work.recoveredFrom,
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
                     "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
@@ -918,7 +924,7 @@ internal object PrintQueueRuntime {
                             discardBatch(id, work)
                             previousSegmentPrintBytes += local.sentPrintDataBytes
                             // Persist the next phase while keeping this job the sole owner.
-                            val next = nextSegment(id, confirmed)
+                            val next = nextSegment(id, confirmed, work.plan.paperTurnAt == confirmed)
                             segmentBase = confirmed
                             result = null
                             if (next.phase == QueuePhase.QUEUED) break

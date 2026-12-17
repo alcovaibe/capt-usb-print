@@ -76,6 +76,13 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_manual_duplex">Ручная двусторонняя печать</string>
+    <string name="document_duplex_confirm">Два прохода, %1$d физических листов. Только одна копия и чётное число выбранных страниц PDF без фильтра и обратного порядка. Перед второй стороной будет пауза. Сначала проверьте ориентацию подачи на двух пробных страницах.</string>
+    <string name="queue_duplex_turn">Первый проход завершён. Разложите полностью вышедшие листы в обратном порядке и подайте чистой стороной для оборота. Ориентацию проверьте на пробном листе.</string>
+    <string name="queue_duplex_resume">Стопка перевёрнута — печатать оборот</string>
+    <string name="queue_duplex_turn_confirm">Подтвердите, что все листы первого прохода вышли, стопка правильно перевёрнута и первый подаваемый лист соответствует последней странице первого прохода. Начать второй проход?</string>
+    <string name="queue_duplex_sides">Подтверждено сторон CAPT: %1$d из %2$d</string>
+    <string name="queue_duplex_recovery">В двустороннем режиме укажите число напечатанных сторон в порядке проходов, а не количество физических листов. Перед продолжением вручную подготовьте правильную стопку для оставшихся сторон.</string>
     <string name="document_collate">Разобрать копии по комплектам (1, 2, 3, 1, 2, 3)</string>
     <string name="document_reverse_pages">Обратный порядок страниц</string>
     <string name="document_pick_multiple">Печать нескольких файлов (PDF, JPG, PNG)</string>
