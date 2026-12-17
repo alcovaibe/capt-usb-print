@@ -158,6 +158,11 @@
     <string name="queue_failure_edit">Настройки задания изменились или не удалось сохранить новый план. Проверьте текущую очередь.</string>
     <string name="queue_failure_unknown_help">Число реально вышедших листов может отличаться от подтверждённого счётчика. Не повторяйте весь документ автоматически.</string>
     <string name="queue_details">Подробности задания</string>
+    <string name="queue_detail_report_metadata">Параметры из сохранённого диагностического отчёта:</string>
+    <string name="queue_detail_no_metadata">Подробный план не сохранён. Доступны только данные истории.</string>
+    <string name="queue_detail_source">Приватный исходник: %1$s</string>
+    <string name="queue_detail_source_available">в очереди или истории</string>
+    <string name="queue_detail_source_removed">не сохранён</string>
     <string name="queue_detail_usb">Начата USB-попытка: %1$s</string>
     <string name="queue_detail_parent">Связанное исходное задание: %1$s</string>
     <string name="queue_detail_plan">Копий: %1$d; страниц на стороне: %2$d; масштаб: %3$d (0 — вписать); контраст: %4$d%%.</string>

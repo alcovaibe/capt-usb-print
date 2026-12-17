@@ -432,7 +432,40 @@ class PrintQueueActivity : Activity() {
                 appendLine(getString(R.string.queue_detail_plan,plan.copies,plan.pagesPerSheet,plan.scalePercent,plan.contrastPercent))
                 appendLine(plan.pageIndices.take(100).joinToString(", ") { (it+1).toString() } +
                     if (plan.pageIndices.size > 100) ", …" else "")
+            } else {
+                // Older history can retain diagnostics without retaining the PDF.
+                // Display only bounded, validated scalar plan metadata.
+                val report = runCatching {
+                    val file = PrintQueueRuntime.reportFile(id)
+                    check(file.length() in 1..(1024L*1024))
+                    val bytes = file.inputStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buffer = ByteArray(8192)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            check(out.size()+count <= 1024*1024)
+                            out.write(buffer,0,count)
+                        }
+                        out.toByteArray()
+                    }
+                    org.json.JSONObject(String(bytes,Charsets.UTF_8)).also {
+                        check(it.getLong("jobId") == id && it.getInt("requestedSheets") == row.sheets)
+                    }
+                }.getOrNull()
+                if (report != null) {
+                    appendLine(getString(R.string.queue_detail_report_metadata))
+                    appendLine(getString(R.string.queue_detail_plan,report.optInt("copies",1),
+                        report.optInt("pagesPerSheet",1),report.optInt("scalePercent",0),report.optInt("contrastPercent",100)))
+                    report.optJSONArray("sourcePageNumbers")?.let { pages ->
+                        appendLine((0 until minOf(100,pages.length())).mapNotNull { index ->
+                            pages.optInt(index,-1).takeIf { it in 1..1000 }
+                        }.joinToString(", ") + if(pages.length()>100) ", …" else "")
+                    }
+                } else appendLine(getString(R.string.queue_detail_no_metadata))
             }
+            appendLine(getString(R.string.queue_detail_source, getString(
+                if (PrintQueueRuntime.owns(id)) R.string.queue_detail_source_available else R.string.queue_detail_source_removed)))
         }
         val view = TextView(this).apply { text = info; setTextIsSelectable(true); setPadding(24,16,24,16) }
         AlertDialog.Builder(this).setTitle(R.string.queue_details)
