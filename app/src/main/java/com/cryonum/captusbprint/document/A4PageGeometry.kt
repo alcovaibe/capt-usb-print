@@ -2,6 +2,7 @@ package com.cryonum.captusbprint.document
 
 import com.cryonum.captusbprint.core.CaptTestPage
 import com.cryonum.captusbprint.core.Orientation
+import com.cryonum.captusbprint.core.PrintMargins
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -64,23 +65,41 @@ object A4PageGeometry {
     const val PORTRAIT_HEIGHT = CaptTestPage.HEIGHT
     const val PROVISIONAL_INSET_PX = 260
 
+    /** Logical paper bounds; retain the exact previous 260 px default. */
+    fun printableBox(orientation: Orientation, margins: PrintMargins?): PageBox {
+        val width = if (orientation == Orientation.PORTRAIT) PORTRAIT_WIDTH else PORTRAIT_HEIGHT
+        val height = if (orientation == Orientation.PORTRAIT) PORTRAIT_HEIGHT else PORTRAIT_WIDTH
+        val inset = margins?.millimeters()?.map { kotlin.math.ceil(it * 600.0 / 25.4) }
+            ?: List(4) { PROVISIONAL_INSET_PX.toDouble() }
+        return PageBox(inset[0], inset[1], width-inset[0]-inset[2], height-inset[1]-inset[3])
+    }
+
+    /** Logical landscape rotates clockwise onto the physical portrait wire grid. */
+    fun physicalPrintableBox(orientation: Orientation, margins: PrintMargins?): PageBox {
+        val p = printableBox(orientation, margins)
+        return if (orientation == Orientation.PORTRAIT) p
+            else PageBox(PORTRAIT_WIDTH-p.bottom, p.left, p.height, p.width)
+    }
+
     /** PDF sizes are in PostScript points. Actual physical accuracy is provisional:
      * use nominal 600 dpi and clip to the conservative software inset. */
     fun scaledPdf(sourceWidth: Int, sourceHeight: Int, orientation: Orientation,
-                  contentRotationDegrees: Int, scalePercent: Int): SheetPlacement {
+                  contentRotationDegrees: Int, scalePercent: Int, margins: PrintMargins? = null): SheetPlacement {
         require(scalePercent in 25..200)
-        val fitted = fit(sourceWidth, sourceHeight, orientation, contentRotationDegrees)
+        val fitted = fit(sourceWidth, sourceHeight, orientation, contentRotationDegrees, margins)
+        val box = printableBox(orientation, margins)
         val factor = 600.0 / 72.0 * scalePercent / 100.0
         val w = (if (contentRotationDegrees == 90) sourceHeight else sourceWidth) * factor
         val h = (if (contentRotationDegrees == 90) sourceWidth else sourceHeight) * factor
-        return fitted.copy(content = PageBox((fitted.paperWidth-w)/2, (fitted.paperHeight-h)/2, w, h))
+        return fitted.copy(content = PageBox(box.left+(box.width-w)/2, box.top+(box.height-h)/2, w, h))
     }
 
     fun fit(
         sourceWidth: Int,
         sourceHeight: Int,
         orientation: Orientation,
-        contentRotationDegrees: Int = 0
+        contentRotationDegrees: Int = 0,
+        margins: PrintMargins? = null
     ): SheetPlacement {
         require(sourceWidth in 1..50_000 && sourceHeight in 1..50_000) {
             "Invalid source dimensions"
@@ -92,14 +111,15 @@ object A4PageGeometry {
         val rotatedHeight = if (contentRotationDegrees == 90) sourceWidth else sourceHeight
         val width = if (orientation == Orientation.PORTRAIT) PORTRAIT_WIDTH else PORTRAIT_HEIGHT
         val height = if (orientation == Orientation.PORTRAIT) PORTRAIT_HEIGHT else PORTRAIT_WIDTH
-        val availableWidth = width - 2 * PROVISIONAL_INSET_PX
-        val availableHeight = height - 2 * PROVISIONAL_INSET_PX
+        val printable = printableBox(orientation, margins)
+        val availableWidth = printable.width
+        val availableHeight = printable.height
         val factor = min(availableWidth.toDouble() / rotatedWidth,
             availableHeight.toDouble() / rotatedHeight)
         val placedWidth = rotatedWidth * factor
         val placedHeight = rotatedHeight * factor
         return SheetPlacement(width, height, PageBox(
-            (width - placedWidth) / 2.0, (height - placedHeight) / 2.0,
+            printable.left + (availableWidth - placedWidth) / 2.0, printable.top + (availableHeight - placedHeight) / 2.0,
             placedWidth, placedHeight
         ), orientation, contentRotationDegrees)
     }

@@ -21,6 +21,21 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun asymmetricMarginsRotateWithLogicalLandscapeAndSurviveRecovery() {
+        val margins = com.cryonum.captusbprint.core.PrintMargins(12,20,30,40)
+        val g = com.cryonum.captusbprint.document.A4PageGeometry
+        val o = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val logical = g.printableBox(o, margins)
+        val physical = g.physicalPrintableBox(o, margins)
+        assertEquals(g.PORTRAIT_WIDTH-logical.bottom, physical.left, 0.001)
+        assertEquals(logical.left, physical.top, 0.001)
+        val fit = g.fit(300,500,o,0,margins).content
+        assertTrue(fit.left >= logical.left && fit.right <= logical.right + 0.001)
+        assertTrue(fit.top >= logical.top && fit.bottom <= logical.bottom + 0.001)
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,margins=margins)
+        assertEquals(margins, plan.remainingAfterManualCheck(2).margins)
+        assertThrows(IllegalArgumentException::class.java) { com.cryonum.captusbprint.core.PrintMargins(0,11,11,11) }
+    }
     @Test fun blankSelectionDoesNotReorderCopiesAndRejectsDuplexOrAllBlank() {
         val p = com.cryonum.captusbprint.core.JobSpecification.create(7,"2-7",2,reverse=true)
         val filtered = p.withoutBlankPages(setOf(5,2))

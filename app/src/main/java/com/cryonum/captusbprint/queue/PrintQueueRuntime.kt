@@ -87,6 +87,11 @@ internal object PrintQueueRuntime {
     @Synchronized private fun canPrefetch(pages: Int): Boolean =
         !lowMemoryMode() && DocumentContinuation.canPrefetch(pages, Runtime.getRuntime().maxMemory(),
             minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM))
+    private fun restoredMargins(json: JSONObject): com.cryonum.captusbprint.core.PrintMargins? =
+        json.optJSONArray("margins")?.let { values ->
+            check(values.length() == 4)
+            com.cryonum.captusbprint.core.PrintMargins.from((0 until 4).map { values.getInt(it) })
+        }
     private fun restoredBatchLimit(json: JSONObject): Int =
         json.optInt("batchLimit", DocumentContinuation.PDF_BATCH_SHEETS).also { check(it in DocumentContinuation.batchChoices) }
     private fun preservationMarker() = File(app.noBackupFilesDir, "print-history-preserve-spool.json")
@@ -198,7 +203,7 @@ internal object PrintQueueRuntime {
         }
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100), restoredMargins(json))
         check(plan.outputPageOrder.size == record.sheets)
         val file = File(directory, "source.bin")
         check(file.isFile && file.length() == json.getLong("sourceBytes") &&
@@ -228,7 +233,7 @@ internal object PrintQueueRuntime {
             "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest, "batchLimit" to work.batchLimit,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "layout" to work.plan.layout.name,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
@@ -392,7 +397,7 @@ internal object PrintQueueRuntime {
         } ?: emptyMap()
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100), restoredMargins(json))
         check(plan.outputPageOrder.size == record.sheets)
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
@@ -449,7 +454,7 @@ internal object PrintQueueRuntime {
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
             "layout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
@@ -986,11 +991,11 @@ internal object PrintQueueRuntime {
                 StoredCaptPage.write(file, produce = { accept ->
                     val source = requireNotNull(work.source)
                     if (work.plan.pagesPerSheet > 1) source.forEachNUpBand(work.plan.sourceGroup(page),
-                        work.plan.pagesPerSheet, stop, accept, pdfTileRows = tileRows, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent)
+                        work.plan.pagesPerSheet, stop, accept, pdfTileRows = tileRows, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent, margins = work.plan.margins)
                     else source.forEachPrintBand(page, work.plan.orientationForPage(page),
                         work.plan.contentRotationDegrees, stop, accept,
                         preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT,
-                        pdfTileRows = tileRows, scalePercent = work.plan.scalePercent, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent)
+                        pdfTileRows = tileRows, scalePercent = work.plan.scalePercent, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent, margins = work.plan.margins)
                 }, encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
                     cancelled = stop, reserve = { synchronized(this) { reserve(id, it) } })
             fun reconcileSpool() {
@@ -1107,7 +1112,7 @@ internal object PrintQueueRuntime {
                     "format" to record.format, "sourcePageNumbers" to work.plan.pageIndices.map { it + 1 },
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
                     "manualRecoveryFromJobId" to (record.recoveredFromId ?: work.recoveredFrom),
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
                     "outputSourceGroups" to work.plan.outputPageOrder.map { key -> work.plan.sourceGroup(key).map { it + 1 } },

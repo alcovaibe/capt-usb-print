@@ -47,6 +47,9 @@ class DocumentActivity : Activity() {
     private lateinit var contrast: Spinner
     private val contrastChoices = listOf(50,75,100,125,150,175,200)
     private var reviewedContrast = 100
+    private var margins: com.cryonum.captusbprint.core.PrintMargins? = null
+    private var reviewedMargins: com.cryonum.captusbprint.core.PrintMargins? = null
+    private lateinit var marginButton: Button
     private lateinit var skipBlank: CheckBox
     private var blankScan = false
     private val blankCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -200,6 +203,11 @@ class DocumentActivity : Activity() {
         }
         layout.addView(scaleValue)
         layout.addView(TextView(this).apply { setText(R.string.document_scale_help) })
+        marginButton = Button(this).apply {
+            setText(R.string.document_margins_default)
+            setOnClickListener { configureMargins() }
+        }
+        layout.addView(marginButton)
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -504,6 +512,8 @@ class DocumentActivity : Activity() {
                     scaleValue.setText(saved?.getString("scaleValue") ?: "100")
                     scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
                     scaleValue.isEnabled = scaleMode.isEnabled
+                    margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
+                    updateMarginsLabel()
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -544,10 +554,11 @@ class DocumentActivity : Activity() {
         val scale = currentPlan?.scalePercent ?: 0
         val toner = tonerSaver.isChecked
         val contrastValue = selectedContrast()
+        val marginValue = margins
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -556,7 +567,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -564,6 +575,39 @@ class DocumentActivity : Activity() {
             }
         }
     }
+    private fun updateMarginsLabel() {
+        marginButton.text = margins?.let { getString(R.string.document_margins_value, it.left, it.top, it.right, it.bottom) }
+            ?: getString(R.string.document_margins_default)
+    }
+    private fun configureMargins() {
+        if (copying) return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,0,24,0) }
+        val fields = listOf(R.string.document_margin_left, R.string.document_margin_top,
+            R.string.document_margin_right, R.string.document_margin_bottom).mapIndexed { index, label ->
+            panel.addView(TextView(this).apply { setText(label) })
+            EditText(this).apply {
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true); setText((margins?.millimeters()?.get(index) ?: 11).toString())
+                panel.addView(this)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.document_margins_title).setView(panel)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.document_margins_reset) { _, _ ->
+                margins = null; updateMarginsLabel(); requestPreview(displayedPage)
+            }.setPositiveButton(android.R.string.ok, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = runCatching { com.cryonum.captusbprint.core.PrintMargins.from(fields.map { it.text.toString().trim().toInt() }) }.getOrNull()
+                if (value == null) {
+                    fields.first().error = getString(R.string.document_margins_invalid); return@setOnClickListener
+                }
+                margins = value; updateMarginsLabel(); dialog.dismiss(); requestPreview(displayedPage)
+            }
+        }
+        dialog.show()
+    }
+
     private fun plan(source: DocumentSession): JobSpecification {
         val range = pageRange.text.toString().trim()
         val start = startPage.text.toString().trim()
@@ -583,7 +627,7 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast())
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast(), margins = margins)
     }
 
     private fun updatePrintActions() {
@@ -620,7 +664,7 @@ class DocumentActivity : Activity() {
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100 || skipBlank.isChecked) {
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100 || frozen.margins != null || skipBlank.isChecked) {
             status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
@@ -735,7 +779,7 @@ class DocumentActivity : Activity() {
             status.setText(R.string.document_blank_all); return
         } else raw
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -767,6 +811,7 @@ class DocumentActivity : Activity() {
                 (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
                 (if (skipping) "\n" + getString(R.string.document_blank_confirm, skipped.size,
                     skipped.take(30).joinToString(", ") { (it+1).toString() } + if (skipped.size > 30) ", …" else "") else "") +
+                (frozen.margins?.let { "\n" + getString(R.string.document_margins_value, it.left,it.top,it.right,it.bottom) } ?: "") +
                 "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
@@ -843,6 +888,7 @@ class DocumentActivity : Activity() {
         outState.putBoolean("tonerSaver", tonerSaver.isChecked)
         outState.putInt("contrast", contrast.selectedItemPosition)
         outState.putBoolean("skipBlank", skipBlank.isChecked)
+        margins?.let { outState.putIntArray("margins", it.millimeters().toIntArray()) }
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)

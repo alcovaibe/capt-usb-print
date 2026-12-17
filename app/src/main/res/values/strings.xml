@@ -76,6 +76,15 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 16 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_margins_default">Поля: стандартные (~11 мм)</string>
+    <string name="document_margins_title">Поля листа, 11–40 мм</string>
+    <string name="document_margins_value">Поля (лев./верх./прав./низ.): %1$d / %2$d / %3$d / %4$d мм</string>
+    <string name="document_margin_left">Слева, мм</string>
+    <string name="document_margin_top">Сверху, мм</string>
+    <string name="document_margin_right">Справа, мм</string>
+    <string name="document_margin_bottom">Снизу, мм</string>
+    <string name="document_margins_invalid">Введите целые значения от 11 до 40 мм</string>
+    <string name="document_margins_reset">Стандартные</string>
     <string name="document_scale">Масштаб PDF</string>
     <string name="document_scale_fit">Вписать в лист</string>
     <string name="document_scale_actual">Номинальный размер (100%)</string>
