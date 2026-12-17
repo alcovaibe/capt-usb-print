@@ -609,7 +609,7 @@ class DocumentActivity : Activity() {
                         val raw = prefs.getString(key,null)
                         if (raw == null) { status.setText(R.string.document_profile_empty); return@setItems }
                         runCatching { applyProfile(org.json.JSONObject(raw)) }.onFailure {
-                            status.setText(R.string.document_plan_invalid)
+                            status.setText(R.string.document_profile_incompatible)
                         }
                     }
                     1 -> {
@@ -646,19 +646,40 @@ class DocumentActivity : Activity() {
             require(array.length()==4)
             com.cryonum.captusbprint.core.PrintMargins.from((0 until 4).map { array.getInt(it) })
         }
-        require(pdf || (n==0 && scale==0 && !value.optBoolean("duplex") && !value.optBoolean("skipBlank")))
+        val duplex = value.optBoolean("duplex")
+        val skip = value.optBoolean("skipBlank")
+        val rotate = if (value.optBoolean("rotate")) 90 else 0
+        val contrastIndex = value.optInt("contrast",2).also { require(it in contrastChoices.indices) }
+        val pagesPerSheet = listOf(1,2,4,8)[n]
+        val scalePercent = when(scale) { 1 -> 100; 2 -> custom.toInt(); else -> 0 }
+        require(pdf || (n==0 && scale==0 && !duplex && !skip))
+        require(!skip || (!duplex && n==0))
+        val paperOrientation = when(mode) {
+            1 -> Orientation.PORTRAIT
+            2 -> Orientation.LANDSCAPE
+            else -> if (n>0) Orientation.PORTRAIT else sourceOrientations.firstOrNull()
+                ?: PageOrientationChoice.AUTO.resolve(source.overview.width,source.overview.height)
+        }
+        // Validate the entire candidate against the current document and selection
+        // before touching any widget. A rejected profile must not partly apply.
+        val revised = JobSpecification.create(source.overview.pageCount,selectedRange(source),count,paperOrientation,
+            contentRotationDegrees=rotate,parity=PageParity.entries[parity.selectedItemPosition.coerceIn(0,2)],
+            reverse=reverse.isChecked,collated=value.optBoolean("collate",true),manualDuplex=duplex,
+            pagesPerSheet=pagesPerSheet,scalePercent=scalePercent,tonerSaver=value.optBoolean("toner"),
+            contrastPercent=contrastChoices[contrastIndex],margins=mappedMargins,
+            autoOrientations=if(pdf && mode==0 && n==0) sourceOrientations else null)
+        source.validatePlan(revised)
         copies.setText(count.toString()); collate.isChecked=value.optBoolean("collate",true)
         tonerSaver.isChecked=value.optBoolean("toner")
-        contrast.setSelection(value.optInt("contrast",2).coerceIn(0,contrastChoices.lastIndex))
+        contrast.setSelection(contrastIndex)
         manualDuplex.isChecked=value.optBoolean("duplex")
         nUp.setSelection(n); scaleMode.setSelection(scale); scaleValue.setText(custom)
         orientation.check((0 until orientation.childCount).map { orientation.getChildAt(it) }
             .first { it.tag == mode }.id)
         rotation.isChecked=value.optBoolean("rotate"); skipBlank.isChecked=value.optBoolean("skipBlank")
         margins=mappedMargins; updateMarginsLabel(); blankSelection=null
-        val revised=runCatching { plan(source) }.getOrNull()
-        requestPreview(revised?.outputPageOrder?.firstOrNull() ?: displayedPage)
-        status.setText(if (revised != null) R.string.document_profile_loaded else R.string.document_plan_invalid)
+        requestPreview(revised.outputPageOrder.first())
+        status.setText(R.string.document_profile_loaded)
     }
 
     private fun updateMarginsLabel() {
@@ -694,15 +715,19 @@ class DocumentActivity : Activity() {
         dialog.show()
     }
 
-    private fun plan(source: DocumentSession): JobSpecification {
+    private fun selectedRange(source: DocumentSession): String {
         val range = pageRange.text.toString().trim()
         val start = startPage.text.toString().trim()
         require(start.isEmpty() || range.isEmpty()) // never silently override a selected range
-        val selection = if (start.isEmpty()) range else {
+        return if (start.isEmpty()) range else {
             val first = start.toInt()
             require(first in 1..source.overview.pageCount)
             "$first-${source.overview.pageCount}"
         }
+    }
+
+    private fun plan(source: DocumentSession): JobSpecification {
+        val selection = selectedRange(source)
         val n = listOf(1, 2, 4, 8)[nUp.selectedItemPosition.coerceIn(0, 3)]
         val scale = when (scaleMode.selectedItemPosition) {
             1 -> 100

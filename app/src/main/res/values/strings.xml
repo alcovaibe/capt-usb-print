@@ -84,6 +84,7 @@
     <string name="document_profile_delete">Удалить профиль</string>
     <string name="document_profile_empty">Этот профиль ещё не сохранён</string>
     <string name="document_profile_saved">Настройки сохранены. Диапазон страниц и документ не сохранены.</string>
+    <string name="document_profile_incompatible">Профиль несовместим с текущим документом или выбранным диапазоном. Прежние настройки сохранены.</string>
     <string name="document_profile_loaded">Настройки применены. Проверьте предпросмотр перед отправкой.</string>
     <string name="document_margins_default">Поля: стандартные (~11 мм)</string>
     <string name="document_margins_title">Поля листа, 11–40 мм</string>
