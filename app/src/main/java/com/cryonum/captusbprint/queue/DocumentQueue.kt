@@ -396,3 +396,8 @@ internal fun paperEvent(row: QueueRecord, observed: Boolean): PaperEvent? = when
     row.phase == QueuePhase.OUTCOME_UNKNOWN && (observed || row.failure in setOf("PAPER_OUT","PAPER_BOUNDARY_UNKNOWN")) -> PaperEvent.UNCERTAIN
     else -> null
 }
+
+/** The notification is an inspection entry point, not permission to replay. */
+internal fun canOfferPauseNotification(rows: List<QueueRecord>, paused: Boolean): Boolean =
+    paused && rows.any { it.phase == QueuePhase.QUEUED && it.ready } &&
+        rows.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }

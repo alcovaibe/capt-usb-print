@@ -48,6 +48,10 @@ class PrintQueueService : Service() {
                     } catch (_: Throwable) {
                         PrintQueueRuntime.serviceFailure()
                     } finally {
+                        runCatching {
+                            if (PrintQueueRuntime.canNotifyPaused()) QueueEventNotifications.paused(this)
+                            else QueueEventNotifications.clearPause(this)
+                        }
                         if (!PrintQueueRuntime.hasRunnableWork() || PrintQueueRuntime.isPaused()) {
                             // A newer startId has its own queued worker command.
                             expectedStop.set(true)

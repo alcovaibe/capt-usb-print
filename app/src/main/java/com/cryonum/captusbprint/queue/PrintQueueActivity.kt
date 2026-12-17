@@ -196,6 +196,7 @@ class PrintQueueActivity : Activity() {
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.queue_resume) { _, _ ->
                             runCatching {
+                                com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(this@PrintQueueActivity)
                                 PrintQueueRuntime.resumeAfterInspection(turned = paperTurn != null)
                                 runCatching { PrintQueueService.start(this@PrintQueueActivity) }.onFailure {
                                     PrintQueueRuntime.pauseAtBoundary()

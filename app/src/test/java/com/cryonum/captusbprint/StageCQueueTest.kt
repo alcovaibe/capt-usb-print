@@ -21,6 +21,14 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun pauseNotificationRequiresParkedOrWaitingJobsAndNoActiveOrPaperWait() {
+        assertTrue(canOfferPauseNotification(listOf(job(1)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1)),false))
+        assertFalse(canOfferPauseNotification(listOf(job(1).copy(ready=false)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1),job(2).copy(phase=QueuePhase.WAITING_PAPER)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1),job(2).copy(phase=QueuePhase.TRANSMITTING)),true))
+        assertFalse(canOfferPauseNotification(emptyList(),true))
+    }
     @Test fun paperNotificationNeverTreatsUncertainBoundaryAsResumable() {
         assertEquals(PaperEvent.WAITING,paperEvent(job(1).copy(phase=QueuePhase.WAITING_PAPER),false))
         assertEquals(PaperEvent.UNCERTAIN,paperEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,
