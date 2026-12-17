@@ -385,3 +385,6 @@ internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, va
             rows.count { !it.phase.terminal })
     }
 }
+
+internal fun isCompletionEvent(row: QueueRecord): Boolean =
+    row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets

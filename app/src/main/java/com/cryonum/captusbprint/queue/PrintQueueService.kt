@@ -147,7 +147,7 @@ internal object QueueEventNotifications {
     private const val PAPER = 19
     private const val PAUSED = 20
     @android.annotation.SuppressLint("MissingPermission")
-    private fun post(context: Context, id: Int, title: String, message: String) {
+    private fun post(context: Context, id: Int, title: String, message: String, tag: String? = null) {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -156,7 +156,7 @@ internal object QueueEventNotifications {
             NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(context,id,Intent(context,PrintQueueActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        manager.notify(id,Notification.Builder(context,CHANNEL)
+        manager.notify(tag,id,Notification.Builder(context,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle(title).setContentText(message)
             .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
     }
@@ -187,8 +187,12 @@ internal object QueueEventNotifications {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAPER)
     }
     fun completed(context: Context, row: QueueRecord) {
-        if (row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets)
-            post(context,COMPLETION,context.getString(R.string.queue_event_complete),
-                context.getString(R.string.queue_progress,row.confirmed,row.sheets))
+        if (!isCompletionEvent(row)) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        post(context,COMPLETION,context.getString(R.string.queue_event_complete),
+            context.getString(R.string.queue_progress,row.confirmed,row.sheets), "capt-completed-${row.id}")
+        // Separate notifications for independent jobs; keep the latest eight.
+        manager.activeNotifications.filter { it.id == COMPLETION && it.tag?.startsWith("capt-completed-") == true }
+            .sortedByDescending { it.postTime }.drop(8).forEach { manager.cancel(it.tag,it.id) }
     }
 }

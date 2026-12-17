@@ -21,6 +21,12 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun completionNotificationRequiresConfirmedOutcomeNotJustFullCount() {
+        assertTrue(isCompletionEvent(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=10)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=9)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.WAITING_CONFIRMATION,confirmed=10)))
+    }
     @Test fun statisticsCountsOnlyConfirmedSidesAndDistinguishesUncertainJobs() {
         val rows=listOf(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10),
             job(2).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=4),job(3),
