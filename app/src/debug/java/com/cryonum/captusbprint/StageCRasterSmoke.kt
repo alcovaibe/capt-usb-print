@@ -75,6 +75,7 @@ class StageCRasterSmoke : Instrumentation() {
                 DocumentInspector.openSession(context,uri).use { source ->
                     check(source.overview.pageCount == if (file == pdf) 4 else 1)
                     if (file == jpeg) check(source.overview.width == 100 && source.overview.height == 200)
+                    if (file == pdf) verifyPdfTileEquivalence(source)
                     var budget = 0L
                     val encoded = File(directory, "fixture-spool")
                     val page = StoredCaptPage.write(encoded,
@@ -128,6 +129,23 @@ class StageCRasterSmoke : Instrumentation() {
         } catch (error: Throwable) {
             result.putString("stream", "CAPT_STAGE_C_RASTER_SMOKE_FAILED: ${error.stackTraceToString()}")
             finish(Activity.RESULT_CANCELED,result)
+        }
+    }
+
+    /** Compare complete packed raster bytes strip by strip, without retaining full ARGB pages. */
+    private fun verifyPdfTileEquivalence(source: DocumentSession) {
+        for ((orientation, rotation) in listOf(Orientation.PORTRAIT to 0, Orientation.LANDSCAPE to 90)) {
+            fun render(tile: Int): List<String> {
+                val hashes = ArrayList<String>()
+                source.forEachPrintBand(0, orientation, rotation, { false }, { y, bytes ->
+                    check(y == hashes.size * 64 && bytes.size == 620 * minOf(64, 7016 - y))
+                    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                    hashes.add(com.cryonum.captusbprint.core.CaptProtocolTrace.hex(digest))
+                }, preservePdfLayout = false, pdfTileRows = tile)
+                check(hashes.size == 110)
+                return hashes
+            }
+            check(render(64) == render(256)) { "PDF tile raster mismatch: $orientation / $rotation" }
         }
     }
 
@@ -225,7 +243,10 @@ class StageCRasterSmoke : Instrumentation() {
         // A detach after a clear was accepted must still fail closed at the worker boundary.
         PrintQueueRuntime.requestClear()
         PrintQueueRuntime.clearRequested()
-        check(PrintQueueRuntime.snapshot().isEmpty()) { "Clear left queue records" }
+        val retained = PrintQueueRuntime.snapshot()
+        check(retained.isNotEmpty() && retained.all { it.phase.terminal }) {
+            "Failed printer clear must retain terminal history without runnable jobs"
+        }
         check(File(context.noBackupFilesDir, "print-queue").listFiles()?.isEmpty() != false)
         check(!PrintQueueRuntime.hasWork())
         check(com.cryonum.captusbprint.usb.CaptPrinterStateStore.requiresClear(context))
@@ -235,7 +256,10 @@ class StageCRasterSmoke : Instrumentation() {
         val bundle = QueueReportBundle.create(context)
         try {
             val json = JSONObject(bundle.readText())
-            check(json.getJSONArray("queue").length() == 0)
+            check(json.getJSONArray("queue").length() == retained.size)
+            check(json.getJSONArray("queue").let { rows -> (0 until rows.length()).any {
+                rows.getJSONObject(it).getLong("jobId") == valid.id
+            } })
             check(!json.getJSONObject("printerMaintenance").getBoolean("cleared"))
             check(json.getJSONObject("printerReservation").getBoolean("requiresClear"))
         } finally { bundle.delete() }
