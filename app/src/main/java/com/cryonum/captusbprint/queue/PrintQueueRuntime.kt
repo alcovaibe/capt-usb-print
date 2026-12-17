@@ -1070,6 +1070,7 @@ internal object PrintQueueRuntime {
         runCatching { persist() }
     }
     @Synchronized private fun serviceInterrupted(id: Long) = id in interrupted
+    @Synchronized fun localPlan(id: Long): JobSpecification? = sources[id]?.plan
     fun reportFile(id: Long) = File(app.noBackupFilesDir, "print-reports/$id.json")
     @Synchronized private fun take(): Pair<QueueRecord, Work>? {
         if (maintenanceBusy || CaptPrinterStateStore.requiresClear(app)) return null

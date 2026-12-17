@@ -227,6 +227,10 @@ class PrintQueueActivity : Activity() {
                 setPadding(CaptUi.dp(c, 12), 0, 0, 0)
             })
             jobs.addView(row)
+            jobs.addView(Button(this).apply {
+                setText(R.string.queue_details)
+                setOnClickListener { showDetails(record.id) }
+            })
             val waitingIndex = waiting.indexOfFirst { it.id == record.id }
             if (waitingIndex >= 0 && waiting.size > 1) {
                 jobs.addView(LinearLayout(this).apply {
@@ -345,6 +349,31 @@ class PrintQueueActivity : Activity() {
             setOnClickListener { shareAllReports() }
         })
     }
+    private fun showDetails(id: Long) {
+        val row = PrintQueueRuntime.snapshot().firstOrNull { it.id == id } ?: return
+        val plan = PrintQueueRuntime.localPlan(id)
+        val info = buildString {
+            appendLine("ID: ${row.id}")
+            row.documentName?.let { appendLine(it) }
+            appendLine(row.format)
+            appendLine(phase(row.phase))
+            appendLine(getString(R.string.ui_queue_count,row.confirmed,row.sheets))
+            row.failure?.let { appendLine(getString(R.string.queue_failure,failure(it))); appendLine(it) }
+            appendLine(getString(R.string.queue_detail_usb, row.usbStarted.toString()))
+            row.recoveredFromId?.let { appendLine(getString(R.string.queue_detail_parent,it.toString())) }
+            row.reprintOfId?.let { appendLine(getString(R.string.queue_detail_parent,it.toString())) }
+            if (plan != null) {
+                appendLine(getString(R.string.queue_detail_plan,plan.copies,plan.pagesPerSheet,plan.scalePercent,plan.contrastPercent))
+                appendLine(plan.pageIndices.take(100).joinToString(", ") { (it+1).toString() } +
+                    if (plan.pageIndices.size > 100) ", …" else "")
+            }
+        }
+        val view = TextView(this).apply { text = info; setTextIsSelectable(true); setPadding(24,16,24,16) }
+        AlertDialog.Builder(this).setTitle(R.string.queue_details)
+            .setView(ScrollView(this).apply { addView(view) })
+            .setPositiveButton(android.R.string.ok,null).show()
+    }
+
     private fun editWaiting(record: QueueRecord, plan: com.cryonum.captusbprint.core.JobSpecification) {
         val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,0,24,0) }
         val range = EditText(this).apply {
