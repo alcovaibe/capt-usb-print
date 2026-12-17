@@ -54,6 +54,9 @@ internal object CaptPrinterMaintenance {
                     ?: if (error is IllegalArgumentException) "CAPT_STATUS_INVALID" else "CLEAR_NOT_CONFIRMED"
             }
             val fields = mutableMapOf<String, Any?>("failureClass" to code)
+            if (error is CaptReplyReadFailure) {
+                fields["transportRecovery"] = "POWER_CYCLE_RECONNECT_AND_EXPLICIT_CLEAR"
+            }
             if (error is CaptCommandAckFailure) {
                 fields["command"] = error.command
                 fields["resultByte"] = error.resultByte
