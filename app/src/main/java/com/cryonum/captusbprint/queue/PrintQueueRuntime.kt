@@ -1025,11 +1025,16 @@ internal object PrintQueueRuntime {
 
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null) {
+        val previous = queue.snapshot().single { it.id == id }.phase
         queue.update(id, phase, confirmed, usbStarted, failure)
         if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED",
             "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED"))
             queue.pauseForPrinter()
         persist()
+        if (previous != phase && phase == QueuePhase.COUNTER_CONFIRMED) {
+            val row = queue.snapshot().single { it.id == id }
+            main.post { runCatching { QueueEventNotifications.completed(app,row) } }
+        }
     }
     @Synchronized private fun cleanup(id: Long) {
         if (!fileLeases.requestDelete(id)) return

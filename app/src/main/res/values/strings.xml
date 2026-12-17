@@ -142,6 +142,8 @@
     <string name="queue_filter_query">Имя, ID, формат или код ошибки</string>
     <string name="queue_filter_reset">Сбросить</string>
     <string name="queue_filter_empty">По выбранному фильтру ничего не найдено</string>
+    <string name="queue_event_channel">События печати</string>
+    <string name="queue_event_complete">Печать подтверждена принтером</string>
     <string name="queue_details">Подробности задания</string>
     <string name="queue_detail_usb">Начата USB-попытка: %1$s</string>
     <string name="queue_detail_parent">Связанное исходное задание: %1$s</string>

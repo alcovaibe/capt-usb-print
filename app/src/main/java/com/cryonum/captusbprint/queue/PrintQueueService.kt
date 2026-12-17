@@ -134,3 +134,28 @@ class PrintQueueService : Service() {
         }
     }
 }
+
+/** Advisory notifications never control the queue or expose document names. */
+internal object QueueEventNotifications {
+    private const val CHANNEL = "capt_usb_job_events"
+    private const val COMPLETION = 18
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun post(context: Context, id: Int, title: String, message: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.queue_event_channel),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context,id,Intent(context,PrintQueueActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(id,Notification.Builder(context,CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle(title).setContentText(message)
+            .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    fun completed(context: Context, row: QueueRecord) {
+        if (row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets)
+            post(context,COMPLETION,context.getString(R.string.queue_event_complete),
+                context.getString(R.string.queue_progress,row.confirmed,row.sheets))
+    }
+}
