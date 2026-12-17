@@ -21,6 +21,14 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun speculativePreparationNeedsSeparateBoundedDiskAndMemoryBudget() {
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val mib = 1024L * 1024
+        assertTrue(c.canPrefetch(4, 256*mib, 64*mib))
+        assertFalse(c.canPrefetch(4, 64*mib, 64*mib))
+        assertFalse(c.canPrefetch(4, 256*mib, 48*mib))
+        assertFalse(c.canPrefetch(17, 512*mib, 512*mib))
+    }
     @Test fun adaptiveBatchBoundariesAreStableAndRespectResourceCaps() {
         val c = com.cryonum.captusbprint.core.DocumentContinuation
         val mib = 1024L * 1024

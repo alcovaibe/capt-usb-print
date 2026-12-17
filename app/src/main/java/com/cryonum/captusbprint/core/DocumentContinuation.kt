@@ -20,6 +20,12 @@ internal object DocumentContinuation {
         return minOf(if (requested == 0) 16 else requested, memoryLimit, diskLimit)
     }
 
+    /** Conservative upper bound: two live batches, one speculative producer.
+     * With low memory or insufficient quota use the sequential path. */
+    fun canPrefetch(pages: Int, maxHeapBytes: Long, availableSpoolBytes: Long): Boolean =
+        pages in 1..16 && maxHeapBytes >= 128L * 1024 * 1024 &&
+            availableSpoolBytes >= pages * (12L * 1024 * 1024 + 452)
+
     /** Fixed output boundaries, including collated copies. After a manual
      * continuation finish the interrupted batch, not a new overlapping batch. */
     fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean,
