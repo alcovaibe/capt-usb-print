@@ -269,3 +269,20 @@ internal class QueueConnectionGuard {
         return key
     }
 }
+
+/** All calls are under the runtime monitor. Deletion waits for the last owner. */
+internal class QueueFileLeases {
+    private val owned = HashSet<Long>()
+    private val pending = HashSet<Long>()
+    fun acquire(id: Long) { check(owned.add(id)) }
+    fun held(id: Long) = id in owned
+    fun requestDelete(id: Long): Boolean {
+        if (id !in owned) return true
+        pending.add(id)
+        return false
+    }
+    fun release(id: Long): Boolean {
+        check(owned.remove(id))
+        return pending.remove(id)
+    }
+}

@@ -123,6 +123,19 @@ class StageCQueueTest {
         assertEquals("USB_DEVICE_CHANGED", failure.message)
         assertEquals("usb-2", QueueConnectionGuard().observe("usb-2"))
     }
+    @Test fun deletingLeasedSpoolIsDeferredUntilWorkerReturnsOwnership() {
+        val leases = QueueFileLeases()
+        leases.acquire(1)
+        assertTrue(leases.held(1))
+        assertFalse(leases.requestDelete(1))
+        assertFalse(leases.requestDelete(1))
+        assertTrue(leases.requestDelete(2))
+        assertThrows(IllegalStateException::class.java) { leases.acquire(1) }
+        assertTrue(leases.release(1))
+        assertTrue(leases.requestDelete(1))
+        leases.acquire(1)
+        assertFalse(leases.release(1))
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

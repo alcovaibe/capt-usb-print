@@ -43,6 +43,7 @@ internal object PrintQueueRuntime {
     private val allocations = HashMap<Long, Long>()
     private val intakes = HashSet<Long>()
     private val interrupted = HashSet<Long>()
+    private val fileLeases = QueueFileLeases()
     private var cancelVersion = 0L
     private var orphanBytes = 0L
     private var maintenanceBusy = false
@@ -191,7 +192,7 @@ internal object PrintQueueRuntime {
      * Its metadata describes the original plan, never a new automatic print intent. */
     @Synchronized private fun retainManualRecovery(id: Long, work: Work): Boolean {
         val record = queue.snapshot().firstOrNull { it.id == id } ?: return false
-        if (maintenanceBusy || !record.phase.terminal ||
+        if (fileLeases.held(id) || maintenanceBusy || !record.phase.terminal ||
             (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
                 "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY")) ||
             record.confirmed >= record.sheets ||
@@ -214,7 +215,7 @@ internal object PrintQueueRuntime {
     }
 
     @Synchronized fun canRecover(id: Long): Boolean =
-        sources[id]?.let { manualFile(it).isFile } == true &&
+        !fileLeases.held(id) && sources[id]?.let { manualFile(it).isFile } == true &&
             queue.snapshot().any { it.id == id && it.phase.terminal && it.confirmed < it.sheets && it.recoveryChildId == null }
 
     @Synchronized fun discardRecovery(id: Long) {
@@ -600,8 +601,8 @@ internal object PrintQueueRuntime {
     }
     @Synchronized fun clearHistoryOnly() {
         check(!maintenanceBusy)
-        val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) }
-        val retain = queue.snapshot().filter { canRecover(it.id) }.map { it.id }.toSet()
+        val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
+        val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) }.map { it.id }.toSet()
         removable.forEach { cleanup(it.id); reportFile(it.id).delete() }
         queue.clearHistory(retain)
         persist()
@@ -647,8 +648,13 @@ internal object PrintQueueRuntime {
     }
     fun continuePaper(id: Long) {
         var validated = false
+        var leased = false
         try {
-            val work = synchronized(this) { sources[id] ?: error("RESUME_SOURCE_MISSING") }
+            val work = synchronized(this) {
+                val owned = sources[id] ?: error("RESUME_SOURCE_MISSING")
+                fileLeases.acquire(id); leased = true
+                owned
+            }
             work.prepared!!.values.forEach { it.validate { cancelled(id) } }
             if (work.staged) {
                 check(sourceDigest(work) { cancelled(id) } == work.sourceDigest) { "RESUME_SOURCE_INVALID" }
@@ -684,7 +690,12 @@ internal object PrintQueueRuntime {
                     cleanup(id); persist()
                 }
             }
-        } finally { finishMaintenance() }
+        } finally {
+            synchronized(this) {
+                if (leased && fileLeases.release(id)) cleanup(id)
+            }
+            finishMaintenance()
+        }
     }
     @Synchronized fun maintenanceStartFailed() {
         maintenanceFailure = "SERVICE_START_FAILED"
@@ -736,6 +747,7 @@ internal object PrintQueueRuntime {
         persist()
     }
     @Synchronized private fun cleanup(id: Long) {
+        if (!fileLeases.requestDelete(id)) return
         sources.remove(id)?.let {
             it.source?.close()
             if (it.directory.deleteRecursively()) allocations.remove(id)
@@ -775,8 +787,18 @@ internal object PrintQueueRuntime {
     @Synchronized private fun take(): Pair<QueueRecord, Work>? {
         if (maintenanceBusy || CaptPrinterStateStore.requiresClear(app)) return null
         val record = queue.next() ?: return null
-        persist() // Durable PREPARING before work starts.
-        return record to (sources[record.id] ?: error("No owned document source"))
+        val work = sources[record.id] ?: error("No owned document source")
+        fileLeases.acquire(record.id)
+        try {
+            persist() // Durable PREPARING before work starts.
+            return record to work
+        } catch (error: Throwable) {
+            fileLeases.release(record.id)
+            queue.update(record.id, QueuePhase.ERROR, failure = "QUEUE_PERSIST_FAILED")
+            queue.pauseForPrinter()
+            runCatching { retainManualRecovery(record.id, work) }
+            throw error
+        }
     }
 
     /** Called only from the shared serial PrintQueueWorker. */
@@ -1044,11 +1066,15 @@ internal object PrintQueueRuntime {
                 runCatching { report(phase.name) }
                 runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
             } finally {
-                if (snapshot().firstOrNull { it.id == id }?.phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
-                    val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
-                    if (!retained) cleanup(id)
+                synchronized(this) {
+                    val deletionRequested = fileLeases.release(id)
+                    val phase = queue.snapshot().firstOrNull { it.id == id }?.phase
+                    if (phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
+                        val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
+                        if (!retained) cleanup(id)
+                    } else if (deletionRequested && phase == null) cleanup(id)
+                    interrupted.remove(id)
                 }
-                synchronized(this) { interrupted.remove(id) }
             }
         }
     }
