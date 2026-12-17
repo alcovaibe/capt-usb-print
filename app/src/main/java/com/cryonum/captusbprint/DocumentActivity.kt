@@ -47,6 +47,10 @@ class DocumentActivity : Activity() {
     private lateinit var contrast: Spinner
     private val contrastChoices = listOf(50,75,100,125,150,175,200)
     private var reviewedContrast = 100
+    private lateinit var skipBlank: CheckBox
+    private var blankScan = false
+    private val blankCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var blankSelection: Pair<JobSpecification, Set<Int>>? = null
     private fun selectedContrast() = contrastChoices[contrast.selectedItemPosition.coerceIn(0, contrastChoices.lastIndex)]
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
@@ -117,6 +121,11 @@ class DocumentActivity : Activity() {
             setText(R.string.document_cancel_import)
             visibility = View.GONE
             setOnClickListener {
+                if (blankScan) {
+                    blankCancelled.set(true)
+                    status.setText(R.string.document_blank_cancelled)
+                    return@setOnClickListener
+                }
                 ++generation; ++previewGeneration
                 importing = false; sourceUri = null; restoring = null
                 preview.showError(getString(R.string.document_import_cancelled))
@@ -154,6 +163,8 @@ class DocumentActivity : Activity() {
         layout.addView(parity)
         reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
         layout.addView(reverse)
+        skipBlank = CheckBox(this).apply { setText(R.string.document_skip_blank); isEnabled = false }
+        layout.addView(skipBlank)
         label(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
@@ -274,6 +285,7 @@ class DocumentActivity : Activity() {
         visible = false
         saveRange()
         if (testRunning) testCancelled.set(true)
+        if (blankScan) blankCancelled.set(true)
         super.onStop()
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -397,6 +409,7 @@ class DocumentActivity : Activity() {
         saveRange()
         sourceUri = uri
         documentName = null
+        blankSelection = null
         val request = ++generation
         ++previewGeneration
         previewReady = false
@@ -483,6 +496,8 @@ class DocumentActivity : Activity() {
                     contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
                     manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
+                    skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
+                    skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
                     nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
                     nUp.isEnabled = source.overview.format == DocumentFormat.PDF
                     scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
@@ -572,7 +587,8 @@ class DocumentActivity : Activity() {
     }
 
     private fun updatePrintActions() {
-        cancelImport.visibility = if (importing) View.VISIBLE else View.GONE
+        cancelImport.visibility = if (importing || blankScan) View.VISIBLE else View.GONE
+        cancelImport.setText(if (blankScan) R.string.document_blank_stop else R.string.document_cancel_import)
         printActions.visibility = if (session != null) View.VISIBLE else View.GONE
         print.isEnabled = previewReady && !copying
         testPrint.visibility = if (session?.overview?.format == DocumentFormat.PDF) View.VISIBLE else View.GONE
@@ -604,7 +620,7 @@ class DocumentActivity : Activity() {
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100) {
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100 || skipBlank.isChecked) {
             status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
@@ -624,7 +640,7 @@ class DocumentActivity : Activity() {
             .setPositiveButton(R.string.document_test_action) { _, _ ->
                 if (source !== session || request != generation || page != displayedPage ||
                     !visible || !previewReady || copying || PrintQueueRuntime.hasWork() ||
-                    runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                    skipBlank.isChecked != skipping || runCatching { plan(source) }.getOrNull() != raw) return@setPositiveButton
                 copying = true; testRunning = true; testCancelled.set(false)
                 pick.isEnabled = false; pageRange.isEnabled = false; startPage.isEnabled = false; copies.isEnabled = false
                 rotation.isEnabled = false
@@ -671,11 +687,53 @@ class DocumentActivity : Activity() {
         return false
     }
 
+    private fun scanBlankPages(source: DocumentSession, raw: JobSpecification) {
+        if (source.overview.format != DocumentFormat.PDF || raw.manualDuplex || raw.pagesPerSheet != 1) {
+            status.setText(R.string.document_blank_incompatible); return
+        }
+        val version = generation
+        blankCancelled.set(false); blankScan = true; copying = true; pick.isEnabled = false
+        updatePrintActions()
+        worker.execute {
+            val result = runCatching {
+                val blank = linkedSetOf<Int>()
+                val stopped = { blankCancelled.get() || generation != version }
+                raw.pageIndices.forEachIndexed { index, page ->
+                    if (stopped()) throw CancellationException()
+                    if (source.isBlankPrintPage(page, raw, stopped)) blank.add(page)
+                    runOnUiThread {
+                        if (blankScan && generation == version && !isDestroyed)
+                            status.text = getString(R.string.document_blank_progress, index+1, raw.pageIndices.size)
+                    }
+                }
+                blank.toSet()
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || generation != version) return@runOnUiThread
+                blankScan = false; copying = false; pick.isEnabled = true; updatePrintActions()
+                if (blankCancelled.get() || result.isFailure) {
+                    status.setText(if (blankCancelled.get() || result.exceptionOrNull() is CancellationException)
+                        R.string.document_blank_cancelled else R.string.document_blank_failed)
+                    return@runOnUiThread
+                }
+                if (!visible || source !== session || !skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != raw) return@runOnUiThread
+                blankSelection = raw to result.getOrThrow()
+                confirmPrint()
+            }
+        }
+    }
+
     private fun confirmPrint() {
         if (!checkQueueForPrint()) return
         val source = session ?: return
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
-        val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
+        val raw = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
+        val skipping = skipBlank.isChecked
+        if (skipping && blankSelection?.first != raw) { scanBlankPages(source, raw); return }
+        val skipped = if (skipping) requireNotNull(blankSelection).second else emptySet()
+        val frozen = if (skipping) runCatching { raw.withoutBlankPages(skipped) }.getOrElse {
+            status.setText(R.string.document_blank_all); return
+        } else raw
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
         if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent) {
             requestPreview(frozen.outputPageOrder.first())
@@ -707,6 +765,8 @@ class DocumentActivity : Activity() {
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
                 (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
                 (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
+                (if (skipping) "\n" + getString(R.string.document_blank_confirm, skipped.size,
+                    skipped.take(30).joinToString(", ") { (it+1).toString() } + if (skipped.size > 30) ", …" else "") else "") +
                 "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
@@ -782,6 +842,7 @@ class DocumentActivity : Activity() {
         outState.putBoolean("collate", collate.isChecked)
         outState.putBoolean("tonerSaver", tonerSaver.isChecked)
         outState.putInt("contrast", contrast.selectedItemPosition)
+        outState.putBoolean("skipBlank", skipBlank.isChecked)
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)

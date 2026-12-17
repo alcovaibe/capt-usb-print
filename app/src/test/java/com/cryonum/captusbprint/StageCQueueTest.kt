@@ -21,6 +21,14 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun blankSelectionDoesNotReorderCopiesAndRejectsDuplexOrAllBlank() {
+        val p = com.cryonum.captusbprint.core.JobSpecification.create(7,"2-7",2,reverse=true)
+        val filtered = p.withoutBlankPages(setOf(5,2))
+        assertEquals(listOf(6,4,3,1,6,4,3,1), filtered.outputPageOrder)
+        assertThrows(IllegalArgumentException::class.java) { p.withoutBlankPages(p.pageIndices.toSet()) }
+        val duplex = com.cryonum.captusbprint.core.JobSpecification.create(6,"",1,manualDuplex=true)
+        assertThrows(IllegalArgumentException::class.java) { duplex.withoutBlankPages(setOf(0)) }
+    }
     @Test fun contrastChangesIntermediateTonesButPreservesWhiteAndBlack() {
         val m = com.cryonum.captusbprint.document.MonochromeBands
         fun dots(color: Int, contrast: Int) = m.packArgb(IntArray(64) { color },16,0,4, contrastPercent = contrast)

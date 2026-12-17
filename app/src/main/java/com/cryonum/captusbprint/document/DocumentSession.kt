@@ -357,6 +357,20 @@ class DocumentSession internal constructor(
         }
     }
 
+    /** Only an entirely white nominal print raster is considered blank.
+     * Stop on the first marked band. Tone saving must not hide faint content. */
+    internal fun isBlankPrintPage(pageIndex: Int, plan: JobSpecification, cancelled: () -> Boolean): Boolean {
+        require(overview.format == DocumentFormat.PDF && plan.pagesPerSheet == 1 && !plan.manualDuplex)
+        class NonBlank : RuntimeException()
+        return try {
+            forEachPrintBand(pageIndex, plan.orientationForPage(pageIndex), plan.contentRotationDegrees,
+                cancelled, { _, band -> if (band.any { it != 0.toByte() }) throw NonBlank() },
+                preservePdfLayout = plan.layout != com.cryonum.captusbprint.core.DocumentLayout.APP_FIT,
+                pdfTileRows = 64, scalePercent = plan.scalePercent)
+            true
+        } catch (_: NonBlank) { false }
+    }
+
     /** Compose a portrait A4 sheet directly at 600 dpi, in bounded tiles.
      * Each source page stays within its own cell; the incomplete last group is blank.
      * No full ARGB sheet or intermediate PDF is allocated. */

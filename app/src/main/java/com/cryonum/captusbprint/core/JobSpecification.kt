@@ -59,6 +59,16 @@ data class JobSpecification private constructor(
         return copy(outputOffset = outputOffset + lastPrinted)
     }
 
+    /** Explicit pre-confirmation filtering. Never change pairing or a resumed job. */
+    internal fun withoutBlankPages(blank: Set<Int>): JobSpecification {
+        require(outputOffset == 0 && !manualDuplex && pagesPerSheet == 1 && blank.all { it in pageIndices })
+        val remaining = pageIndices.filterNot { it in blank }
+        require(remaining.isNotEmpty()) { "ALL_PAGES_BLANK" }
+        val orientations = pageOrientations.filterKeys { it in remaining }
+        return copy(pageIndices = java.util.Collections.unmodifiableList(remaining),
+            orientation = orientations[remaining.first()] ?: orientation,
+            pageOrientations = java.util.Collections.unmodifiableMap(orientations))
+    }
     fun orientationForPage(index: Int): Orientation {
         require(index in pageIndices)
         return if (layout == DocumentLayout.PREPARED_PDF) pageOrientations.getValue(index) else orientation

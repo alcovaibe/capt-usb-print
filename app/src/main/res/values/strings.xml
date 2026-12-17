@@ -95,6 +95,14 @@
     <string name="queue_duplex_recovery">В двустороннем режиме укажите число напечатанных сторон в порядке проходов, а не количество физических листов. Перед продолжением вручную подготовьте правильную стопку для оставшихся сторон.</string>
     <string name="document_contrast">Контрастность полутонов</string>
     <string name="document_contrast_value">Контрастность: %1$d%%</string>
+    <string name="document_skip_blank">Пропуск полностью белых страниц PDF (проверка перед печатью)</string>
+    <string name="document_blank_stop">Отменить проверку пустых страниц</string>
+    <string name="document_blank_progress">Проверено страниц на отсутствие отметок: %1$d/%2$d</string>
+    <string name="document_blank_cancelled">Проверка пустых страниц отменена. Ничего не отправлено.</string>
+    <string name="document_blank_failed">Не удалось проверить все выбранные страницы. Печать не запущена.</string>
+    <string name="document_blank_all">Все выбранные страницы полностью белые в печатной области. Задание не создано.</string>
+    <string name="document_blank_incompatible">Пропуск пустых страниц доступен для обычной односторонней печати PDF, без N-up и дуплекса.</string>
+    <string name="document_blank_confirm">Исключено полностью белых страниц: %1$d. Номера (до 30): %2$s. Проверьте выбор перед печатью.</string>
     <string name="document_toner_saver">Экономия тонера (светлее, возможна потеря читаемости)</string>
     <string name="document_collate">Разобрать копии по комплектам (1, 2, 3, 1, 2, 3)</string>
     <string name="document_reverse_pages">Обратный порядок страниц</string>
