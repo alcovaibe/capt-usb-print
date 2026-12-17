@@ -45,8 +45,8 @@ internal class DocumentQueue {
         check(!old.phase.terminal)
         val allowed = when (old.phase) {
             QueuePhase.QUEUED -> setOf(QueuePhase.PREPARING, QueuePhase.CANCELLED, QueuePhase.ERROR)
-            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR)
-            QueuePhase.WAITING_PRINTER -> setOf(QueuePhase.TRANSMITTING, QueuePhase.CANCELLED, QueuePhase.ERROR)
+            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
+            QueuePhase.WAITING_PRINTER -> setOf(QueuePhase.TRANSMITTING, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.TRANSMITTING -> setOf(QueuePhase.WAITING_CONFIRMATION, QueuePhase.WAITING_PAPER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.WAITING_CONFIRMATION -> setOf(QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION,
                 QueuePhase.COUNTER_CONFIRMED, QueuePhase.WAITING_PAPER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
@@ -66,6 +66,19 @@ internal class DocumentQueue {
         }
         return next
     }
+    /** Keep FIFO ownership across a fully confirmed, acknowledged CAPT segment.
+     * No transition through QUEUED and no automatic restart after process death. */
+    @Synchronized fun nextSegment(id: Long, confirmed: Int): QueueRecord {
+        check(active == id)
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted)
+        check(!old.cancelRequested)
+        require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
+        return old.copy(phase = QueuePhase.PREPARING, failure = null).also { records[at] = it }
+    }
+
     /** Preparation counts distinct source pages, never physically confirmed sheets. */
     @Synchronized fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
         val at = records.indexOfFirst { it.id == id }

@@ -2,6 +2,23 @@ package com.cryonum.captusbprint.core
 
 /** Physical output position, including collated copies; independent of source page numbers. */
 internal object DocumentContinuation {
+    const val PDF_BATCH_SHEETS = 8
+
+    /** Fixed output boundaries, including collated copies. After a manual
+     * continuation finish the interrupted batch, not a new overlapping batch. */
+    fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean): List<Int> {
+        val remaining = remaining(plan, confirmed)
+        return if (!staged) remaining else
+            remaining.take(PDF_BATCH_SHEETS - confirmed % PDF_BATCH_SHEETS)
+    }
+
+    /** Source pages prepared at least once, not necessarily still on disk. */
+    fun preparedCount(plan: JobSpecification, confirmed: Int, cached: Set<Int>): Int {
+        require(confirmed in 0..plan.outputPageOrder.size)
+        require(cached.all { it in plan.pageIndices })
+        return (plan.outputPageOrder.take(confirmed).toSet() + cached).size
+    }
+
     fun remaining(plan: JobSpecification, confirmed: Int): List<Int> {
         val order = plan.outputPageOrder
         require(confirmed in 0 until order.size)

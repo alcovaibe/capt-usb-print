@@ -47,10 +47,13 @@ internal object PrintQueueRuntime {
     private var maintenanceBusy = false
     private var maintenanceFailure: String? = null
     private lateinit var app: Context
-    private data class Work(val source: DocumentSession?, val plan: JobSpecification,
+    private data class Work(var source: DocumentSession?, val plan: JobSpecification,
                             val deviceKey: String, val directory: File,
                             val systemMetadata: Map<String, Any?>? = null,
-                            var prepared: Map<Int, StoredCaptPage>? = null)
+                            var prepared: Map<Int, StoredCaptPage>? = null,
+                            val staged: Boolean = source?.overview?.format?.name == "PDF" &&
+                                plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS,
+                            var sourceDigest: String? = null)
     private fun root() = File(app.noBackupFilesDir, "print-queue").apply { mkdirs() }
     private fun history() = File(app.noBackupFilesDir, "print-history.json")
 
@@ -90,7 +93,8 @@ internal object PrintQueueRuntime {
             queue.restore(listOf(QueueRecord(ids.incrementAndGet(), "UNKNOWN", 1,
                 QueuePhase.OUTCOME_UNKNOWN, failure = "HISTORY_UNREADABLE")))
         }
-        // Only an explicitly paused, cleanly released paper-out segment may survive.
+        // Only an explicitly paused paper-out segment with a proven boundary may survive.
+        // An unacknowledged release still requires explicit verified printer maintenance.
         // It remains paused until the user presses Continue; CRC is checked before USB.
         root().listFiles()?.filter { it.name.toLongOrNull() !in sources.keys }?.forEach { it.deleteRecursively() }
         orphanBytes = root().listFiles()?.filter { it.name.toLongOrNull() !in sources.keys }
@@ -121,13 +125,54 @@ internal object PrintQueueRuntime {
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
             DocumentLayout.valueOf(json.getString("layout")), orientations)
         check(plan.outputPageOrder.size == record.sheets)
+        val schema = json.getInt("schemaVersion")
+        check(schema in 1..2)
+        val staged = schema == 2 && json.getBoolean("staged")
         val sizes = json.getJSONObject("compressedBytes")
-        val prepared = indices.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
+        val keys = sizes.keys().asSequence().map { key ->
+            val page = key.toInt()
+            check(key == page.toString() && page in indices)
+            page
+        }.toSet()
+        val digest = if (staged) {
+            check(plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS)
+            check(keys.size <= DocumentContinuation.PDF_BATCH_SHEETS &&
+                keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true)))
+            val source = File(directory, "source.bin")
+            check(source.isFile && source.length() == json.getLong("sourceBytes") &&
+                source.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
+            json.getString("sourceSha256").also { check(it.matches(Regex("[0-9A-F]{64}"))) }
+        } else {
+            check(keys == indices.toSet())
+            null
+        }
+        val prepared = keys.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
         val metadata = json.optJSONObject("systemPrint")?.let { mapOf("restoredPausedSystemJob" to true) }
-        return Work(null, plan, "", directory, metadata, prepared)
+        return Work(null, plan, "", directory, metadata, prepared, staged, digest)
     }
+    /** Hash the immutable private PDF only for an explicitly resumable paper pause. */
+    private fun sourceDigest(work: Work, cancelled: () -> Boolean): String {
+        val file = File(work.directory, "source.bin")
+        check(file.isFile && file.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                val count = input.read(buffer)
+                if (count < 0) break
+                check(count > 0)
+                digest.update(buffer, 0, count)
+            }
+        }
+        return com.cryonum.captusbprint.core.CaptProtocolTrace.hex(digest.digest()).replace(" ", "")
+    }
+
     private fun writeWork(work: Work, confirmed: Int, resumeAllowed: Boolean) {
-        atomicWrite(File(work.directory, "resume.json"), mapOf("schemaVersion" to 1,
+        atomicWrite(File(work.directory, "resume.json"), mapOf("schemaVersion" to if (work.staged) 2 else 1,
+            "staged" to work.staged,
+            "sourceBytes" to if (work.staged) File(work.directory, "source.bin").length() else null,
+            "sourceSha256" to if (work.staged && resumeAllowed) requireNotNull(work.sourceDigest) else null,
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
@@ -332,6 +377,20 @@ internal object PrintQueueRuntime {
         try {
             val work = synchronized(this) { sources[id] ?: error("RESUME_SOURCE_MISSING") }
             work.prepared!!.values.forEach { it.validate { cancelled(id) } }
+            if (work.staged) {
+                check(sourceDigest(work) { cancelled(id) } == work.sourceDigest) { "RESUME_SOURCE_INVALID" }
+                if (work.source == null) {
+                    val source = File(work.directory, "source.bin")
+                    val overview = DocumentInspector.inspectPdf(source, source.length())
+                    check(work.plan.pageIndices.all { it in 0 until overview.pageCount })
+                    // PREPARED_PDF uses the persisted per-page orientations and
+                    // explicit preservePdfLayout; the source hash pins the original PDF.
+                    synchronized(this) {
+                        if (cancelled(id)) throw CancellationException()
+                        work.source = DocumentSession(source, overview)
+                    }
+                }
+            }
             validated = true
             val result = CaptPrinterMaintenance.run(app)
             synchronized(this) {
@@ -363,12 +422,33 @@ internal object PrintQueueRuntime {
         CaptPrinterStateStore.endMaintenance()
         persist()
     }
-    @Synchronized private fun cancelled(id: Long) = queue.snapshot().firstOrNull { it.id == id }?.let { it.cancelRequested || it.phase == QueuePhase.CANCELLED } ?: true
+    @Synchronized private fun cancelled(id: Long) = queue.snapshot().firstOrNull { it.id == id }?.let { it.cancelRequested || it.phase.terminal } ?: true
     @Synchronized private fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
         val record = queue.preparation(id, prepared, total)
         persist()
         return record
     }
+    @Synchronized private fun nextSegment(id: Long, confirmed: Int): QueueRecord {
+        if (cancelled(id)) throw CancellationException()
+        val record = queue.nextSegment(id, confirmed)
+        persist()
+        return record
+    }
+
+    /** Drop only acknowledged batch files; release exactly their reserved bytes. */
+    @Synchronized private fun discardBatch(id: Long, work: Work) {
+        for (page in requireNotNull(work.prepared).keys) {
+            val file = File(work.directory, "page-$page.bin")
+            check(file.isFile) { "QUEUE_SPOOL_MISSING" }
+            val size = file.length()
+            check(file.delete()) { "QUEUE_SPOOL_DELETE_FAILED" }
+            val remaining = allocations.getValue(id) - size
+            check(remaining >= 0)
+            allocations[id] = remaining
+        }
+        work.prepared = emptyMap()
+    }
+
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null) {
         queue.update(id, phase, confirmed, usbStarted, failure)
@@ -419,12 +499,19 @@ internal object PrintQueueRuntime {
             var failure: String? = null
             var attemptStage = "PREPARATION_PREFLIGHT"
             val preparationTotal = work.plan.pageIndices.size
-            var preparedPages = work.prepared?.size ?: 0
+            var preparedPages = maxOf(record.preparedPages,
+                DocumentContinuation.preparedCount(work.plan, record.confirmed, work.prepared?.keys ?: emptySet()))
+            var segmentBase = record.confirmed
+            var segmentSheets = 0
+            var completedSegments = 0
+            var previousSegmentPrintBytes = 0L
+            var attemptUsbStarted = false
             val startedAt = android.os.SystemClock.elapsedRealtime()
             var rasterStartedAt: Long? = null
             var rasterElapsedMillis: Long? = null
             var validationElapsedMillis: Long? = null
             var usbStartedAt: Long? = null
+            var priorUsbMillis = 0L
             fun report(phase: String) {
                 val data = linkedMapOf<String, Any?>(
                     "schemaVersion" to 2, "jobId" to id, "phase" to phase,
@@ -443,11 +530,17 @@ internal object PrintQueueRuntime {
                     "failureClass" to failure, "attemptStage" to attemptStage,
                     "preparedPages" to preparedPages, "preparationTotal" to preparationTotal,
                     "elapsedMillis" to (android.os.SystemClock.elapsedRealtime() - startedAt),
-                    "rasterElapsedMillis" to (rasterElapsedMillis ?: rasterStartedAt?.let {
-                        android.os.SystemClock.elapsedRealtime() - it }),
+                    "rasterElapsedMillis" to ((rasterElapsedMillis ?: 0L) +
+                        (rasterStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "validationElapsedMillis" to validationElapsedMillis,
-                    "usbElapsedMillis" to usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it },
-                    "usbAttemptStarted" to (usb || phase == "USB_ATTEMPT_STARTED"),
+                    "usbElapsedMillis" to (priorUsbMillis +
+                        (usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
+                    "usbAttemptStarted" to (attemptUsbStarted || phase == "USB_ATTEMPT_STARTED"),
+                    "stagedPdf" to work.staged,
+                    "batchSheetLimit" to if (work.staged) DocumentContinuation.PDF_BATCH_SHEETS else record.sheets,
+                    "segmentBase" to segmentBase, "segmentSheets" to segmentSheets,
+                    "completedSegmentsThisAttempt" to completedSegments,
+                    "previousSegmentPrintBytes" to previousSegmentPrintBytes,
                     "result" to result?.let { mapOf(
                         "outcome" to it.outcome, "stage" to it.stage, "sentPrintDataBytes" to it.sentPrintDataBytes,
                         "printerConfirmedPages" to it.printerConfirmedPages, "lastStatusFrameHex" to it.lastStatusFrameHex,
@@ -458,82 +551,124 @@ internal object PrintQueueRuntime {
                 directory.listFiles()?.sortedByDescending { it.lastModified() }?.drop(24)?.forEach { it.delete() }
             }
             try {
-                report("PREPARING")
-                progress(preparation(id, preparedPages, preparationTotal))
-                if (cancelled(id)) throw CancellationException()
-                // Cheap admission check before expensive rasterization; no CAPT commands.
-                CaptPrinterMaintenance.deviceKey(app)
-                attemptStage = "RASTERIZING_AND_COMPRESSING"
-                val cache = work.prepared ?: HashMap<Int, StoredCaptPage>().also { prepared ->
+                while (true) {
+                    val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged)
+                    segmentSheets = order.size
+                    attemptStage = "PREPARATION_PREFLIGHT"
+                    report("PREPARING")
+                    progress(preparation(id, preparedPages, preparationTotal))
+                    if (cancelled(id)) throw CancellationException()
+                    // Cheap admission before each batch; no state-changing CAPT commands.
+                    check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
+                    CaptPrinterMaintenance.deviceKey(app)
+                    attemptStage = "RASTERIZING_AND_COMPRESSING"
+                    val cache = HashMap(work.prepared ?: emptyMap())
+                    val requiredPages = if (work.staged) order.distinct() else work.plan.pageIndices
                     rasterStartedAt = android.os.SystemClock.elapsedRealtime()
-                    for (page in work.plan.pageIndices) {
+                    for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()
-                        prepared[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
+                        if (cache.containsKey(page)) continue
+                        cache[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
                             produce = { accept -> requireNotNull(work.source).forEachPrintBand(page, work.plan.orientationForPage(page),
                                 work.plan.contentRotationDegrees, { cancelled(id) }, accept,
                                 preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT) },
                             encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
                             cancelled = { cancelled(id) }, reserve = { synchronized(this) { reserve(id, it) } })
-                        preparedPages = prepared.size
+                        preparedPages = maxOf(preparedPages,
+                            DocumentContinuation.preparedCount(work.plan, segmentBase, cache.keys))
                         progress(preparation(id, preparedPages, preparationTotal))
                         report("PREPARING")
                     }
-                    rasterElapsedMillis = android.os.SystemClock.elapsedRealtime() - requireNotNull(rasterStartedAt)
-                    work.prepared = prepared
+                    rasterElapsedMillis = (rasterElapsedMillis ?: 0L) +
+                        android.os.SystemClock.elapsedRealtime() - requireNotNull(rasterStartedAt)
+                    rasterStartedAt = null
+                    work.prepared = cache
+                    attemptStage = "VALIDATING_SPOOL"
+                    report("PREPARING")
+                    val validationStartedAt = android.os.SystemClock.elapsedRealtime()
+                    cache.values.forEach { it.validate { cancelled(id) } }
+                    validationElapsedMillis = (validationElapsedMillis ?: 0L) +
+                        android.os.SystemClock.elapsedRealtime() - validationStartedAt
+                    attemptStage = "PERSISTING_SPOOL"
+                    writeWork(work, segmentBase, false) // Invalidate any resume intent before USB.
+                    if (cancelled(id)) throw CancellationException()
+                    attemptStage = "WAITING_PRINTER"
+                    change(id, QueuePhase.WAITING_PRINTER)
+                    progress(snapshot().first { it.id == id })
+                    val deviceKey = CaptPrinterMaintenance.deviceKey(app)
+                    report("USB_ATTEMPT_STARTED") // Durable intent before stateful USB.
+                    change(id, QueuePhase.TRANSMITTING, usbStarted = true)
+                    usb = true
+                    attemptUsbStarted = true
+                    usbStartedAt = android.os.SystemClock.elapsedRealtime()
+                    attemptStage = "CAPT_PRINTING"
+                    result = CaptDocumentPrintEngine.run(app, deviceKey,
+                        order.map { cache.getValue(it) }, { cancelled(id) },
+                        progress = { stage ->
+                            val phase = if (stage.contains("counters agree")) QueuePhase.WAITING_CONFIRMATION
+                                        else QueuePhase.TRANSMITTING
+                            progress(snapshot().first { it.id == id }.copy(phase = phase))
+                        }, checkpoint = { observed ->
+                            val count = DocumentContinuation.totalConfirmed(segmentBase, observed.printerConfirmedPages,
+                                segmentBase + segmentSheets)
+                            result = observed.copy(printerConfirmedPages = count)
+                            report("USB_ATTEMPT_STARTED")
+                            change(id, QueuePhase.WAITING_CONFIRMATION, count)
+                            progress(snapshot().first { it.id == id })
+                        })
+                    val local = requireNotNull(result)
+                    val confirmed = DocumentContinuation.totalConfirmed(segmentBase, local.printerConfirmedPages,
+                        segmentBase + segmentSheets)
+                    result = local.copy(printerConfirmedPages = confirmed)
+                    if (local.outcome == "printer_counter_confirmed") {
+                        // Only the acknowledged END and RELEASE of a fully confirmed
+                        // batch admit another fresh CAPT reservation. Never replay a batch.
+                        check(confirmed == segmentBase + segmentSheets &&
+                            local.protocolDiagnostics["endAcknowledged"] == true &&
+                            local.protocolDiagnostics["releaseAcknowledged"] == true &&
+                            !CaptPrinterStateStore.requiresClear(app)) { "BATCH_RELEASE_NOT_VERIFIED" }
+                        usb = false
+                        priorUsbMillis += android.os.SystemClock.elapsedRealtime() - requireNotNull(usbStartedAt)
+                        usbStartedAt = null
+                        completedSegments++
+                        if (confirmed < record.sheets) {
+                            report("SEGMENT_CONFIRMED")
+                            if (cancelled(id)) throw CancellationException()
+                            discardBatch(id, work)
+                            previousSegmentPrintBytes += local.sentPrintDataBytes
+                            // Persist the next phase while keeping this job the sole owner.
+                            nextSegment(id, confirmed)
+                            segmentBase = confirmed
+                            result = null
+                            continue
+                        }
+                    }
+                    val final = when (local.outcome) {
+                        "printer_counter_confirmed" -> QueuePhase.COUNTER_CONFIRMED
+                        "cancelled" -> QueuePhase.CANCELLED
+                        "waiting_for_paper" -> QueuePhase.WAITING_PAPER
+                        "failed_before_print_commands" -> if (cancelled(id)) QueuePhase.CANCELLED else QueuePhase.ERROR
+                        else -> QueuePhase.OUTCOME_UNKNOWN
+                    }
+                    failure = when {
+                        final in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED) -> null
+                        local.failureCode != null -> local.failureCode
+                        local.trace.any { it.contains("not connected") } -> "PRINTER_DISCONNECTED"
+                        local.trace.any { it.contains("not granted") } -> "USB_PERMISSION"
+                        local.trace.any { it.contains("in use") } -> "USB_BUSY"
+                        local.trace.any { it.contains("GetBasicStatus=0x") } -> "PRINTER_STATUS"
+                        local.trace.any { it.contains("Timed out") } -> "USB_TIMEOUT"
+                        else -> "PRINTER_ERROR"
+                    }
+                    if (final == QueuePhase.WAITING_PAPER) {
+                        check(confirmed < record.sheets)
+                        if (work.staged) work.sourceDigest = sourceDigest(work) { cancelled(id) }
+                        writeWork(work, confirmed, true)
+                    }
+                    report(final.name)
+                    change(id, final, confirmed, failure = failure)
+                    break
                 }
-                attemptStage = "VALIDATING_SPOOL"
-                report("PREPARING")
-                val validationStartedAt = android.os.SystemClock.elapsedRealtime()
-                cache.values.forEach { it.validate { cancelled(id) } }
-                validationElapsedMillis = android.os.SystemClock.elapsedRealtime() - validationStartedAt
-                attemptStage = "PERSISTING_SPOOL"
-                writeWork(work, record.confirmed, false) // Invalidate old resume intent before a new USB segment.
-                if (cancelled(id)) throw CancellationException()
-                attemptStage = "WAITING_PRINTER"
-                change(id, QueuePhase.WAITING_PRINTER)
-                progress(snapshot().first { it.id == id })
-                val deviceKey = CaptPrinterMaintenance.deviceKey(app)
-                report("USB_ATTEMPT_STARTED") // Hard precondition before any stateful USB operation.
-                change(id, QueuePhase.TRANSMITTING, usbStarted = true)
-                usb = true
-                usbStartedAt = android.os.SystemClock.elapsedRealtime()
-                attemptStage = "CAPT_PRINTING"
-                result = CaptDocumentPrintEngine.run(app, deviceKey,
-                    DocumentContinuation.remaining(work.plan, record.confirmed).map { cache.getValue(it) }, { cancelled(id) },
-                    progress = { stage ->
-                        val phase = if (stage.contains("counters agree")) QueuePhase.WAITING_CONFIRMATION
-                                    else QueuePhase.TRANSMITTING
-                        progress(snapshot().first { it.id == id }.copy(phase = phase))
-                    }, checkpoint = { observed ->
-                        result = observed.copy(printerConfirmedPages = DocumentContinuation.totalConfirmed(
-                            record.confirmed, observed.printerConfirmedPages, record.sheets))
-                        report("USB_ATTEMPT_STARTED")
-                        change(id, QueuePhase.WAITING_CONFIRMATION, result!!.printerConfirmedPages)
-                        progress(record.copy(phase = QueuePhase.WAITING_CONFIRMATION,
-                            confirmed = result!!.printerConfirmedPages ?: record.confirmed))
-                    })
-                result = result!!.copy(printerConfirmedPages = DocumentContinuation.totalConfirmed(
-                    record.confirmed, result!!.printerConfirmedPages, record.sheets))
-                val final = when (result!!.outcome) {
-                    "printer_counter_confirmed" -> QueuePhase.COUNTER_CONFIRMED
-                    "cancelled" -> QueuePhase.CANCELLED
-                    "waiting_for_paper" -> QueuePhase.WAITING_PAPER
-                    "failed_before_print_commands" -> if (cancelled(id)) QueuePhase.CANCELLED else QueuePhase.ERROR
-                    else -> QueuePhase.OUTCOME_UNKNOWN
-                }
-                failure = when {
-                    final in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED) -> null
-                    result!!.failureCode != null -> result!!.failureCode
-                    result!!.trace.any { it.contains("not connected") } -> "PRINTER_DISCONNECTED"
-                    result!!.trace.any { it.contains("not granted") } -> "USB_PERMISSION"
-                    result!!.trace.any { it.contains("in use") } -> "USB_BUSY"
-                    result!!.trace.any { it.contains("GetBasicStatus=0x") } -> "PRINTER_STATUS"
-                    result!!.trace.any { it.contains("Timed out") } -> "USB_TIMEOUT"
-                    else -> "PRINTER_ERROR"
-                }
-                if (final == QueuePhase.WAITING_PAPER) writeWork(work, result!!.printerConfirmedPages ?: record.confirmed, true)
-                report(final.name)
-                change(id, final, result!!.printerConfirmedPages, failure = failure)
             } catch (error: Throwable) {
                 failure = error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) } ?: error.javaClass.simpleName
                 val phase = if (usb) QueuePhase.OUTCOME_UNKNOWN

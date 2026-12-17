@@ -65,6 +65,52 @@ class StageCQueueTest {
         assertEquals(37, cancelled.preparedPages)
         assertEquals(0, cancelled.confirmed)
     }
+    @Test fun stagedPdfUsesFixedPhysicalBoundariesEvenWithRangesCopiesAndContinuation() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(30, "2,5,9,10-16", 2)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val order = plan.outputPageOrder
+        assertEquals(order.take(8), c.segment(plan, 0, true))
+        assertEquals(order.subList(3, 8), c.segment(plan, 3, true))
+        assertEquals(order.subList(8, 16), c.segment(plan, 8, true))
+        assertEquals(order.drop(16), c.segment(plan, 16, true))
+        assertEquals(order.drop(3), c.segment(plan, 3, false))
+        assertEquals(10, c.preparedCount(plan, 10, setOf(order[10])))
+        for (pages in listOf(151, 500)) {
+            val large = com.cryonum.captusbprint.core.JobSpecification.create(pages, "", 1)
+            var confirmed = 0
+            val seen = ArrayList<Int>()
+            while (confirmed < pages) {
+                val batch = c.segment(large, confirmed, true)
+                assertTrue(batch.size in 1..8)
+                seen.addAll(batch)
+                confirmed += batch.size
+            }
+            assertEquals(large.outputPageOrder, seen)
+        }
+    }
+
+    @Test fun acknowledgedSegmentKeepsOwnershipAndCrashDoesNotReplay() {
+        val q = DocumentQueue(); q.add(QueueRecord(1, "PDF", 151)); q.add(job(2))
+        q.next()
+        q.preparation(1, 8, 151)
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        assertThrows(IllegalArgumentException::class.java) { q.nextSegment(1, 7) }
+        assertEquals(QueuePhase.PREPARING, q.nextSegment(1, 8).phase)
+        assertNull(q.next())
+        assertEquals(8, q.snapshot().first().confirmed)
+        q.preparation(1, 16, 151)
+        val recovered = DocumentQueue()
+        recovered.restore(q.snapshot())
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, recovered.snapshot().first().phase)
+        assertEquals(8, recovered.snapshot().first().confirmed)
+        assertNull(recovered.next())
+        q.cancel(1)
+        q.update(1, QueuePhase.CANCELLED)
+        assertEquals(2L, q.next()!!.id)
+    }
+
     @Test fun restartNeverResumesQueuedOrActiveDocuments() {
         val q = DocumentQueue()
         q.restore(listOf(job(1), job(2).copy(phase = QueuePhase.TRANSMITTING,
