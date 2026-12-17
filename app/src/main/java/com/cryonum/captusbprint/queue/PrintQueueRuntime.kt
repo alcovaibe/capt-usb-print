@@ -421,6 +421,10 @@ internal object PrintQueueRuntime {
             val preparationTotal = work.plan.pageIndices.size
             var preparedPages = work.prepared?.size ?: 0
             val startedAt = android.os.SystemClock.elapsedRealtime()
+            var rasterStartedAt: Long? = null
+            var rasterElapsedMillis: Long? = null
+            var validationElapsedMillis: Long? = null
+            var usbStartedAt: Long? = null
             fun report(phase: String) {
                 val data = linkedMapOf<String, Any?>(
                     "schemaVersion" to 2, "jobId" to id, "phase" to phase,
@@ -439,6 +443,10 @@ internal object PrintQueueRuntime {
                     "failureClass" to failure, "attemptStage" to attemptStage,
                     "preparedPages" to preparedPages, "preparationTotal" to preparationTotal,
                     "elapsedMillis" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                    "rasterElapsedMillis" to (rasterElapsedMillis ?: rasterStartedAt?.let {
+                        android.os.SystemClock.elapsedRealtime() - it }),
+                    "validationElapsedMillis" to validationElapsedMillis,
+                    "usbElapsedMillis" to usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it },
                     "usbAttemptStarted" to (usb || phase == "USB_ATTEMPT_STARTED"),
                     "result" to result?.let { mapOf(
                         "outcome" to it.outcome, "stage" to it.stage, "sentPrintDataBytes" to it.sentPrintDataBytes,
@@ -457,6 +465,7 @@ internal object PrintQueueRuntime {
                 CaptPrinterMaintenance.deviceKey(app)
                 attemptStage = "RASTERIZING_AND_COMPRESSING"
                 val cache = work.prepared ?: HashMap<Int, StoredCaptPage>().also { prepared ->
+                    rasterStartedAt = android.os.SystemClock.elapsedRealtime()
                     for (page in work.plan.pageIndices) {
                         if (cancelled(id)) throw CancellationException()
                         prepared[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
@@ -469,11 +478,14 @@ internal object PrintQueueRuntime {
                         progress(preparation(id, preparedPages, preparationTotal))
                         report("PREPARING")
                     }
+                    rasterElapsedMillis = android.os.SystemClock.elapsedRealtime() - requireNotNull(rasterStartedAt)
                     work.prepared = prepared
                 }
                 attemptStage = "VALIDATING_SPOOL"
                 report("PREPARING")
+                val validationStartedAt = android.os.SystemClock.elapsedRealtime()
                 cache.values.forEach { it.validate { cancelled(id) } }
+                validationElapsedMillis = android.os.SystemClock.elapsedRealtime() - validationStartedAt
                 attemptStage = "PERSISTING_SPOOL"
                 writeWork(work, record.confirmed, false) // Invalidate old resume intent before a new USB segment.
                 if (cancelled(id)) throw CancellationException()
@@ -484,6 +496,7 @@ internal object PrintQueueRuntime {
                 report("USB_ATTEMPT_STARTED") // Hard precondition before any stateful USB operation.
                 change(id, QueuePhase.TRANSMITTING, usbStarted = true)
                 usb = true
+                usbStartedAt = android.os.SystemClock.elapsedRealtime()
                 attemptStage = "CAPT_PRINTING"
                 result = CaptDocumentPrintEngine.run(app, deviceKey,
                     DocumentContinuation.remaining(work.plan, record.confirmed).map { cache.getValue(it) }, { cancelled(id) },
