@@ -41,6 +41,18 @@ class StageCQueueTest {
         assertEquals(3L, q.next()!!.id)
         assertEquals(setOf(1L, 2L), q.snapshot().filter { it.phase == QueuePhase.QUEUED }.map { it.id }.toSet())
     }
+    @Test fun pauseAtAcknowledgedBoundaryKeepsOriginalOffsetAndOwnerOrder() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.next()
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        q.pauseForPrinter()
+        assertEquals(QueuePhase.QUEUED, q.parkSegment(1, 8).phase)
+        assertNull(q.next())
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+        assertEquals(8, q.snapshot().first().confirmed)
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

@@ -93,6 +93,19 @@ internal class DocumentQueue {
         return old.copy(phase = QueuePhase.PREPARING, failure = null).also { records[at] = it }
     }
 
+    /** Park only after an acknowledged batch, preserving the physical offset. */
+    @Synchronized fun parkSegment(id: Long, confirmed: Int): QueueRecord {
+        check(paused && active == id)
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted && !old.cancelRequested)
+        require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
+        val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null)
+        records.removeAt(at); records.add(0, parked); active = null
+        return parked
+    }
+
     /** Preparation counts distinct source pages, never physically confirmed sheets. */
     @Synchronized fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
         val at = records.indexOfFirst { it.id == id }

@@ -72,6 +72,8 @@
     <string name="queue_clear_history_only">Очистить историю</string>
     <string name="queue_clear_history_confirm">Удалить завершённые записи и их отчёты, кроме заданий с сохранённым PDF для восстановления?</string>
     <string name="document_saved_range_invalid">Сохранённый диапазон больше не подходит этому документу. Исправьте его вручную перед печатью.</string>
+    <string name="queue_pause_boundary">Пауза после текущей партии</string>
+    <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>

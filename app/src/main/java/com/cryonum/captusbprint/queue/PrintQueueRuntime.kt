@@ -492,6 +492,11 @@ internal object PrintQueueRuntime {
         if (queue.snapshot().firstOrNull { it.id == id }?.phase == QueuePhase.CANCELLED) cleanup(id)
         persist()
     }
+    @Synchronized fun pauseAtBoundary() {
+        check(!maintenanceBusy)
+        queue.pauseForPrinter()
+        persist()
+    }
     @Synchronized fun resumeAfterInspection() {
         check(!maintenanceBusy && !CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
         queue.resumeAfterInspection(); persist()
@@ -648,7 +653,7 @@ internal object PrintQueueRuntime {
     }
     @Synchronized private fun nextSegment(id: Long, confirmed: Int): QueueRecord {
         if (cancelled(id)) throw CancellationException()
-        val record = queue.nextSegment(id, confirmed)
+        val record = if (queue.paused) queue.parkSegment(id, confirmed) else queue.nextSegment(id, confirmed)
         persist()
         return record
     }
@@ -897,9 +902,10 @@ internal object PrintQueueRuntime {
                             discardBatch(id, work)
                             previousSegmentPrintBytes += local.sentPrintDataBytes
                             // Persist the next phase while keeping this job the sole owner.
-                            nextSegment(id, confirmed)
+                            val next = nextSegment(id, confirmed)
                             segmentBase = confirmed
                             result = null
+                            if (next.phase == QueuePhase.QUEUED) break
                             continue
                         }
                     }
@@ -938,7 +944,7 @@ internal object PrintQueueRuntime {
                 runCatching { report(phase.name) }
                 runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
             } finally {
-                if (snapshot().firstOrNull { it.id == id }?.phase != QueuePhase.WAITING_PAPER) {
+                if (snapshot().firstOrNull { it.id == id }?.phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
                     val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
                     if (!retained) cleanup(id)
                 }

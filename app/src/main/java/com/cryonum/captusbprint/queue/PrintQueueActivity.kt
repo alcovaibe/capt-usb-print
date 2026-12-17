@@ -115,8 +115,18 @@ class PrintQueueActivity : Activity() {
                     .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.clearHistoryOnly() }.show()
             }
         })
+        jobs.addView(Button(this).apply {
+            setText(R.string.queue_pause_boundary)
+            isEnabled = !busy && !PrintQueueRuntime.isPaused() && records.any { !it.phase.terminal }
+            setOnClickListener {
+                AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_pause_boundary_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.pauseAtBoundary() }.show()
+            }
+        })
         if (PrintQueueRuntime.isPaused() && !busy && maintenance !in setOf("REQUIRED", "TRANSPORT_INVALID") &&
-            records.none { it.phase == QueuePhase.WAITING_PAPER }) {
+            records.none { it.phase == QueuePhase.WAITING_PAPER || it.phase in setOf(QueuePhase.PREPARING,
+                QueuePhase.WAITING_PRINTER, QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION) }) {
             jobs.addView(TextView(this).apply { text = getString(R.string.queue_paused) })
             jobs.addView(Button(this).apply {
                 text = getString(R.string.queue_resume)
@@ -125,8 +135,11 @@ class PrintQueueActivity : Activity() {
                         .setNegativeButton(android.R.string.cancel, null)
                         .setPositiveButton(R.string.queue_resume) { _, _ ->
                             runCatching {
-                                PrintQueueService.start(this@PrintQueueActivity)
                                 PrintQueueRuntime.resumeAfterInspection()
+                                runCatching { PrintQueueService.start(this@PrintQueueActivity) }.onFailure {
+                                    PrintQueueRuntime.pauseAtBoundary()
+                                    throw it
+                                }
                             }.onFailure { Toast.makeText(this@PrintQueueActivity,
                                 R.string.queue_start_failed, Toast.LENGTH_LONG).show() }
                         }.show()
