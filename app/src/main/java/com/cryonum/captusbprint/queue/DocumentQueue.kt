@@ -14,7 +14,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
     val submissionId: String? = null, val documentName: String? = null,
-    val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false)
+    val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
+    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -31,7 +32,20 @@ internal class DocumentQueue {
         }
         check(records.count { !it.phase.terminal } < 4) { "Queue full" }
         records.add(record)
-        while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal }.also { check(it >= 0) })
+        while (records.size > 50) records.removeAt(records.indexOfFirst {
+            it.phase.terminal && it.id != record.recoveredFromId
+        }.also { check(it >= 0) })
+    }
+    /** Publish the child and consume its parent in the same queue snapshot. */
+    @Synchronized fun addRecovery(parentId: Long, child: QueueRecord) {
+        val parent = records.single { it.id == parentId }
+        check(parent.phase.terminal && parent.recoveryChildId == null)
+        check(child.recoveredFromId == parentId && child.id != parentId)
+        check(records.none { it.recoveredFromId == parentId })
+        addPriority(child)
+        val at = records.indexOfFirst { it.id == parentId }
+        check(at >= 0)
+        records[at] = records[at].copy(recoveryChildId = child.id)
     }
     @Synchronized fun addPriority(record: QueueRecord) {
         check(active == null)

@@ -52,6 +52,16 @@ class StageCQueueTest {
         }
         assertEquals(1, duplicate.snapshot().size)
     }
+    @Test fun recoveryParentIsConsumedExactlyOnceAcrossRestore() {
+        val q = DocumentQueue(); q.add(job(1)); q.cancel(1)
+        q.addRecovery(1, job(2).copy(recoveredFromId = 1))
+        assertEquals(2L, q.snapshot().single { it.id == 1L }.recoveryChildId)
+        val restored = DocumentQueue(); restored.restore(q.snapshot())
+        assertThrows(IllegalStateException::class.java) {
+            restored.addRecovery(1, job(3).copy(recoveredFromId = 1))
+        }
+        assertEquals(2, restored.snapshot().size)
+    }
     @Test fun manualRecoveryGetsPriorityWithoutMergingOrDiscardingQueuedJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.add(job(2)); q.pauseForPrinter()

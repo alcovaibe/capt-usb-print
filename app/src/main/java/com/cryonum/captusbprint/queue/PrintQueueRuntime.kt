@@ -78,7 +78,9 @@ internal object PrintQueueRuntime {
                         preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0),
                         submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" },
                         documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }),
-                        manualDuplex = o.optBoolean("manualDuplex"), duplexAwaitingTurn = o.optBoolean("duplexAwaitingTurn"))
+                        manualDuplex = o.optBoolean("manualDuplex"), duplexAwaitingTurn = o.optBoolean("duplexAwaitingTurn"),
+                        recoveryChildId = o.optLong("recoveryChildId", 0).takeIf { it > 0 },
+                        recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 })
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -99,7 +101,7 @@ internal object PrintQueueRuntime {
         }
         // A retained terminal PDF is never runnable: only a new explicit operator
         // recovery action may create a suffix job after verified maintenance.
-        queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets }
+        queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets && it.recoveryChildId == null }
             .sortedByDescending { it.id }.filter {
                 File(File(root(), it.id.toString()), "manual-recovery.json").isFile
             }.take(4).forEach { record ->
@@ -194,7 +196,7 @@ internal object PrintQueueRuntime {
 
     @Synchronized fun canRecover(id: Long): Boolean =
         sources[id]?.let { manualFile(it).isFile } == true &&
-            queue.snapshot().any { it.id == id && it.phase.terminal && it.confirmed < it.sheets }
+            queue.snapshot().any { it.id == id && it.phase.terminal && it.confirmed < it.sheets && it.recoveryChildId == null }
 
     @Synchronized fun discardRecovery(id: Long) {
         check(!maintenanceBusy && canRecover(id))
@@ -249,8 +251,9 @@ internal object PrintQueueRuntime {
                 copied = source.copyForPrint(directory) { reserve(nextId, it) }
                 val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
                 writeManualManifest(nextId, newWork) { false }
-                queue.addPriority(QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
-                    documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex))
+                queue.addRecovery(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
+                    documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex,
+                    recoveredFromId = id))
                 sources[nextId] = newWork
                 queue.resumeAfterInspection()
                 persist()
@@ -372,7 +375,8 @@ internal object PrintQueueRuntime {
                 "usbStarted" to r.usbStarted, "failure" to r.failure,
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
                 "submissionId" to r.submissionId, "documentName" to r.documentName,
-                "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn) }))
+                "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
+                "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId) }))
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -806,7 +810,7 @@ internal object PrintQueueRuntime {
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
             "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent,
-                    "manualRecoveryFromJobId" to work.recoveredFrom,
+                    "manualRecoveryFromJobId" to (record.recoveredFromId ?: work.recoveredFrom),
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
                     "outputSourceGroups" to work.plan.outputPageOrder.map { key -> work.plan.sourceGroup(key).map { it + 1 } },
                     "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
