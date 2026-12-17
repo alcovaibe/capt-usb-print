@@ -179,6 +179,14 @@ class StageCQueueTest {
         assertEquals(listOf(7, 5, 1, 7, 5, 1), plan.outputPageOrder)
         assertEquals(listOf(1, 7, 5, 1), plan.remainingAfterManualCheck(2).outputPageOrder)
     }
+    @Test fun uncollatedCopiesPreservePhysicalOutputOffsetAndCopyNumber() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(10, "2,5,9", 2, collated = false)
+        assertEquals(listOf(1, 1, 4, 4, 8, 8), plan.outputPageOrder)
+        assertEquals(listOf(1, 2, 1, 2, 1, 2), plan.outputPageOrder.indices.map { plan.copyForSheet(it) })
+        val remaining = plan.remainingAfterManualCheck(3)
+        assertEquals(listOf(4, 8, 8), remaining.outputPageOrder)
+        assertEquals(2, remaining.copyForSheet(0))
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)

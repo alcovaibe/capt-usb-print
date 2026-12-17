@@ -76,6 +76,7 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_collate">Разобрать копии по комплектам (1, 2, 3, 1, 2, 3)</string>
     <string name="document_reverse_pages">Обратный порядок страниц</string>
     <string name="document_page_parity">Фильтр страниц</string>
     <string name="document_parity_all">Все выбранные страницы</string>

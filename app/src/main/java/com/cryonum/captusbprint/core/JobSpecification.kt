@@ -19,15 +19,18 @@ data class JobSpecification private constructor(
     val paper: Paper,
     val layout: DocumentLayout = DocumentLayout.APP_FIT,
     val pageOrientations: Map<Int, Orientation> = emptyMap(),
-    val outputOffset: Int = 0
+    val outputOffset: Int = 0,
+    val collated: Boolean = true
 ) {
     val outputPageOrder: List<Int>
-        get() = List(copies) { pageIndices }.flatten().drop(outputOffset) // collated copies
+        get() = (if (collated) List(copies) { pageIndices }.flatten()
+            else pageIndices.flatMap { page -> List(copies) { page } }).drop(outputOffset)
 
     /** Physical sheet within the original collated plan, not a CAPT local counter. */
     fun copyForSheet(sheet: Int): Int {
         require(sheet in outputPageOrder.indices)
-        return (outputOffset + sheet) / pageIndices.size + 1
+        return if (collated) (outputOffset + sheet) / pageIndices.size + 1
+        else (outputOffset + sheet) % copies + 1
     }
 
     /** Explicit operator selection; the old job's CAPT confirmations stay unchanged. */
@@ -50,7 +53,7 @@ data class JobSpecification private constructor(
         internal fun restorePrepared(indices: List<Int>, copies: Int, orientation: Orientation,
                                      rotation: Int, layout: DocumentLayout,
                                      pageOrientations: Map<Int, Orientation> = emptyMap(),
-                                     outputOffset: Int = 0): JobSpecification {
+                                     outputOffset: Int = 0, collated: Boolean = true): JobSpecification {
             val validated = systemPdf(MAX_SOURCE_PAGES, indices, copies, orientation)
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
@@ -59,17 +62,17 @@ data class JobSpecification private constructor(
             } else require(pageOrientations.isEmpty())
             require(outputOffset in 0 until indices.size * copies)
             return JobSpecification(validated.pageIndices, copies, orientation, rotation, Paper.A4, layout,
-                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset)
+                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated)
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
         fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int,
-                        parity: PageParity = PageParity.ALL, reverse: Boolean = false): JobSpecification {
-            val validated = create(orientations.size, pages, copies, parity = parity, reverse = reverse)
+                        parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true): JobSpecification {
+            val validated = create(orientations.size, pages, copies, parity = parity, reverse = reverse, collated = collated)
             val selected = validated.pageIndices.associateWith { orientations[it] }
             return JobSpecification(validated.pageIndices, copies, selected.getValue(validated.pageIndices.first()),
                 0, Paper.A4, DocumentLayout.PREPARED_PDF,
-                java.util.Collections.unmodifiableMap(selected))
+                java.util.Collections.unmodifiableMap(selected), collated = collated)
         }
 
         /** System PDF already includes the originating application's layout and page selection. */
@@ -90,7 +93,7 @@ data class JobSpecification private constructor(
             orientation: Orientation = Orientation.PORTRAIT,
             paper: Paper = Paper.A4,
             contentRotationDegrees: Int = 0,
-            parity: PageParity = PageParity.ALL, reverse: Boolean = false
+            parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -127,7 +130,7 @@ data class JobSpecification private constructor(
             require(selected.isNotEmpty() && selected.size.toLong() * copies <= MAX_OUTPUT_PAGES) {
                 "Too many output pages"
             }
-            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper)
+            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper, collated = collated)
         }
     }
 }

@@ -41,6 +41,7 @@ class DocumentActivity : Activity() {
     private lateinit var parity: Spinner
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
+    private lateinit var collate: CheckBox
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
     private lateinit var preview: DocumentPreviewPanel
@@ -133,6 +134,8 @@ class DocumentActivity : Activity() {
             setText("1")
         }
         layout.addView(copies)
+        collate = CheckBox(this).apply { setText(R.string.document_collate); isChecked = true }
+        layout.addView(collate)
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -317,6 +320,7 @@ class DocumentActivity : Activity() {
                     parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
                     reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
                     copies.setText(saved?.getString("copies") ?: "1")
+                    collate.isChecked = saved?.getBoolean("collate", true) ?: true
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -382,7 +386,7 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked)
     }
 
     private fun updatePrintActions() {
@@ -570,6 +574,7 @@ class DocumentActivity : Activity() {
         outState.putString("startPage", startPage.text.toString())
         outState.putInt("parity", parity.selectedItemPosition)
         outState.putBoolean("reverse", reverse.isChecked)
+        outState.putBoolean("collate", collate.isChecked)
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

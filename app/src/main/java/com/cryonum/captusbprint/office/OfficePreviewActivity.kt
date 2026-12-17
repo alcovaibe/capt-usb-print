@@ -53,6 +53,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var parity: Spinner
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
+    private lateinit var collate: CheckBox
     private lateinit var print: Button
     private lateinit var cancel: Button
     private lateinit var retry: Button
@@ -146,6 +147,11 @@ internal abstract class OfficePreviewActivity : Activity() {
             setText(savedInstanceState?.getString("copies") ?: "1")
         }
         body.addView(copies)
+        collate = CheckBox(this).apply {
+            setText(R.string.document_collate)
+            isChecked = savedInstanceState?.getBoolean("collate", true) ?: true
+        }
+        body.addView(collate)
         text(R.string.office_compatibility)
         text(R.string.office_fonts)
         body.addView(Button(this).apply {
@@ -236,6 +242,10 @@ internal abstract class OfficePreviewActivity : Activity() {
                 }
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        collate.setOnCheckedChangeListener { _, _ ->
+            acknowledge.isChecked = false
+            updateActions()
         }
         reverse.setOnCheckedChangeListener { _, _ ->
             if (!muted) {
@@ -330,7 +340,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     private fun plan(): JobSpecification {
         val meta = requireNotNull(metadata)
         return JobSpecification.preparedPdf(meta.orientations, range.text.toString(), copies.text.toString().trim().toInt(),
-            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked)
+            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked, collate.isChecked)
     }
     private fun updateActions() {
         if (!::print.isInitialized) return
@@ -340,7 +350,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         cancel.isEnabled = !enqueuing
         retry.visibility = if (!loading && metadata == null) View.VISIBLE else View.GONE
         fit.isEnabled = !enqueuing
-        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing
+        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
     private fun checkQueueForPrint(): Boolean {
@@ -400,6 +410,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         out.putString("copies",copies.text.toString()); out.putInt("page",page)
         out.putInt("parity", parity.selectedItemPosition)
         out.putBoolean("reverse", reverse.isChecked)
+        out.putBoolean("collate", collate.isChecked)
     }
     override fun onDestroy() {
         cancelPendingSheetPreparation()
