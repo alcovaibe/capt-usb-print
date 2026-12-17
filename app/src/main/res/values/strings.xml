@@ -77,6 +77,14 @@
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 16 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
     <string name="document_mixed_orientation">Автоматически, отдельно для каждой страницы</string>
+    <string name="document_profiles">Профили печати</string>
+    <string name="document_profile_slot">Профиль %1$d</string>
+    <string name="document_profile_load">Применить к текущему документу</string>
+    <string name="document_profile_save">Сохранить текущие настройки в слот</string>
+    <string name="document_profile_delete">Удалить профиль</string>
+    <string name="document_profile_empty">Этот профиль ещё не сохранён</string>
+    <string name="document_profile_saved">Настройки сохранены. Диапазон страниц и документ не сохранены.</string>
+    <string name="document_profile_loaded">Настройки применены. Проверьте предпросмотр перед отправкой.</string>
     <string name="document_margins_default">Поля: стандартные (~11 мм)</string>
     <string name="document_margins_title">Поля листа, 11–40 мм</string>
     <string name="document_margins_value">Поля (лев./верх./прав./низ.): %1$d / %2$d / %3$d / %4$d мм</string>

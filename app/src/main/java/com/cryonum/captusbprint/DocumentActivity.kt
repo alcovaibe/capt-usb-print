@@ -222,6 +222,10 @@ class DocumentActivity : Activity() {
         layout.addView(orientation)
         rotation = CheckBox(this).apply { setText(R.string.document_rotate) }
         layout.addView(rotation)
+        layout.addView(Button(this).apply {
+            setText(R.string.document_profiles)
+            setOnClickListener { configureProfile() }
+        })
         nUp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val source = session ?: return
@@ -587,6 +591,76 @@ class DocumentActivity : Activity() {
             }
         }
     }
+    /** Three explicit reusable slots, containing only settings, no URIs or page selections. */
+    private fun configureProfile() {
+        if (copying || session == null) return
+        val prefs = getSharedPreferences("print-profiles", MODE_PRIVATE)
+        val labels = (1..3).map { slot ->
+            getString(R.string.document_profile_slot,slot) +
+                if (prefs.contains("slot-$slot")) " •" else ""
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(R.string.document_profiles).setItems(labels) { _, index ->
+            val key = "slot-${index+1}"
+            AlertDialog.Builder(this).setTitle(labels[index]).setItems(arrayOf(
+                getString(R.string.document_profile_load),getString(R.string.document_profile_save),
+                getString(R.string.document_profile_delete))) { _, action ->
+                when (action) {
+                    0 -> {
+                        val raw = prefs.getString(key,null)
+                        if (raw == null) { status.setText(R.string.document_profile_empty); return@setItems }
+                        runCatching { applyProfile(org.json.JSONObject(raw)) }.onFailure {
+                            status.setText(R.string.document_plan_invalid)
+                        }
+                    }
+                    1 -> {
+                        if (runCatching { plan(requireNotNull(session)) }.isFailure) {
+                            status.setText(R.string.document_plan_invalid); return@setItems
+                        }
+                        val value = org.json.JSONObject()
+                            .put("copies",copies.text.toString().trim().toInt())
+                            .put("collate",collate.isChecked).put("toner",tonerSaver.isChecked)
+                            .put("contrast",contrast.selectedItemPosition).put("duplex",manualDuplex.isChecked)
+                            .put("nup",nUp.selectedItemPosition).put("scaleMode",scaleMode.selectedItemPosition)
+                            .put("scaleValue",scaleValue.text.toString().trim().take(3))
+                            .put("orientation",orientationMode()).put("rotate",rotation.isChecked)
+                            .put("skipBlank",skipBlank.isChecked)
+                        margins?.let { value.put("margins",org.json.JSONArray(it.millimeters())) }
+                        prefs.edit().putString(key,value.toString()).apply()
+                        status.setText(R.string.document_profile_saved)
+                    }
+                    2 -> prefs.edit().remove(key).apply()
+                }
+            }.show()
+        }.show()
+    }
+    private fun applyProfile(value: org.json.JSONObject) {
+        val source = requireNotNull(session)
+        val pdf = source.overview.format == DocumentFormat.PDF
+        val count = value.getInt("copies").also { require(it in 1..JobSpecification.MAX_COPIES) }
+        val mode = value.getInt("orientation").also { require(it in 0..2) }
+        val n = value.getInt("nup").also { require(it in 0..3) }
+        val scale = value.getInt("scaleMode").also { require(it in 0..2) }
+        val custom = value.optString("scaleValue","100")
+        if (scale == 2) require(custom.toInt() in 25..200)
+        val mappedMargins = value.optJSONArray("margins")?.let { array ->
+            require(array.length()==4)
+            com.cryonum.captusbprint.core.PrintMargins.from((0 until 4).map { array.getInt(it) })
+        }
+        require(pdf || (n==0 && scale==0 && !value.optBoolean("duplex") && !value.optBoolean("skipBlank")))
+        copies.setText(count.toString()); collate.isChecked=value.optBoolean("collate",true)
+        tonerSaver.isChecked=value.optBoolean("toner")
+        contrast.setSelection(value.optInt("contrast",2).coerceIn(0,contrastChoices.lastIndex))
+        manualDuplex.isChecked=value.optBoolean("duplex")
+        nUp.setSelection(n); scaleMode.setSelection(scale); scaleValue.setText(custom)
+        orientation.check((0 until orientation.childCount).map { orientation.getChildAt(it) }
+            .first { it.tag == mode }.id)
+        rotation.isChecked=value.optBoolean("rotate"); skipBlank.isChecked=value.optBoolean("skipBlank")
+        margins=mappedMargins; updateMarginsLabel(); blankSelection=null
+        val revised=runCatching { plan(source) }.getOrNull()
+        requestPreview(revised?.outputPageOrder?.firstOrNull() ?: displayedPage)
+        status.setText(if (revised != null) R.string.document_profile_loaded else R.string.document_plan_invalid)
+    }
+
     private fun updateMarginsLabel() {
         marginButton.text = margins?.let { getString(R.string.document_margins_value, it.left, it.top, it.right, it.bottom) }
             ?: getString(R.string.document_margins_default)
