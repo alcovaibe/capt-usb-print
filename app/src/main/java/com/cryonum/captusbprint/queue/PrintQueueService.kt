@@ -139,6 +139,7 @@ class PrintQueueService : Service() {
 internal object QueueEventNotifications {
     private const val CHANNEL = "capt_usb_job_events"
     private const val COMPLETION = 18
+    private const val PAPER = 19
     @android.annotation.SuppressLint("MissingPermission")
     private fun post(context: Context, id: Int, title: String, message: String) {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -152,6 +153,14 @@ internal object QueueEventNotifications {
         manager.notify(id,Notification.Builder(context,CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle(title).setContentText(message)
             .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    fun paper(context: Context, row: QueueRecord) {
+        if (row.phase == QueuePhase.WAITING_PAPER || (row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT"))
+            post(context,PAPER,context.getString(R.string.queue_waiting_paper),
+                context.getString(R.string.queue_event_paper,row.confirmed,row.sheets))
+    }
+    fun clearPaper(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAPER)
     }
     fun completed(context: Context, row: QueueRecord) {
         if (row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets)

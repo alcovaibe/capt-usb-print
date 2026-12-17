@@ -1031,9 +1031,13 @@ internal object PrintQueueRuntime {
             "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED"))
             queue.pauseForPrinter()
         persist()
-        if (previous != phase && phase == QueuePhase.COUNTER_CONFIRMED) {
+        if (previous != phase) {
             val row = queue.snapshot().single { it.id == id }
-            main.post { runCatching { QueueEventNotifications.completed(app,row) } }
+            main.post { runCatching {
+                QueueEventNotifications.completed(app,row)
+                QueueEventNotifications.paper(app,row)
+                if (phase == QueuePhase.TRANSMITTING) QueueEventNotifications.clearPaper(app)
+            } }
         }
     }
     @Synchronized private fun cleanup(id: Long) {
