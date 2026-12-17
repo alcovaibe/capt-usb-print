@@ -39,6 +39,7 @@ class DocumentActivity : Activity() {
     private lateinit var pageRange: EditText
     private lateinit var startPage: EditText
     private lateinit var parity: Spinner
+    private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
@@ -124,6 +125,8 @@ class DocumentActivity : Activity() {
                 listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
         }
         layout.addView(parity)
+        reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
+        layout.addView(reverse)
         label(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
@@ -217,12 +220,13 @@ class DocumentActivity : Activity() {
         val keys = (listOf(key) + (prefs.getString("selectionKeys", "") ?: "")
             .split(",").filter { it.startsWith("selection-") && it != key }).distinct()
         val editor = prefs.edit()
-        keys.drop(20).forEach { editor.remove(it).remove(it + "-start").remove(it + "-parity") }
+        keys.drop(20).forEach { editor.remove(it).remove(it + "-start").remove(it + "-parity").remove(it + "-reverse") }
         editor.putString("selectionKeys", keys.take(20).joinToString(","))
             .putString("lastSelectionKey", key)
             .putString(key, pageRange.text.toString())
             .putString(key + "-start", startPage.text.toString())
             .putInt(key + "-parity", parity.selectedItemPosition)
+            .putBoolean(key + "-reverse", reverse.isChecked)
             .apply()
     }
 
@@ -311,6 +315,7 @@ class DocumentActivity : Activity() {
                     pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
                     startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
                     parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
+                    reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
                     copies.setText(saved?.getString("copies") ?: "1")
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
@@ -377,7 +382,7 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)])
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked)
     }
 
     private fun updatePrintActions() {
@@ -564,6 +569,7 @@ class DocumentActivity : Activity() {
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
         outState.putString("startPage", startPage.text.toString())
         outState.putInt("parity", parity.selectedItemPosition)
+        outState.putBoolean("reverse", reverse.isChecked)
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

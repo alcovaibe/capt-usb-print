@@ -51,6 +51,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var acknowledge: CheckBox
     private lateinit var range: EditText
     private lateinit var parity: Spinner
+    private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var print: Button
     private lateinit var cancel: Button
@@ -134,6 +135,11 @@ internal abstract class OfficePreviewActivity : Activity() {
             setSelection((savedInstanceState?.getInt("parity") ?: 0).coerceIn(0, 2))
         }
         body.addView(parity)
+        reverse = CheckBox(this).apply {
+            setText(R.string.document_reverse_pages)
+            isChecked = savedInstanceState?.getBoolean("reverse") ?: false
+        }
+        body.addView(reverse)
         text(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); tag = "office-copies"
@@ -231,6 +237,13 @@ internal abstract class OfficePreviewActivity : Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
+        reverse.setOnCheckedChangeListener { _, _ ->
+            if (!muted) {
+                acknowledge.isChecked = false
+                runCatching { plan().pageIndices.first() }.getOrNull()?.let { if (it != page) render(it) }
+                updateActions()
+            }
+        }
         if (officeKind.spreadsheet) inspectSheets() else reprepare(clearRange = false)
     }
     private fun invalidatePreview() {
@@ -317,7 +330,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     private fun plan(): JobSpecification {
         val meta = requireNotNull(metadata)
         return JobSpecification.preparedPdf(meta.orientations, range.text.toString(), copies.text.toString().trim().toInt(),
-            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)])
+            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked)
     }
     private fun updateActions() {
         if (!::print.isInitialized) return
@@ -327,7 +340,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         cancel.isEnabled = !enqueuing
         retry.visibility = if (!loading && metadata == null) View.VISIBLE else View.GONE
         fit.isEnabled = !enqueuing
-        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing
+        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
     private fun checkQueueForPrint(): Boolean {
@@ -386,6 +399,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         out.putBoolean("fit",fit.isChecked); out.putString("range",range.text.toString())
         out.putString("copies",copies.text.toString()); out.putInt("page",page)
         out.putInt("parity", parity.selectedItemPosition)
+        out.putBoolean("reverse", reverse.isChecked)
     }
     override fun onDestroy() {
         cancelPendingSheetPreparation()

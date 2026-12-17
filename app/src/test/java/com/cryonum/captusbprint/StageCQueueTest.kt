@@ -159,6 +159,12 @@ class StageCQueueTest {
             com.cryonum.captusbprint.core.JobSpecification.create(1, "", 1, parity = com.cryonum.captusbprint.core.PageParity.EVEN)
         }
     }
+    @Test fun reverseRespectsSelectionAndSurvivesManualContinuation() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(10, "2,5-8", 2,
+            parity = com.cryonum.captusbprint.core.PageParity.EVEN, reverse = true)
+        assertEquals(listOf(7, 5, 1, 7, 5, 1), plan.outputPageOrder)
+        assertEquals(listOf(1, 7, 5, 1), plan.remainingAfterManualCheck(2).outputPageOrder)
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)

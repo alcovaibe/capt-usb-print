@@ -64,8 +64,8 @@ data class JobSpecification private constructor(
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
         fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int,
-                        parity: PageParity = PageParity.ALL): JobSpecification {
-            val validated = create(orientations.size, pages, copies, parity = parity)
+                        parity: PageParity = PageParity.ALL, reverse: Boolean = false): JobSpecification {
+            val validated = create(orientations.size, pages, copies, parity = parity, reverse = reverse)
             val selected = validated.pageIndices.associateWith { orientations[it] }
             return JobSpecification(validated.pageIndices, copies, selected.getValue(validated.pageIndices.first()),
                 0, Paper.A4, DocumentLayout.PREPARED_PDF,
@@ -90,7 +90,7 @@ data class JobSpecification private constructor(
             orientation: Orientation = Orientation.PORTRAIT,
             paper: Paper = Paper.A4,
             contentRotationDegrees: Int = 0,
-            parity: PageParity = PageParity.ALL
+            parity: PageParity = PageParity.ALL, reverse: Boolean = false
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -121,8 +121,9 @@ data class JobSpecification private constructor(
                 }
                 result
             }
-            val selected = requested.filter { parity == PageParity.ALL ||
+            val filtered = requested.filter { parity == PageParity.ALL ||
                 (it % 2 == 0 && parity == PageParity.ODD) || (it % 2 == 1 && parity == PageParity.EVEN) }
+            val selected = if (reverse) filtered.asReversed() else filtered
             require(selected.isNotEmpty() && selected.size.toLong() * copies <= MAX_OUTPUT_PAGES) {
                 "Too many output pages"
             }
