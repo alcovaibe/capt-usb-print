@@ -123,7 +123,7 @@ internal object PrintQueueRuntime {
         } ?: emptyMap()
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations)
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0))
         check(plan.outputPageOrder.size == record.sheets)
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
@@ -143,7 +143,7 @@ internal object PrintQueueRuntime {
                 source.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
             json.getString("sourceSha256").also { check(it.matches(Regex("[0-9A-F]{64}"))) }
         } else {
-            check(keys == indices.toSet())
+            check(keys == plan.outputPageOrder.toSet())
             null
         }
         val prepared = keys.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
@@ -175,6 +175,7 @@ internal object PrintQueueRuntime {
             "sourceSha256" to if (work.staged && resumeAllowed) requireNotNull(work.sourceDigest) else null,
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
+            "outputOffset" to work.plan.outputOffset,
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
             "layout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
@@ -503,7 +504,7 @@ internal object PrintQueueRuntime {
             var result: CaptTestPrintResult? = null
             var failure: String? = null
             var attemptStage = "PREPARATION_PREFLIGHT"
-            val preparationTotal = work.plan.pageIndices.size
+            val preparationTotal = work.plan.outputPageOrder.distinct().size
             var preparedPages = maxOf(record.preparedPages,
                 DocumentContinuation.preparedCount(work.plan, record.confirmed, work.prepared?.keys ?: emptySet()))
             var segmentBase = record.confirmed
@@ -522,6 +523,10 @@ internal object PrintQueueRuntime {
             var etaPreparation: Long? = null
             var etaTotal: Long? = null
             fun updateEta(confirmed: Int) {
+                val nextPage = work.plan.outputPageOrder.getOrNull(confirmed)
+                synchronized(this) {
+                    queue.position(id, nextPage?.plus(1), nextPage?.let { work.plan.copyForSheet(confirmed) })
+                }
                 val estimates = eta.estimate(rasterLeft, record.sheets - confirmed)
                 etaPreparation = estimates.first
                 etaTotal = estimates.second
@@ -529,7 +534,7 @@ internal object PrintQueueRuntime {
             }
             // Count actual raster tasks, including repeated pages in later batches.
             fun remainingRasterTasks(base: Int, cached: Set<Int>): Int {
-                if (!work.staged) return work.plan.pageIndices.count { it !in cached }
+                if (!work.staged) return work.plan.outputPageOrder.distinct().count { it !in cached }
                 var offset = base
                 var count = 0
                 while (offset < record.sheets) {
@@ -549,6 +554,10 @@ internal object PrintQueueRuntime {
                     "pageSize" to Os.sysconf(android.system.OsConstants._SC_PAGESIZE),
                     "format" to record.format, "sourcePageNumbers" to work.plan.pageIndices.map { it + 1 },
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
+                    "outputOffset" to work.plan.outputOffset,
+                    "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
+                    "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
+                    "segmentCopies" to (segmentBase until segmentBase + segmentSheets).map { work.plan.copyForSheet(it) },
                     "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
                     "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
                     "paper" to "A4", "printerVidPid" to "04A9:2676", "automaticRetry" to false,
@@ -593,7 +602,7 @@ internal object PrintQueueRuntime {
                     CaptPrinterMaintenance.deviceKey(app)
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())
-                    val requiredPages = if (work.staged) order.distinct() else work.plan.pageIndices
+                    val requiredPages = order.distinct()
                     rasterStartedAt = android.os.SystemClock.elapsedRealtime()
                     for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()

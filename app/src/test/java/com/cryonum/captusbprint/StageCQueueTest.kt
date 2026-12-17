@@ -111,6 +111,21 @@ class StageCQueueTest {
         assertEquals(2L, q.next()!!.id)
     }
 
+    @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
+        assertEquals((30..150).toList(), plan.outputPageOrder)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        assertEquals((30..37).toList(), c.segment(plan, 0, true))
+        assertEquals((38..45).toList(), c.segment(plan, 8, true))
+        val copies = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 4)
+        val resumed = copies.remainingAfterManualCheck(46)
+        assertEquals(558, resumed.outputPageOrder.size)
+        assertEquals(46, resumed.outputPageOrder.first())
+        assertEquals(1, resumed.copyForSheet(0))
+        assertEquals(2, resumed.copyForSheet(105))
+        assertEquals(1, resumed.remainingAfterManualCheck(106).outputPageOrder.first())
+    }
+
     @Test fun etaWaitsForSamplesAndSeparatesRasterFromPhysicalSheets() {
         val eta = QueueEta()
         assertEquals(null to null, eta.estimate(4, 8))

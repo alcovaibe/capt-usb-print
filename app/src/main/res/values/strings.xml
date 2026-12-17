@@ -54,6 +54,9 @@
     <string name="queue_queued">Ожидает своей очереди</string>
     <string name="queue_preparing">Подготовка документа</string>
     <string name="queue_preparation_progress">Подготовлено исходных страниц: %1$d из %2$d</string>
+    <string name="document_start_page">Начать печать со страницы</string>
+    <string name="document_start_page_help">Укажите начало или диапазон выше, но не оба одновременно. Число копий нового документа по умолчанию — 1.</string>
+    <string name="queue_next_source_page">Следующая неподтверждённая страница PDF: %1$d · копия %2$d</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>

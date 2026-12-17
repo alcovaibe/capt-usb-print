@@ -11,7 +11,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val usbStarted: Boolean = false, val cancelRequested: Boolean = false,
     val failure: String? = null, val ready: Boolean = true,
     val preparedPages: Int = 0, val preparationTotal: Int = 0,
-    val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null)
+    val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
+    val nextSourcePage: Int? = null, val nextCopy: Int? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -93,6 +94,13 @@ internal class DocumentQueue {
         require(prepared >= old.preparedPages)
         return old.copy(preparedPages = prepared, preparationTotal = total).also { records[at] = it }
     }
+    @Synchronized fun position(id: Long, sourcePage: Int?, copy: Int?): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        return old.copy(nextSourcePage = sourcePage, nextCopy = copy).also { records[at] = it }
+    }
+
     @Synchronized fun estimate(id: Long, preparation: Long?, total: Long?): QueueRecord {
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)

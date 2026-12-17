@@ -36,6 +36,7 @@ class DocumentActivity : Activity() {
     private lateinit var message: TextView
     private lateinit var status: TextView
     private lateinit var pageRange: EditText
+    private lateinit var startPage: EditText
     private lateinit var copies: EditText
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
@@ -108,10 +109,16 @@ class DocumentActivity : Activity() {
         label(R.string.document_pages)
         pageRange = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages) }
         layout.addView(pageRange)
+        label(R.string.document_start_page)
+        startPage = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); hint = "1"
+        }
+        layout.addView(startPage)
+        layout.addView(TextView(this).apply { setText(R.string.document_start_page_help) })
         label(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
-            setText(getPreferences(MODE_PRIVATE).getInt("copies", 1).coerceIn(1,20).toString())
+            setText("1")
         }
         layout.addView(copies)
         label(R.string.document_orientation)
@@ -175,6 +182,7 @@ class DocumentActivity : Activity() {
     override fun onStart() { super.onStart(); visible = true }
     override fun onStop() {
         visible = false
+        saveRange()
         if (testRunning) testCancelled.set(true)
         super.onStop()
     }
@@ -184,8 +192,30 @@ class DocumentActivity : Activity() {
             restoring = null; inspect(it)
         }
     }
+    private fun rangeKey(uri: Uri): String {
+        val hash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray(Charsets.UTF_8))
+        return "selection-" + com.cryonum.captusbprint.core.CaptProtocolTrace.hex(hash).replace(" ", "")
+    }
+
+    private fun saveRange() {
+        val source = session ?: return
+        val uri = sourceUri ?: return
+        if (runCatching { plan(source) }.isFailure) return
+        val prefs = getPreferences(MODE_PRIVATE)
+        val key = rangeKey(uri)
+        // Keep only the most recently opened document's selection; no raw URI or content.
+        val previous = prefs.getString("lastSelectionKey", "") ?: ""
+        prefs.edit().remove(previous).remove(previous + "-start")
+            .putString("lastSelectionKey", key)
+            .putString(key, pageRange.text.toString())
+            .putString(key + "-start", startPage.text.toString())
+            .apply()
+    }
+
     private fun inspect(uri: Uri) {
         if (copying) return
+        saveRange()
         sourceUri = uri
         val request = ++generation
         ++previewGeneration
@@ -255,9 +285,15 @@ class DocumentActivity : Activity() {
                     message.text = getString(R.string.document_meta, meta.format.label,
                         meta.pageCount, meta.width, meta.height)
                     val saved = restoring; restoring = null
-                    pageRange.setText(saved?.getString("pages") ?: "")
-                    copies.setText(saved?.getString("copies") ?: getPreferences(MODE_PRIVATE)
-                        .getInt("copies", 1).coerceIn(1,20).toString())
+                    val prefs = getPreferences(MODE_PRIVATE)
+                    val key = rangeKey(uri)
+                    val remembered = prefs.getString("lastSelectionKey", "") == key
+                    pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
+                    startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
+                    copies.setText(saved?.getString("copies") ?: "1")
+                    if (runCatching { plan(source) }.isFailure) {
+                        pageRange.setText(""); startPage.setText(""); copies.setText("1")
+                    }
                     val choice = (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
                     (orientation.getChildAt(choice) as RadioButton).isChecked = true
                     rotation.isChecked = saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false)
@@ -307,9 +343,19 @@ class DocumentActivity : Activity() {
             }
         }
     }
-    private fun plan(source: DocumentSession) = JobSpecification.create(source.overview.pageCount,
-        pageRange.text.toString(), copies.text.toString().trim().toInt(), selectedOrientation(),
-        contentRotationDegrees = if (rotation.isChecked) 90 else 0)
+    private fun plan(source: DocumentSession): JobSpecification {
+        val range = pageRange.text.toString().trim()
+        val start = startPage.text.toString().trim()
+        require(start.isEmpty() || range.isEmpty()) // never silently override a selected range
+        val selection = if (start.isEmpty()) range else {
+            val first = start.toInt()
+            require(first in 1..source.overview.pageCount)
+            "$first-${source.overview.pageCount}"
+        }
+        return JobSpecification.create(source.overview.pageCount,
+            selection, copies.text.toString().trim().toInt(), selectedOrientation(),
+            contentRotationDegrees = if (rotation.isChecked) 90 else 0)
+    }
 
     private fun updatePrintActions() {
         cancelImport.visibility = if (importing) View.VISIBLE else View.GONE
@@ -363,7 +409,7 @@ class DocumentActivity : Activity() {
                     !visible || !previewReady || copying || PrintQueueRuntime.hasWork() ||
                     runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
                 copying = true; testRunning = true; testCancelled.set(false)
-                pick.isEnabled = false; pageRange.isEnabled = false; copies.isEnabled = false
+                pick.isEnabled = false; pageRange.isEnabled = false; startPage.isEnabled = false; copies.isEnabled = false
                 rotation.isEnabled = false
                 for (i in 0 until orientation.childCount) orientation.getChildAt(i).isEnabled = false
                 updatePrintActions()
@@ -381,7 +427,7 @@ class DocumentActivity : Activity() {
                     runOnUiThread {
                         if (isDestroyed || isFinishing) return@runOnUiThread
                         copying = false; testRunning = false
-                        pick.isEnabled = true; pageRange.isEnabled = true; copies.isEnabled = true
+                        pick.isEnabled = true; pageRange.isEnabled = true; startPage.isEnabled = true; copies.isEnabled = true
                         rotation.isEnabled = true
                         for (i in 0 until orientation.childCount) orientation.getChildAt(i).isEnabled = true
                         updatePrintActions()
@@ -413,7 +459,11 @@ class DocumentActivity : Activity() {
         val source = session ?: return
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
-        if (frozen.pageIndices.first() != displayedPage) { status.setText(R.string.document_preview_first); return }
+        if (frozen.pageIndices.first() != displayedPage) {
+            requestPreview(frozen.pageIndices.first())
+            status.setText(R.string.document_preview_first)
+            return
+        }
         val usb = getSystemService(USB_SERVICE) as UsbManager
         val device = usb.deviceList.values.filter {
             UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
@@ -439,7 +489,8 @@ class DocumentActivity : Activity() {
                 copying = true; pick.isEnabled = false
                 updatePrintActions()
                 status.setText(R.string.document_enqueuing)
-                getPreferences(MODE_PRIVATE).edit().putInt("copies", frozen.copies)
+                saveRange()
+                getPreferences(MODE_PRIVATE).edit()
                     .putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
                     .putBoolean("rotation", rotation.isChecked).apply()
                 worker.execute {
@@ -487,6 +538,7 @@ class DocumentActivity : Activity() {
         super.onSaveInstanceState(outState)
         sourceUri?.let { outState.putString("uri", it.toString()) }
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
+        outState.putString("startPage", startPage.text.toString())
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

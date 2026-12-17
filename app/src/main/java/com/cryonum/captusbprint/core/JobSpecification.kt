@@ -17,10 +17,23 @@ data class JobSpecification private constructor(
     val contentRotationDegrees: Int,
     val paper: Paper,
     val layout: DocumentLayout = DocumentLayout.APP_FIT,
-    val pageOrientations: Map<Int, Orientation> = emptyMap()
+    val pageOrientations: Map<Int, Orientation> = emptyMap(),
+    val outputOffset: Int = 0
 ) {
     val outputPageOrder: List<Int>
-        get() = List(copies) { pageIndices }.flatten() // collated copies
+        get() = List(copies) { pageIndices }.flatten().drop(outputOffset) // collated copies
+
+    /** Physical sheet within the original collated plan, not a CAPT local counter. */
+    fun copyForSheet(sheet: Int): Int {
+        require(sheet in outputPageOrder.indices)
+        return (outputOffset + sheet) / pageIndices.size + 1
+    }
+
+    /** Explicit operator selection; the old job's CAPT confirmations stay unchanged. */
+    internal fun remainingAfterManualCheck(lastPrinted: Int): JobSpecification {
+        require(lastPrinted in 0 until outputPageOrder.size)
+        return copy(outputOffset = outputOffset + lastPrinted)
+    }
 
     fun orientationForPage(index: Int): Orientation {
         require(index in pageIndices)
@@ -35,15 +48,17 @@ data class JobSpecification private constructor(
         /** Private prepared-spool metadata only; pages are revalidated before any USB operation. */
         internal fun restorePrepared(indices: List<Int>, copies: Int, orientation: Orientation,
                                      rotation: Int, layout: DocumentLayout,
-                                     pageOrientations: Map<Int, Orientation> = emptyMap()): JobSpecification {
+                                     pageOrientations: Map<Int, Orientation> = emptyMap(),
+                                     outputOffset: Int = 0): JobSpecification {
             val validated = systemPdf(MAX_SOURCE_PAGES, indices, copies, orientation)
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
                 require(rotation == 0 && pageOrientations.keys == indices.toSet())
                 require(pageOrientations.getValue(indices.first()) == orientation)
             } else require(pageOrientations.isEmpty())
+            require(outputOffset in 0 until indices.size * copies)
             return JobSpecification(validated.pageIndices, copies, orientation, rotation, Paper.A4, layout,
-                java.util.Collections.unmodifiableMap(pageOrientations.toMap()))
+                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset)
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
