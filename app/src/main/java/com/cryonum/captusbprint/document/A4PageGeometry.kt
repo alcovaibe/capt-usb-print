@@ -64,6 +64,18 @@ object A4PageGeometry {
     const val PORTRAIT_HEIGHT = CaptTestPage.HEIGHT
     const val PROVISIONAL_INSET_PX = 260
 
+    /** PDF sizes are in PostScript points. Actual physical accuracy is provisional:
+     * use nominal 600 dpi and clip to the conservative software inset. */
+    fun scaledPdf(sourceWidth: Int, sourceHeight: Int, orientation: Orientation,
+                  contentRotationDegrees: Int, scalePercent: Int): SheetPlacement {
+        require(scalePercent in 25..200)
+        val fitted = fit(sourceWidth, sourceHeight, orientation, contentRotationDegrees)
+        val factor = 600.0 / 72.0 * scalePercent / 100.0
+        val w = (if (contentRotationDegrees == 90) sourceHeight else sourceWidth) * factor
+        val h = (if (contentRotationDegrees == 90) sourceWidth else sourceHeight) * factor
+        return fitted.copy(content = PageBox((fitted.paperWidth-w)/2, (fitted.paperHeight-h)/2, w, h))
+    }
+
     fun fit(
         sourceWidth: Int,
         sourceHeight: Int,

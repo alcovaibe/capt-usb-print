@@ -76,6 +76,13 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_scale">Масштаб PDF</string>
+    <string name="document_scale_fit">Вписать в лист</string>
+    <string name="document_scale_actual">Номинальный размер (100%)</string>
+    <string name="document_scale_custom">Пользовательский масштаб, %</string>
+    <string name="document_scale_help">Для PDF: 25–200% от размера в пунктах, 600 dpi. При выходе за печатную область края обрезаются. Не сочетается с несколькими страницами на листе.</string>
+    <string name="document_scale_confirm">Масштаб %1$d%%. Края вне безопасной области будут обрезаны. Точный физический размер зависит от принтера; проверьте предпросмотр.</string>
+    <string name="document_test_default_layout">Тестовая страница доступна только в обычном режиме вписывания, без N-up и дуплекса.</string>
     <string name="document_nup">Страниц на одном листе</string>
     <string name="document_nup_help">2, 4 или 8: только PDF, A4 книжной ориентации, без поворота и двустороннего режима. Последняя неполная группа дополняется пустыми ячейками.</string>
     <string name="document_nup_confirm">На каждом физическом листе до %1$d исходных страниц. Проверьте собранный предпросмотр.</string>

@@ -44,6 +44,9 @@ class DocumentActivity : Activity() {
     private lateinit var collate: CheckBox
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
+    private lateinit var scaleMode: Spinner
+    private lateinit var scaleValue: EditText
+    private var reviewedScale = 0
     private var reviewedGroup: List<Int> = emptyList()
     private var reviewedNUp = 1
     private lateinit var orientation: RadioGroup
@@ -161,6 +164,17 @@ class DocumentActivity : Activity() {
         }
         layout.addView(nUp)
         layout.addView(TextView(this).apply { setText(R.string.document_nup_help) })
+        label(R.string.document_scale)
+        scaleMode = Spinner(this).apply {
+            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf(R.string.document_scale_fit, R.string.document_scale_actual, R.string.document_scale_custom).map { getString(it) })
+        }
+        layout.addView(scaleMode)
+        scaleValue = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); setText("100"); visibility = View.GONE
+        }
+        layout.addView(scaleValue)
+        layout.addView(TextView(this).apply { setText(R.string.document_scale_help) })
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -177,6 +191,13 @@ class DocumentActivity : Activity() {
                 val source = session ?: return
                 val first = runCatching { plan(source).outputPageOrder.first() }.getOrNull() ?: return
                 requestPreview(first)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        scaleMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                scaleValue.visibility = if (position == 2) View.VISIBLE else View.GONE
+                if (session != null) requestPreview(displayedPage)
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
@@ -426,6 +447,10 @@ class DocumentActivity : Activity() {
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
                     nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
                     nUp.isEnabled = source.overview.format == DocumentFormat.PDF
+                    scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
+                    scaleValue.setText(saved?.getString("scaleValue") ?: "100")
+                    scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
+                    scaleValue.isEnabled = scaleMode.isEnabled
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -463,10 +488,11 @@ class DocumentActivity : Activity() {
         val currentPlan = runCatching { plan(source) }.getOrNull()
         val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
         val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
+        val scale = currentPlan?.scalePercent ?: 0
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -475,7 +501,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -493,11 +519,16 @@ class DocumentActivity : Activity() {
             "$first-${source.overview.pageCount}"
         }
         val n = listOf(1, 2, 4, 8)[nUp.selectedItemPosition.coerceIn(0, 3)]
-        require((!manualDuplex.isChecked && n == 1) || source.overview.format == DocumentFormat.PDF)
+        val scale = when (scaleMode.selectedItemPosition) {
+            1 -> 100
+            2 -> scaleValue.text.toString().trim().toInt().also { require(it in 25..200) }
+            else -> 0
+        }
+        require((!manualDuplex.isChecked && n == 1 && scale == 0) || source.overview.format == DocumentFormat.PDF)
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale)
     }
 
     private fun updatePrintActions() {
@@ -532,6 +563,9 @@ class DocumentActivity : Activity() {
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
+        }
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0) {
+            status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
             status.text = it; return
@@ -603,7 +637,7 @@ class DocumentActivity : Activity() {
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -622,7 +656,8 @@ class DocumentActivity : Activity() {
                 getString(if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait
                     else R.string.document_landscape), frozen.contentRotationDegrees) +
                 (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
-                (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else ""))
+                (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
+                (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else ""))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
@@ -691,6 +726,8 @@ class DocumentActivity : Activity() {
         outState.putBoolean("collate", collate.isChecked)
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
+        outState.putInt("scaleMode", scaleMode.selectedItemPosition)
+        outState.putString("scaleValue", scaleValue.text.toString())
         outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)

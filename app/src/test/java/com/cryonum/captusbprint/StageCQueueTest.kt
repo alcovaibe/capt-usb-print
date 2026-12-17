@@ -227,6 +227,21 @@ class StageCQueueTest {
             com.cryonum.captusbprint.core.JobSpecification.create(6, "", 1, manualDuplex = true, pagesPerSheet = 2)
         }
     }
+    @Test fun actualPdfScaleUsesPointsAndPreservesScaleAcrossRecovery() {
+        val geometry = com.cryonum.captusbprint.document.A4PageGeometry
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val actual = geometry.scaledPdf(72, 144, o, 0, 100).content
+        assertEquals(600.0, actual.width, 0.0001)
+        assertEquals(1200.0, actual.height, 0.0001)
+        val rotated = geometry.scaledPdf(72, 144, o, 90, 50).content
+        assertEquals(600.0, rotated.width, 0.0001)
+        assertEquals(300.0, rotated.height, 0.0001)
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7, "", 1, scalePercent = 125)
+        assertEquals(125, plan.remainingAfterManualCheck(3).scalePercent)
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(7, "", 1, pagesPerSheet = 2, scalePercent = 100)
+        }
+    }
     @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
         val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
         assertEquals((30..150).toList(), plan.outputPageOrder)

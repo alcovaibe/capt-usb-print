@@ -260,11 +260,13 @@ class DocumentSession internal constructor(
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit,
         preservePdfLayout: Boolean,
-        pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64) {
+        pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
+        scalePercent: Int = 0) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
         require(!preserve || (overview.format == DocumentFormat.PDF && rotation == 0))
+        require(scalePercent == 0 || (!preserve && overview.format == DocumentFormat.PDF && scalePercent in 25..200))
         if (preparedPdfLayout != null) require(orientation == preparedPdfLayout.orientations[pageIndex])
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
         require(pdfTileRows == 64 || pdfTileRows == 256)
@@ -282,9 +284,13 @@ class DocumentSession internal constructor(
                     bitmap.eraseColor(Color.WHITE)
                     val matrix = Matrix().apply {
                         setValues(if (preserve) SystemPdfGeometry.matrix(width, height, orientation, y)
-                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y))
+                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y, scalePercent))
                     }
-                    draw(bitmap, Rect(0, 0, 4960, tileLines), matrix)
+                    val clip = if (scalePercent == 0) Rect(0, 0, 4960, tileLines) else {
+                        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
+                        Rect(inset, maxOf(0, inset-y), 4960-inset, minOf(tileLines, 7016-inset-y))
+                    }
+                    if (!clip.isEmpty) draw(bitmap, clip, matrix)
                     var offset = 0
                     while (offset < tileLines) {
                         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
@@ -396,14 +402,15 @@ class DocumentSession internal constructor(
     /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean): Bitmap =
-        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, cancelled)
+        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled)
 
     fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
-        group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean): Bitmap {
+        group: List<Int>, pagesPerSheet: Int, scalePercent: Int, cancelled: () -> Boolean): Bitmap {
         val raw = ByteArray(620 * 7016)
         val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
         if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept)
-        else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept)
+        else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
+            preservePdfLayout = preparedPdfLayout != null, scalePercent = scalePercent)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016
