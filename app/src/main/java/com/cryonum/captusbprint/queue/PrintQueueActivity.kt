@@ -55,6 +55,7 @@ class PrintQueueActivity : Activity() {
         val maintenanceText = when (maintenance) {
             "BUSY" -> R.string.queue_clear_busy
             "REQUIRED" -> R.string.queue_clear_required
+            "TRANSPORT_INVALID" -> R.string.queue_transport_recovery
             "CLEARED" -> R.string.queue_clear_verified
             "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
             else -> null
@@ -95,7 +96,7 @@ class PrintQueueActivity : Activity() {
                     }.show()
             }
         })
-        if (PrintQueueRuntime.isPaused() && !busy && maintenance != "REQUIRED" &&
+        if (PrintQueueRuntime.isPaused() && !busy && maintenance !in setOf("REQUIRED", "TRANSPORT_INVALID") &&
             records.none { it.phase == QueuePhase.WAITING_PAPER }) {
             jobs.addView(TextView(this).apply { text = getString(R.string.queue_paused) })
             jobs.addView(Button(this).apply {
@@ -161,7 +162,10 @@ class PrintQueueActivity : Activity() {
             })
             jobs.addView(row)
             if (record.phase == QueuePhase.WAITING_PAPER) {
-                jobs.addView(TextView(this).apply { setText(R.string.queue_paper_help) })
+                jobs.addView(TextView(this).apply {
+                    setText(if (record.failure == "PRINTER_CLEAR_REQUIRED")
+                        R.string.queue_paper_recovery_help else R.string.queue_paper_help)
+                })
                 jobs.addView(Button(this).apply {
                     text = getString(R.string.queue_paper_continue, record.confirmed + 1)
                     isEnabled = !busy
@@ -231,6 +235,7 @@ class PrintQueueActivity : Activity() {
         "USB_TIMEOUT" -> R.string.failure_timeout
         "CAPT_STATUS_CONFLICT" -> R.string.failure_status_conflict
         "CAPT_STATUS_INVALID" -> R.string.failure_status_invalid
+        "CAPT_TRANSPORT_INVALID" -> R.string.queue_transport_recovery
         "PRINTER_STATUS", "PRINTER_ERROR" -> R.string.failure_printer
         "PAPER_OUT" -> R.string.queue_waiting_paper
         "PAPER_BOUNDARY_UNKNOWN" -> R.string.queue_paper_boundary_unknown
