@@ -49,6 +49,9 @@ class DocumentActivity : Activity() {
     private var reviewedContrast = 100
     private var margins: com.cryonum.captusbprint.core.PrintMargins? = null
     private var reviewedMargins: com.cryonum.captusbprint.core.PrintMargins? = null
+    private var sourceOrientations = emptyList<Orientation>()
+    private var reviewedOrientation = Orientation.PORTRAIT
+    private var reviewedRotation = 0
     private lateinit var marginButton: Button
     private lateinit var skipBlank: CheckBox
     private var blankScan = false
@@ -343,7 +346,8 @@ class DocumentActivity : Activity() {
                     snapshot.use { source ->
                         val meta = source.overview
                         val plan = JobSpecification.create(meta.pageCount, "", 1,
-                            PageOrientationChoice.AUTO.resolve(meta.width, meta.height))
+                            PageOrientationChoice.AUTO.resolve(meta.width, meta.height),
+                            autoOrientations = if (meta.format == DocumentFormat.PDF) source.readPageOrientations { request != generation } else null)
                         held.add(PrintQueueRuntime.enqueue(applicationContext, source, plan, device.deviceName,
                             UUID.randomUUID().toString(), label))
                         labels.add("${label ?: meta.format.name} — ${plan.outputPageOrder.size}")
@@ -431,6 +435,7 @@ class DocumentActivity : Activity() {
             var officeSource: File? = null
             var officeKind: OfficeKind? = null
             var candidateSession: DocumentSession? = null
+            var candidateOrientations = emptyList<Orientation>()
             // A name is optional, local-only and untrusted. Never query the provider
             // (including DISPLAY_NAME): a granted stream need not support metadata.
             val name = com.cryonum.captusbprint.queue.documentNameHint(uri.lastPathSegment)
@@ -449,7 +454,10 @@ class DocumentActivity : Activity() {
                         val directory = File(cacheDir, "stage-c-inspection").apply { check(isDirectory || mkdirs()) }
                         val target = File(directory, "${UUID.randomUUID()}.bin")
                         java.nio.file.Files.move(imported.file.toPath(), target.toPath())
-                        DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }.also { candidateSession = it }
+                        DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }.also {
+                            candidateSession = it
+                            candidateOrientations = it.readPageOrientations { request != generation }
+                        }
                     }
                 }
             }
@@ -486,6 +494,7 @@ class DocumentActivity : Activity() {
                     }
                     runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     session = source
+                    sourceOrientations = candidateOrientations
                     documentName = name
                     val meta = source.overview
                     message.text = getString(R.string.document_meta, meta.format.label,
@@ -534,11 +543,13 @@ class DocumentActivity : Activity() {
     internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean)
     internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing)
 
-    private fun selectedOrientation(): Orientation {
+    private fun orientationMode() = findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0
+    private fun selectedOrientation(page: Int = 0): Orientation {
         val source = session ?: return Orientation.PORTRAIT
-        return when (findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0) {
+        return when (orientationMode()) {
             1 -> Orientation.PORTRAIT; 2 -> Orientation.LANDSCAPE
-            else -> PageOrientationChoice.AUTO.resolve(source.overview.width, source.overview.height)
+            else -> if (nUp.selectedItemPosition > 0) Orientation.PORTRAIT
+                else sourceOrientations.getOrNull(page) ?: PageOrientationChoice.AUTO.resolve(source.overview.width, source.overview.height)
         }
     }
     private fun requestPreview(page: Int) {
@@ -546,9 +557,10 @@ class DocumentActivity : Activity() {
         if (copying || page !in 0 until source.overview.pageCount) return
         val request = generation
         val render = ++previewGeneration
-        val orientation = selectedOrientation()
         val degrees = if (rotation.isChecked) 90 else 0
         val currentPlan = runCatching { plan(source) }.getOrNull()
+        val orientation = if (currentPlan != null && page in currentPlan.pageIndices) currentPlan.orientationForPage(page)
+            else selectedOrientation(page)
         val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
         val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
         val scale = currentPlan?.scalePercent ?: 0
@@ -567,7 +579,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue; reviewedOrientation = orientation; reviewedRotation = degrees
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -627,7 +639,9 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast(), margins = margins)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast(), margins = margins,
+            autoOrientations = if (source.overview.format == DocumentFormat.PDF && orientationMode() == 0 && n == 1)
+                sourceOrientations.also { require(it.size == source.overview.pageCount) } else null)
     }
 
     private fun updatePrintActions() {
@@ -779,7 +793,8 @@ class DocumentActivity : Activity() {
             status.setText(R.string.document_blank_all); return
         } else raw
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins ||
+            reviewedOrientation != frozen.orientationForPage(frozen.outputPageOrder.first()) || reviewedRotation != frozen.contentRotationDegrees) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -802,8 +817,8 @@ class DocumentActivity : Activity() {
             .setMessage(getString(R.string.document_print_confirm, frozen.outputPageOrder.size,
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
                     (if (frozen.pageIndices.size > 20) ", …" else ""),
-                getString(if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait
-                    else R.string.document_landscape), frozen.contentRotationDegrees) +
+                getString(if (frozen.pageOrientations.values.distinct().size > 1) R.string.document_mixed_orientation
+                    else if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait else R.string.document_landscape), frozen.contentRotationDegrees) +
                 (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
                 (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +

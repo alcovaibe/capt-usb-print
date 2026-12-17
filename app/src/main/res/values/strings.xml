@@ -76,6 +76,7 @@
     <string name="queue_move_down">Ниже в очереди</string>
     <string name="queue_pause_boundary">Пауза после текущей партии</string>
     <string name="queue_pause_boundary_confirm">Текущая партия (до 16 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
+    <string name="document_mixed_orientation">Автоматически, отдельно для каждой страницы</string>
     <string name="document_margins_default">Поля: стандартные (~11 мм)</string>
     <string name="document_margins_title">Поля листа, 11–40 мм</string>
     <string name="document_margins_value">Поля (лев./верх./прав./низ.): %1$d / %2$d / %3$d / %4$d мм</string>

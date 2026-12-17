@@ -60,12 +60,35 @@ class DocumentSession internal constructor(
 
     internal fun validatePlan(plan: JobSpecification) {
         check(!closed)
-        if (preparedPdfLayout == null) require(plan.layout != DocumentLayout.PREPARED_PDF)
+        if (preparedPdfLayout == null) {
+            require(plan.layout != DocumentLayout.PREPARED_PDF)
+            require(plan.pageOrientations.isEmpty() || (overview.format == DocumentFormat.PDF &&
+                plan.layout == DocumentLayout.APP_FIT && plan.pagesPerSheet == 1 &&
+                plan.pageOrientations.keys == plan.pageIndices.toSet()))
+        }
         else {
             require(plan.layout == DocumentLayout.PREPARED_PDF && plan.contentRotationDegrees == 0)
             require(plan.pageOrientations.keys == plan.pageIndices.toSet())
             require(plan.pageIndices.all { it in preparedPdfLayout.orientations.indices &&
                 plan.orientationForPage(it) == preparedPdfLayout.orientations[it] })
+        }
+    }
+
+    /** Read actual PDF page dimensions on the intake worker, never on UI. */
+    internal fun readPageOrientations(cancelled: () -> Boolean): List<Orientation> {
+        check(!closed)
+        if (overview.format != DocumentFormat.PDF)
+            return listOf(PageOrientationChoice.AUTO.resolve(overview.width, overview.height))
+        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
+            descriptor.close(); throw error
+        }
+        return renderer.use { pdf ->
+            check(pdf.pageCount == overview.pageCount)
+            (0 until pdf.pageCount).map { index ->
+                if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                pdf.openPage(index).use { PageOrientationChoice.AUTO.resolve(it.width, it.height) }
+            }
         }
     }
 

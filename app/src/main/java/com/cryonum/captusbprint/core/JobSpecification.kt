@@ -87,7 +87,7 @@ data class JobSpecification private constructor(
     }
     fun orientationForPage(index: Int): Orientation {
         require(index in pageIndices)
-        return if (layout == DocumentLayout.PREPARED_PDF) pageOrientations.getValue(index) else orientation
+        return pageOrientations[index] ?: orientation
     }
 
     companion object {
@@ -106,6 +106,9 @@ data class JobSpecification private constructor(
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
                 require(rotation == 0 && pageOrientations.keys == indices.toSet())
+                require(pageOrientations.getValue(indices.first()) == orientation)
+            } else if (layout == DocumentLayout.APP_FIT && pageOrientations.isNotEmpty()) {
+                require(pagesPerSheet == 1 && pageOrientations.keys == indices.toSet())
                 require(pageOrientations.getValue(indices.first()) == orientation)
             } else require(pageOrientations.isEmpty())
             require(!manualDuplex || (copies == 1 && indices.size >= 2 && indices.size % 2 == 0 &&
@@ -150,7 +153,8 @@ data class JobSpecification private constructor(
             contentRotationDegrees: Int = 0,
             parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
             manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0,
-            tonerSaver: Boolean = false, contrastPercent: Int = 100, margins: PrintMargins? = null
+            tonerSaver: Boolean = false, contrastPercent: Int = 100, margins: PrintMargins? = null,
+            autoOrientations: List<Orientation>? = null
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -193,7 +197,11 @@ data class JobSpecification private constructor(
             require(pagesPerSheet == 1 || (!manualDuplex && orientation == Orientation.PORTRAIT &&
                 contentRotationDegrees == 0)) { "N_UP_REQUIRES_PORTRAIT_PDF" }
             require(scalePercent == 0 || (scalePercent in 25..200 && pagesPerSheet == 1)) { "INVALID_PDF_SCALE" }
-            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper,
+            require(autoOrientations == null || (autoOrientations.size == sourcePageCount && pagesPerSheet == 1))
+            val perPage = autoOrientations?.let { values -> selected.associateWith { values[it] } } ?: emptyMap()
+            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies,
+                perPage[selected.first()] ?: orientation, contentRotationDegrees, paper,
+                pageOrientations = java.util.Collections.unmodifiableMap(perPage),
                 collated = collated, manualDuplex = manualDuplex, pagesPerSheet = pagesPerSheet, scalePercent = scalePercent,
                 tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         }

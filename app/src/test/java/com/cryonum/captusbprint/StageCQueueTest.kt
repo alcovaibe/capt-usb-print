@@ -21,6 +21,17 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun autoOrientationUsesEachSelectedPageAndPersistsAcrossManualRecovery() {
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(4,"2-4",2,autoOrientations=listOf(o,l,o,l))
+        assertEquals(l, plan.orientation)
+        assertEquals(listOf(l,o,l,l,o,l), plan.outputPageOrder.map { plan.orientationForPage(it) })
+        assertEquals(o, plan.remainingAfterManualCheck(1).orientationForPage(2))
+        val restored = com.cryonum.captusbprint.core.JobSpecification.restorePrepared(plan.pageIndices, plan.copies,
+            plan.orientation, 0, plan.layout, plan.pageOrientations)
+        assertEquals(plan, restored)
+    }
     @Test fun asymmetricMarginsRotateWithLogicalLandscapeAndSurviveRecovery() {
         val margins = com.cryonum.captusbprint.core.PrintMargins(12,20,30,40)
         val g = com.cryonum.captusbprint.document.A4PageGeometry
