@@ -252,6 +252,23 @@ class DocumentSession internal constructor(
         } catch (error: Throwable) { copy.delete(); throw error }
     }
 
+    /** Same private filesystem, same immutable inode, independent directory entry.
+     * No byte copy and no destructive rename of the only recoverable source.
+     * If hard links are unavailable, fail closed and keep the original document. */
+    internal fun linkForRecovery(directory: File): DocumentSession {
+        check(!closed && overview.format == DocumentFormat.PDF)
+        val link = File(directory, "source.bin")
+        check(!link.exists())
+        try {
+            android.system.Os.link(source.absolutePath, link.absolutePath)
+            check(link.length() == overview.copiedBytes)
+            return DocumentSession(link, overview, preparedPdfLayout)
+        } catch (error: Throwable) {
+            link.delete()
+            throw IllegalStateException("RECOVERY_LINK_FAILED", error)
+        }
+    }
+
     /** General PDF/JPEG/PNG path. Bounded PDF render tiles, unchanged 64-row CAPT strips. */
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit) =

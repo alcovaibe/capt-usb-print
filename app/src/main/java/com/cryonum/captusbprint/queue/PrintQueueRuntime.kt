@@ -267,9 +267,14 @@ internal object PrintQueueRuntime {
                 newId = nextId
                 val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
                 newDirectory = directory
+                // The original immutable file stays linked until the child/parent
+                // queue transaction is durable. A crash before publication leaves
+                // only an orphan link, not a lost source or a second print intent.
+                check(root().usableSpace >= HEADROOM) { "QUEUE_STORAGE_LIMIT" }
                 allocations[nextId] = 0
-                copied = source.copyForPrint(directory) { reserve(nextId, it) }
-                val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
+                copied = source.linkForRecovery(directory)
+                val newWork = Work(copied, plan, device, directory,
+                    sourceDigest = work.sourceDigest, recoveredFrom = id)
                 writeManualManifest(nextId, newWork) { false }
                 queue.addRecovery(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
                     documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex,
@@ -278,7 +283,9 @@ internal object PrintQueueRuntime {
                 queue.resumeAfterInspection()
                 persist()
                 committed = true
-                // The old record and report stay unchanged, but its source is consumed.
+                // Charge the new owner before releasing the old one; if unlink fails,
+                // conservatively account for both paths until orphan reconciliation.
+                allocations[nextId] = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                 cleanup(id)
                 persist()
             }
