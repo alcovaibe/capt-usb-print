@@ -259,3 +259,13 @@ internal fun safeDocumentName(name: String?): String? = name?.substringAfterLast
 internal fun samePrintIntent(digest: String, plan: com.cryonum.captusbprint.core.JobSpecification,
     otherDigest: String?, otherPlan: com.cryonum.captusbprint.core.JobSpecification): Boolean =
     digest == otherDigest && plan == otherPlan
+
+/** Pin a USB device address for this drain attempt; a new address requires explicit recovery. */
+internal class QueueConnectionGuard {
+    private var first: String? = null
+    fun observe(key: String): String {
+        check(first == null || first == key) { "USB_DEVICE_CHANGED" }
+        first = key
+        return key
+    }
+}

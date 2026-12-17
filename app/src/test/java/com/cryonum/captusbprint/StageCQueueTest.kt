@@ -115,6 +115,14 @@ class StageCQueueTest {
         assertEquals(1L, q.next()!!.id)
         assertEquals(8, q.snapshot()[0].confirmed)
     }
+    @Test fun usbReconnectCannotSilentlySwitchDeviceWithinAttempt() {
+        val guard = QueueConnectionGuard()
+        assertEquals("usb-1", guard.observe("usb-1"))
+        assertEquals("usb-1", guard.observe("usb-1"))
+        val failure = assertThrows(IllegalStateException::class.java) { guard.observe("usb-2") }
+        assertEquals("USB_DEVICE_CHANGED", failure.message)
+        assertEquals("usb-2", QueueConnectionGuard().observe("usb-2"))
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

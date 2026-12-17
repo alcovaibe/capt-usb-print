@@ -192,7 +192,8 @@ internal object PrintQueueRuntime {
     @Synchronized private fun retainManualRecovery(id: Long, work: Work): Boolean {
         val record = queue.snapshot().firstOrNull { it.id == id } ?: return false
         if (maintenanceBusy || !record.phase.terminal ||
-            (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED")) ||
+            (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
+                "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
@@ -730,7 +731,7 @@ internal object PrintQueueRuntime {
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null) {
         queue.update(id, phase, confirmed, usbStarted, failure)
-        if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "PRINTER_CLEAR_REQUIRED"))
+        if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED"))
             queue.pauseForPrinter()
         persist()
     }
@@ -795,6 +796,8 @@ internal object PrintQueueRuntime {
             var completedSegments = 0
             var previousSegmentPrintBytes = 0L
             var attemptUsbStarted = false
+            val connection = QueueConnectionGuard()
+            fun currentDevice(): String = connection.observe(CaptPrinterMaintenance.deviceKey(app))
             val startedAt = android.os.SystemClock.elapsedRealtime()
             var rasterStartedAt: Long? = null
             var rasterElapsedMillis: Long? = null
@@ -895,13 +898,14 @@ internal object PrintQueueRuntime {
                     if (cancelled(id)) throw CancellationException()
                     // Cheap admission before each batch; no state-changing CAPT commands.
                     check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
-                    CaptPrinterMaintenance.deviceKey(app)
+                    currentDevice()
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())
                     val requiredPages = order.distinct()
                     rasterStartedAt = android.os.SystemClock.elapsedRealtime()
                     for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()
+                        currentDevice()
                         if (cache.containsKey(page)) continue
                         val pageStarted = android.os.SystemClock.elapsedRealtime()
                         cache[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
@@ -940,7 +944,7 @@ internal object PrintQueueRuntime {
                     attemptStage = "WAITING_PRINTER"
                     change(id, QueuePhase.WAITING_PRINTER)
                     progress(snapshot().first { it.id == id })
-                    val deviceKey = CaptPrinterMaintenance.deviceKey(app)
+                    val deviceKey = currentDevice()
                     report("USB_ATTEMPT_STARTED") // Durable intent before stateful USB.
                     change(id, QueuePhase.TRANSMITTING, usbStarted = true)
                     usb = true
@@ -1007,6 +1011,11 @@ internal object PrintQueueRuntime {
                     failure = when {
                         serviceInterrupted(id) && final != QueuePhase.COUNTER_CONFIRMED -> "SERVICE_INTERRUPTED"
                         final in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED) -> null
+                        local.outcome == "failed_before_print_commands" &&
+                            runCatching { currentDevice() }.isFailure ->
+                            runCatching { currentDevice() }.exceptionOrNull()?.message
+                                ?.takeIf { it in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED") }
+                                ?: "PRINTER_DISCONNECTED"
                         local.failureCode != null -> local.failureCode
                         local.trace.any { it.contains("not connected") } -> "PRINTER_DISCONNECTED"
                         local.trace.any { it.contains("not granted") } -> "USB_PERMISSION"
