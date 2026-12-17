@@ -96,6 +96,14 @@ class StageCQueueTest {
         q.resumeAfterInspection()
         assertEquals(1L, q.next()!!.id)
     }
+    @Test fun interruptedIdleJobPreservesConfirmedBoundaryAndPauses() {
+        val q = DocumentQueue(); q.add(job(1).copy(confirmed = 8, usbStarted = true))
+        q.interruptIdle(1)
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, q.snapshot().single().phase)
+        assertEquals(8, q.snapshot().single().confirmed)
+        assertEquals("SERVICE_INTERRUPTED", q.snapshot().single().failure)
+        assertNull(q.next())
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

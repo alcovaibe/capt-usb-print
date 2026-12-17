@@ -167,6 +167,15 @@ internal class DocumentQueue {
         return old.copy(preparationEtaSeconds = preparation, totalEtaSeconds = total).also { records[at] = it }
     }
 
+    @Synchronized fun interruptIdle(id: Long) {
+        val old = records.single { it.id == id }
+        check(old.phase == QueuePhase.QUEUED || old.phase == QueuePhase.WAITING_PAPER)
+        // No worker owns an idle record; the last known physical boundary survives.
+        val at = records.indexOfFirst { it.id == id }
+        records[at] = old.copy(phase = if (old.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
+            failure = "SERVICE_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null)
+        paused = true
+    }
     @Synchronized fun cancel(id: Long) {
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)

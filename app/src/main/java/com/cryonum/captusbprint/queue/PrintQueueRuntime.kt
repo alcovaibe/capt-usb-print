@@ -42,6 +42,7 @@ internal object PrintQueueRuntime {
     private var initialized = false
     private val allocations = HashMap<Long, Long>()
     private val intakes = HashSet<Long>()
+    private val interrupted = HashSet<Long>()
     private var cancelVersion = 0L
     private var orphanBytes = 0L
     private var maintenanceBusy = false
@@ -174,7 +175,8 @@ internal object PrintQueueRuntime {
      * Its metadata describes the original plan, never a new automatic print intent. */
     @Synchronized private fun retainManualRecovery(id: Long, work: Work): Boolean {
         val record = queue.snapshot().firstOrNull { it.id == id } ?: return false
-        if (maintenanceBusy || !record.phase.terminal || !record.usbStarted ||
+        if (maintenanceBusy || !record.phase.terminal ||
+            (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
@@ -723,6 +725,7 @@ internal object PrintQueueRuntime {
         }
     }
     @Synchronized fun stopServiceJobs(directOnly: Boolean = false) {
+        if (directOnly) { serviceFailure(directOnly = true); return }
         if (!directOnly) cancelVersion++ // Also invalidate in-flight system pipes and pending intake.
         queue.snapshot().filter { !it.phase.terminal &&
             (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
@@ -735,12 +738,22 @@ internal object PrintQueueRuntime {
         if (!directOnly) cancelVersion++
         queue.snapshot().filter { !it.phase.terminal &&
             (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
-            queue.update(it.id, if (it.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
-                failure = "SERVICE_INTERRUPTED")
-            cleanup(it.id)
+            if (it.phase in setOf(QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER,
+                    QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION)) {
+                // A worker still owns the file: request a bounded stop, not destructive cleanup.
+                interrupted.add(it.id)
+                queue.cancel(it.id)
+            } else {
+                val work = sources[it.id]
+                queue.interruptIdle(it.id)
+                if (work == null || !runCatching { retainManualRecovery(it.id, work) }.getOrDefault(false))
+                    cleanup(it.id)
+            }
         }
+        queue.pauseForPrinter()
         runCatching { persist() }
     }
+    @Synchronized private fun serviceInterrupted(id: Long) = id in interrupted
     fun reportFile(id: Long) = File(app.noBackupFilesDir, "print-reports/$id.json")
     @Synchronized private fun take(): Pair<QueueRecord, Work>? {
         if (maintenanceBusy || CaptPrinterStateStore.requiresClear(app)) return null
@@ -954,14 +967,19 @@ internal object PrintQueueRuntime {
                             continue
                         }
                     }
-                    val final = when (local.outcome) {
+                    val final = when {
+                        serviceInterrupted(id) && local.outcome != "printer_counter_confirmed" ->
+                            if (local.outcome == "unknown_after_print_command") QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR
+                        else -> when (local.outcome) {
                         "printer_counter_confirmed" -> QueuePhase.COUNTER_CONFIRMED
                         "cancelled" -> QueuePhase.CANCELLED
                         "waiting_for_paper" -> QueuePhase.WAITING_PAPER
                         "failed_before_print_commands" -> if (cancelled(id)) QueuePhase.CANCELLED else QueuePhase.ERROR
                         else -> QueuePhase.OUTCOME_UNKNOWN
+                        }
                     }
                     failure = when {
+                        serviceInterrupted(id) && final != QueuePhase.COUNTER_CONFIRMED -> "SERVICE_INTERRUPTED"
                         final in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED) -> null
                         local.failureCode != null -> local.failureCode
                         local.trace.any { it.contains("not connected") } -> "PRINTER_DISCONNECTED"
@@ -984,7 +1002,9 @@ internal object PrintQueueRuntime {
             } catch (error: Throwable) {
                 failure = error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) } ?: error.javaClass.simpleName
                 val phase = if (usb) QueuePhase.OUTCOME_UNKNOWN
+                            else if (serviceInterrupted(id)) QueuePhase.ERROR
                             else if (error is CancellationException) QueuePhase.CANCELLED else QueuePhase.ERROR
+                if (serviceInterrupted(id)) failure = "SERVICE_INTERRUPTED"
                 etaPreparation = null; etaTotal = null
                 runCatching { report(phase.name) }
                 runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
@@ -993,6 +1013,7 @@ internal object PrintQueueRuntime {
                     val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
                     if (!retained) cleanup(id)
                 }
+                synchronized(this) { interrupted.remove(id) }
             }
         }
     }
