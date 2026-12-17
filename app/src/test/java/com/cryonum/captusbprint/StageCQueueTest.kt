@@ -104,6 +104,17 @@ class StageCQueueTest {
         assertEquals("SERVICE_INTERRUPTED", q.snapshot().single().failure)
         assertNull(q.next())
     }
+    @Test fun bootRestoresOnlyPublishedVerifiedManifestJobsAndRequiresExplicitResume() {
+        val q = DocumentQueue()
+        q.restore(listOf(job(1).copy(confirmed = 8, usbStarted = true),
+            job(2).copy(ready = false), job(3)), publishedQueued = setOf(1L, 2L, 3L))
+        assertEquals(QueuePhase.QUEUED, q.snapshot()[0].phase)
+        assertEquals(QueuePhase.ERROR, q.snapshot()[1].phase)
+        assertNull(q.next())
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+        assertEquals(8, q.snapshot()[0].confirmed)
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

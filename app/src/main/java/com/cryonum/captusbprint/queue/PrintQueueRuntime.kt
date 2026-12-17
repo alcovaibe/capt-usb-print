@@ -76,6 +76,7 @@ internal object PrintQueueRuntime {
                     QueueRecord(o.getLong("id"), o.getString("format"), o.getInt("sheets"),
                         QueuePhase.valueOf(o.getString("phase")), o.getInt("confirmed"),
                         o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"),
+                        ready = o.optBoolean("ready", false),
                         preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0),
                         submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" },
                         documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }),
@@ -91,8 +92,21 @@ internal object PrintQueueRuntime {
                             record.id
                         }
                     }.toSet()
+                val parked = records.filter { it.phase == QueuePhase.QUEUED && it.ready &&
+                    it.confirmed < it.sheets && it.recoveryChildId == null }
+                    .mapNotNull { record ->
+                        runCatching { readManualRecovery(record) }.getOrNull()?.let { work ->
+                            val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                            if (allocations.values.sum() + bytes > MAX_DISK_BYTES) null else {
+                                sources[record.id] = work
+                                allocations[record.id] = bytes
+                                record.id
+                            }
+                        }
+                    }.toSet()
                 check(allocations.values.sum() <= MAX_DISK_BYTES)
-                queue.restore(records, json.optBoolean("paused"), resumable)
+                // Never replay at boot: all restored, published PDF jobs require explicit resume.
+                queue.restore(records, json.optBoolean("paused"), resumable, parked)
             }
         } catch (_: Exception) {
             // Corrupt metadata must not prevent manual diagnostics or imply a successful print.
@@ -152,7 +166,9 @@ internal object PrintQueueRuntime {
             file.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
         val digest = json.getString("sourceSha256")
         check(digest.matches(Regex("[0-9A-F]{64}")))
-        return Work(null, plan, "", directory, sourceDigest = digest)
+        return Work(null, plan, "", directory,
+            staged = plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex,
+            sourceDigest = digest, recoveredFrom = record.recoveredFromId)
     }
 
     /** Write a durable recovery intent before publishing any PDF to the queue.
@@ -374,7 +390,7 @@ internal object PrintQueueRuntime {
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
-                "usbStarted" to r.usbStarted, "failure" to r.failure,
+                "usbStarted" to r.usbStarted, "failure" to r.failure, "ready" to r.ready,
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
                 "submissionId" to r.submissionId, "documentName" to r.documentName,
                 "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
@@ -858,6 +874,16 @@ internal object PrintQueueRuntime {
                 directory.listFiles()?.sortedByDescending { it.lastModified() }?.drop(24)?.forEach { it.delete() }
             }
             try {
+                // A restored published job has only a private manifest until the user resumes.
+                // Reopen after verifying the immutable source; discard no live spool here.
+                if (work.source == null && (work.staged || work.prepared == null)) {
+                    attemptStage = "VERIFYING_RESTORED_SOURCE"
+                    check(sourceDigest(work) { cancelled(id) } == work.sourceDigest) { "RESUME_SOURCE_INVALID" }
+                    val file = File(work.directory, "source.bin")
+                    val overview = DocumentInspector.inspectPdf(file, file.length())
+                    check(work.plan.pageIndices.all { it in 0 until overview.pageCount })
+                    work.source = DocumentSession(file, overview)
+                }
                 while (true) {
                     val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged)
                     segmentSheets = order.size

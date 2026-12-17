@@ -210,18 +210,22 @@ internal class DocumentQueue {
         check(active == null && records.all { it.phase.terminal })
         records.clear(); paused = false
     }
-    @Synchronized fun restore(old: List<QueueRecord>, wasPaused: Boolean = false, resumable: Set<Long> = emptySet()) {
+    @Synchronized fun restore(old: List<QueueRecord>, wasPaused: Boolean = false, resumable: Set<Long> = emptySet(),
+                              publishedQueued: Set<Long> = emptySet()) {
         check(records.isEmpty() && active == null)
         val bounded = old.takeLast(50)
         require(bounded.map { it.id }.distinct().size == bounded.size)
         bounded.forEach { require(it.id in 1 until Long.MAX_VALUE && it.sheets in 1..2000 && it.confirmed in 0..it.sheets) }
         bounded.forEach { require(it.phase != QueuePhase.COUNTER_CONFIRMED || it.confirmed == it.sheets) }
         bounded.forEach { record ->
-            records.add(if (record.phase.terminal || (record.phase == QueuePhase.WAITING_PAPER && record.id in resumable)) record else record.copy(
+            records.add(if (record.phase.terminal || (record.phase == QueuePhase.WAITING_PAPER && record.id in resumable) ||
+                (record.phase == QueuePhase.QUEUED && record.ready && record.id in publishedQueued)) record.copy(
+                    preparationEtaSeconds = null, totalEtaSeconds = null) else record.copy(
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
                 failure = "PROCESS_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null))
         }
-        paused = wasPaused || records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
+        paused = wasPaused || publishedQueued.isNotEmpty() ||
+            records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
     }
 }
 
