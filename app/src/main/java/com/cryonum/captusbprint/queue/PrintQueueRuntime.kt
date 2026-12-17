@@ -150,6 +150,21 @@ internal object PrintQueueRuntime {
         return Work(null, plan, "", directory, sourceDigest = digest)
     }
 
+    /** Write a durable recovery intent before publishing any PDF to the queue.
+     * This manifest is never an automatic resume permission. */
+    private fun writeManualManifest(id: Long, work: Work, cancelled: () -> Boolean) {
+        val file = File(work.directory, "source.bin")
+        check(file.isFile)
+        work.sourceDigest = work.sourceDigest ?: sourceDigest(work, cancelled)
+        atomicWrite(manualFile(work), mapOf("schemaVersion" to 1, "jobId" to id,
+            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
+            "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
+            "outputOffset" to work.plan.outputOffset,
+            "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
+            "layout" to work.plan.layout.name,
+            "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
+    }
+
     /** Retain at most one terminal private PDF, under the existing disk quota.
      * Its metadata describes the original plan, never a new automatic print intent. */
     @Synchronized private fun retainManualRecovery(id: Long, work: Work): Boolean {
@@ -165,16 +180,10 @@ internal object PrintQueueRuntime {
             check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
         }
         work.prepared = null
-        work.sourceDigest = sourceDigest(work) { false }
-        atomicWrite(manualFile(work), mapOf("schemaVersion" to 1, "jobId" to id,
-            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
-            "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
-            "outputOffset" to work.plan.outputOffset,
-            "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
-            "layout" to work.plan.layout.name,
-            "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
+        writeManualManifest(id, work) { false }
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        sources.filter { (other, item) -> other != id && manualFile(item).isFile }.keys.toList()
+        sources.filter { (other, item) -> other != id && manualFile(item).isFile &&
+            queue.snapshot().any { it.id == other && it.phase.terminal } }.keys.toList()
             .forEach { cleanup(it) }
         main.post { listeners.forEach { it() } }
         return true
@@ -231,8 +240,10 @@ internal object PrintQueueRuntime {
                 newDirectory = directory
                 allocations[nextId] = 0
                 copied = source.copyForPrint(directory) { reserve(nextId, it) }
+                val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
+                writeManualManifest(nextId, newWork) { false }
                 queue.add(QueueRecord(nextId, "PDF", plan.outputPageOrder.size))
-                sources[nextId] = Work(copied, plan, device, directory, recoveredFrom = id)
+                sources[nextId] = newWork
                 queue.resumeAfterInspection()
                 persist()
                 committed = true
@@ -384,8 +395,10 @@ internal object PrintQueueRuntime {
         try {
             copied = source.copyForPrint(directory) { checkpoint(); reserve(id, it) }
             checkpoint()
+            val work = Work(copied, plan, deviceKey, directory)
+            if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkpoint(); false }
             queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId))
-            sources[id] = Work(copied, plan, deviceKey, directory)
+            sources[id] = work
             persist()
             return id
         } catch (error: Throwable) {
@@ -425,10 +438,12 @@ internal object PrintQueueRuntime {
             val metadata = request.diagnostic() + mapOf("receivedPdfPages" to source!!.overview.pageCount,
                 "rangeMapping" to request.selection(source!!.overview.pageCount).mode,
                 "spoolPageNumbers" to plan.pageIndices.map { it + 1 })
+            val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata)
+            writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
             synchronized(this) {
                 if (cancelled() || generation != cancelVersion) throw CancellationException()
                 queue.add(QueueRecord(ownedId, "SYSTEM_PDF", plan.outputPageOrder.size, ready = false))
-                sources[ownedId] = Work(source!!, plan, deviceKey, ownedDirectory, metadata)
+                sources[ownedId] = work
                 persist()
                 intakes.remove(ownedId)
             }

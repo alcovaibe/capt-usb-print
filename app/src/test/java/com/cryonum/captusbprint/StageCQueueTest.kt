@@ -167,6 +167,15 @@ class StageCQueueTest {
         assertNull(q.snapshot().first().totalEtaSeconds)
     }
 
+    @Test fun interruptedPreparationRemainsExplicitlyRecoverableButNeverRunnable() {
+        val q = DocumentQueue()
+        q.restore(listOf(job(1).copy(phase = QueuePhase.PREPARING, confirmed = 0),
+            job(2).copy(phase = QueuePhase.PREPARING, confirmed = 8, usbStarted = true)))
+        assertEquals(QueuePhase.ERROR, q.snapshot()[0].phase)
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, q.snapshot()[1].phase)
+        assertEquals(8, q.snapshot()[1].confirmed)
+        assertNull(q.next())
+    }
     @Test fun restartNeverResumesQueuedOrActiveDocuments() {
         val q = DocumentQueue()
         q.restore(listOf(job(1), job(2).copy(phase = QueuePhase.TRANSMITTING,

@@ -154,7 +154,7 @@ internal class DocumentQueue {
         bounded.forEach { record ->
             records.add(if (record.phase.terminal || (record.phase == QueuePhase.WAITING_PAPER && record.id in resumable)) record else record.copy(
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
-                failure = "PROCESS_INTERRUPTED"))
+                failure = "PROCESS_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null))
         }
         paused = wasPaused || records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
     }
