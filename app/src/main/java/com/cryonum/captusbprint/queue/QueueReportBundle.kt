@@ -52,6 +52,9 @@ internal object QueueReportBundle {
                 QueueSessionJournal.files(context).forEach { file ->
                     add(file,"sessions/${file.name}",QueueSessionJournal.MAX_ENTRY_BYTES.toLong())
                 }
+                com.cryonum.captusbprint.LocalCrashJournal.files(context).forEach { file ->
+                    add(file,"crashes/${file.name}",64L*1024)
+                }
                 val manifest = JSONObject().put("schemaVersion",1).put("omittedEntries",omitted)
                     .put("documentDataIncluded",false).toString().toByteArray(Charsets.UTF_8)
                 zip.putNextEntry(java.util.zip.ZipEntry("archive-manifest.json"))
