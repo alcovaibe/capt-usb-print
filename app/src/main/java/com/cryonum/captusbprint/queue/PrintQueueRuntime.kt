@@ -70,7 +70,8 @@ internal object PrintQueueRuntime {
                     val o = items.getJSONObject(n)
                     QueueRecord(o.getLong("id"), o.getString("format"), o.getInt("sheets"),
                         QueuePhase.valueOf(o.getString("phase")), o.getInt("confirmed"),
-                        o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"))
+                        o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"),
+                        preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0))
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -148,7 +149,8 @@ internal object PrintQueueRuntime {
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
-                "usbStarted" to r.usbStarted, "failure" to r.failure) }))
+                "usbStarted" to r.usbStarted, "failure" to r.failure,
+                "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal) }))
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -355,6 +357,11 @@ internal object PrintQueueRuntime {
         persist()
     }
     @Synchronized private fun cancelled(id: Long) = queue.snapshot().firstOrNull { it.id == id }?.let { it.cancelRequested || it.phase == QueuePhase.CANCELLED } ?: true
+    @Synchronized private fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
+        val record = queue.preparation(id, prepared, total)
+        persist()
+        return record
+    }
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null) {
         queue.update(id, phase, confirmed, usbStarted, failure)
@@ -403,6 +410,10 @@ internal object PrintQueueRuntime {
             var usb = false
             var result: CaptTestPrintResult? = null
             var failure: String? = null
+            var attemptStage = "PREPARATION_PREFLIGHT"
+            val preparationTotal = work.plan.pageIndices.size
+            var preparedPages = work.prepared?.size ?: 0
+            val startedAt = android.os.SystemClock.elapsedRealtime()
             fun report(phase: String) {
                 val data = linkedMapOf<String, Any?>(
                     "schemaVersion" to 2, "jobId" to id, "phase" to phase,
@@ -418,7 +429,11 @@ internal object PrintQueueRuntime {
                     "paper" to "A4", "printerVidPid" to "04A9:2676", "automaticRetry" to false,
                     "documentLayout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
                     "confirmedBeforeAttempt" to record.confirmed, "manualContinuation" to (record.confirmed > 0),
-                    "failureClass" to failure, "result" to result?.let { mapOf(
+                    "failureClass" to failure, "attemptStage" to attemptStage,
+                    "preparedPages" to preparedPages, "preparationTotal" to preparationTotal,
+                    "elapsedMillis" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                    "usbAttemptStarted" to (usb || phase == "USB_ATTEMPT_STARTED"),
+                    "result" to result?.let { mapOf(
                         "outcome" to it.outcome, "stage" to it.stage, "sentPrintDataBytes" to it.sentPrintDataBytes,
                         "printerConfirmedPages" to it.printerConfirmedPages, "lastStatusFrameHex" to it.lastStatusFrameHex,
                         "protocolDiagnostics" to it.protocolDiagnostics, "trace" to it.trace, "failureCode" to it.failureCode) })
@@ -429,7 +444,11 @@ internal object PrintQueueRuntime {
             }
             try {
                 report("PREPARING")
-                progress(record.copy(phase = QueuePhase.PREPARING))
+                progress(preparation(id, preparedPages, preparationTotal))
+                if (cancelled(id)) throw CancellationException()
+                // Cheap admission check before expensive rasterization; no CAPT commands.
+                CaptPrinterMaintenance.deviceKey(app)
+                attemptStage = "RASTERIZING_AND_COMPRESSING"
                 val cache = work.prepared ?: HashMap<Int, StoredCaptPage>().also { prepared ->
                     for (page in work.plan.pageIndices) {
                         if (cancelled(id)) throw CancellationException()
@@ -439,17 +458,26 @@ internal object PrintQueueRuntime {
                                 preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT) },
                             encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
                             cancelled = { cancelled(id) }, reserve = { synchronized(this) { reserve(id, it) } })
+                        preparedPages = prepared.size
+                        progress(preparation(id, preparedPages, preparationTotal))
+                        report("PREPARING")
                     }
                     work.prepared = prepared
                 }
+                attemptStage = "VALIDATING_SPOOL"
+                report("PREPARING")
                 cache.values.forEach { it.validate { cancelled(id) } }
+                attemptStage = "PERSISTING_SPOOL"
                 writeWork(work, record.confirmed, false) // Invalidate old resume intent before a new USB segment.
                 if (cancelled(id)) throw CancellationException()
+                attemptStage = "WAITING_PRINTER"
                 change(id, QueuePhase.WAITING_PRINTER)
+                progress(snapshot().first { it.id == id })
                 val deviceKey = CaptPrinterMaintenance.deviceKey(app)
                 report("USB_ATTEMPT_STARTED") // Hard precondition before any stateful USB operation.
                 change(id, QueuePhase.TRANSMITTING, usbStarted = true)
                 usb = true
+                attemptStage = "CAPT_PRINTING"
                 result = CaptDocumentPrintEngine.run(app, deviceKey,
                     DocumentContinuation.remaining(work.plan, record.confirmed).map { cache.getValue(it) }, { cancelled(id) },
                     progress = { stage ->
