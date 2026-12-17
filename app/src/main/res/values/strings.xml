@@ -78,6 +78,10 @@
     <string name="queue_pause_boundary_confirm">Текущая партия (до 8 листов PDF) будет завершена. Новые партии и задания не начнутся до ручного продолжения.</string>
     <string name="document_collate">Разобрать копии по комплектам (1, 2, 3, 1, 2, 3)</string>
     <string name="document_reverse_pages">Обратный порядок страниц</string>
+    <string name="document_pick_multiple">Печать нескольких файлов (PDF, JPG, PNG)</string>
+    <string name="document_multiple_limit">Выберите от одного до четырёх файлов с учётом свободных мест в очереди.</string>
+    <string name="document_multiple_failed">Не удалось подготовить все файлы. Ни одно новое задание не запущено. Проверьте очередь, форматы и свободное место.</string>
+    <string name="document_multiple_confirm">Отдельных заданий: %1$d. Все страницы, по одной копии, A4, автоматическая ориентация.\n\n%2$s</string>
     <string name="document_page_parity">Фильтр страниц</string>
     <string name="document_parity_all">Все выбранные страницы</string>
     <string name="document_parity_odd">Только нечётные</string>

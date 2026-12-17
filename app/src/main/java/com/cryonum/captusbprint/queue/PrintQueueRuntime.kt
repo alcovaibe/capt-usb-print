@@ -479,6 +479,16 @@ internal object PrintQueueRuntime {
         allocations[id] = allocations.getValue(id) + extra
     }
     /** Publish after the foreground-service request or the durable Android PrintJob tag handoff. */
+    @Synchronized fun activateAll(ids: List<Long>) {
+        try { queue.activateAll(ids); persist() }
+        catch (error: Throwable) {
+            ids.forEach { id -> if (queue.snapshot().any { it.id == id && !it.phase.terminal }) {
+                queue.cancel(id); cleanup(id)
+            } }
+            runCatching { persist() }
+            throw error
+        }
+    }
     @Synchronized fun activate(id: Long) {
         try { queue.activate(id); persist() }
         catch (error: Throwable) {

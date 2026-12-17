@@ -21,6 +21,16 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun multiFileHandoffIsAtomicAndNeverMergesDocuments() {
+        val q = DocumentQueue()
+        for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, ready = false))
+        assertThrows(IllegalStateException::class.java) { q.activateAll(listOf(1L, 99L)) }
+        assertNull(q.next())
+        q.activateAll(listOf(1L, 2L, 3L, 4L))
+        assertEquals(4, q.snapshot().size)
+        assertEquals(listOf(151, 151, 151, 151), q.snapshot().map { it.sheets })
+        assertEquals(1L, q.next()!!.id)
+    }
     @Test fun repeatedSubmissionIsRejectedButFourIndependentJobsStaySeparate() {
         val q = DocumentQueue()
         for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, submissionId = "request-$i"))

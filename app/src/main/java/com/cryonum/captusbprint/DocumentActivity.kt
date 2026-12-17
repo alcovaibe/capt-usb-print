@@ -87,6 +87,19 @@ class DocumentActivity : Activity() {
             }
         }
         layout.addView(pick)
+        layout.addView(Button(this).apply {
+            setText(R.string.document_pick_multiple)
+            setOnClickListener {
+                if (copying || importing) return@setOnClickListener
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/pdf", "image/jpeg", "image/png"))
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                }
+                runCatching { @Suppress("DEPRECATION") startActivityForResult(intent, 102) }
+                    .onFailure { message.setText(R.string.document_open_failed) }
+            }
+        })
         cancelImport = Button(this).apply {
             setText(R.string.document_cancel_import)
             visibility = View.GONE
@@ -205,6 +218,74 @@ class DocumentActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 101 && resultCode == RESULT_OK) data?.data?.let {
             restoring = null; inspect(it)
+        }
+        if (requestCode == 102 && resultCode == RESULT_OK && data != null) {
+            val uris = data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
+                ?: listOfNotNull(data.data)
+            stageMultiple(uris.distinct())
+        }
+    }
+
+    /** Held, independent queue records; no output until the user confirms all files. */
+    private fun stageMultiple(uris: List<Uri>) {
+        if (copying || importing || !checkQueueForPrint()) return
+        if (uris.size !in 1..4) { message.setText(R.string.document_multiple_limit); return }
+        val manager = getSystemService(USB_SERVICE) as UsbManager
+        val device = manager.deviceList.values.filter {
+            UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
+        }.singleOrNull()
+        if (device == null || !manager.hasPermission(device)) { message.setText(R.string.document_no_printer); return }
+        copying = true; pick.isEnabled = false; updatePrintActions()
+        val request = generation
+        worker.execute {
+            val held = ArrayList<Long>()
+            val labels = ArrayList<String>()
+            val outcome = runCatching {
+                for (uri in uris) {
+                    if (request != generation) throw CancellationException()
+                    val label = runCatching {
+                        contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                            ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                    }.getOrNull()?.let { com.cryonum.captusbprint.queue.safeDocumentName(it) }
+                    DocumentInspector.openSession(applicationContext, uri) { request != generation }.use { source ->
+                        val meta = source.overview
+                        val plan = JobSpecification.create(meta.pageCount, "", 1,
+                            PageOrientationChoice.AUTO.resolve(meta.width, meta.height))
+                        held.add(PrintQueueRuntime.enqueue(applicationContext, source, plan, device.deviceName,
+                            UUID.randomUUID().toString(), label))
+                        labels.add("${label ?: meta.format.name} — ${plan.outputPageOrder.size}")
+                    }
+                }
+            }
+            if (outcome.isFailure) held.forEach { PrintQueueRuntime.cancel(it) }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || !visible || request != generation) {
+                    held.forEach { PrintQueueRuntime.cancel(it) }; return@runOnUiThread
+                }
+                fun unlock() { copying = false; pick.isEnabled = true; updatePrintActions() }
+                if (outcome.isFailure) { unlock(); message.setText(R.string.document_multiple_failed); return@runOnUiThread }
+                var submitted = false
+                val dialog = AlertDialog.Builder(this).setTitle(R.string.document_pick_multiple)
+                    .setMessage(getString(R.string.document_multiple_confirm, held.size, labels.joinToString("\n")))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.document_print_action) { _, _ ->
+                        if (!visible || !checkQueueForPrint()) return@setPositiveButton
+                        runCatching {
+                            PrintQueueService.start(this)
+                            PrintQueueRuntime.activateAll(held)
+                            submitted = true
+                            // Re-arm the foreground worker if it checked the held queue
+                            // before publication. No job is added by a service start.
+                            PrintQueueService.start(this)
+                        }.onFailure { message.setText(R.string.queue_start_failed) }
+                    }.create()
+                dialog.setOnDismissListener {
+                    if (!submitted) held.forEach { PrintQueueRuntime.cancel(it) }
+                    unlock()
+                    if (submitted && visible) startActivity(Intent(this, PrintQueueActivity::class.java))
+                }
+                dialog.show()
+            }
         }
     }
     private fun rangeKey(uri: Uri): String {

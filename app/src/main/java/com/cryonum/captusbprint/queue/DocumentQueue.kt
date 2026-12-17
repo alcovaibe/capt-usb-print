@@ -50,6 +50,11 @@ internal class DocumentQueue {
         java.util.Collections.swap(records, eligible[from], eligible[from + delta])
         return true
     }
+    @Synchronized fun activateAll(ids: List<Long>) {
+        require(ids.isNotEmpty() && ids.distinct().size == ids.size)
+        check(ids.all { id -> records.any { it.id == id && it.phase == QueuePhase.QUEUED && !it.ready } })
+        ids.forEach { activate(it) }
+    }
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
         check(index >= 0 && records[index].phase == QueuePhase.QUEUED && !records[index].ready)
