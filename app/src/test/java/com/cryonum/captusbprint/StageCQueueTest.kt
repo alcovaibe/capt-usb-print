@@ -138,6 +138,37 @@ class StageCQueueTest {
         assertEquals(4L to 16L, eta.estimate(4,4,2))
         assertEquals(0L to 0L, eta.estimate(0,0,0))
     }
+    @Test fun exhaustedSpoolReservationDeletesIncompletePageAndNeverPublishesIt() {
+        val dir=java.nio.file.Files.createTempDirectory("capt-spool-quota").toFile()
+        try {
+            for (budget in listOf(0L,12L,30L,300L)) {
+                var reserved=0L
+                val file=java.io.File(dir,"page.bin")
+                val error=assertThrows(IllegalStateException::class.java) {
+                    com.cryonum.captusbprint.document.StoredCaptPage.write(file,
+                        produce={ accept ->
+                            var y=0
+                            while(y<com.cryonum.captusbprint.core.CaptTestPage.HEIGHT) {
+                                val lines=minOf(64,com.cryonum.captusbprint.core.CaptTestPage.HEIGHT-y)
+                                accept(y,ByteArray(620*lines)); y+=lines
+                            }
+                        },
+                        encode={ _,_,_,_ -> ByteArray(20){1} },
+                        cancelled={false},
+                        reserve={ bytes ->
+                            check(reserved+bytes<=budget) { "QUEUE_STORAGE_LIMIT" }
+                            reserved+=bytes
+                        })
+                }
+                assertEquals("QUEUE_STORAGE_LIMIT",error.message)
+                assertFalse(file.exists())
+                assertTrue(reserved<=budget)
+            }
+            val full=QueueStorageEstimate(0,1,0)
+            assertFalse(full.fitsMinimum)
+            assertFalse(com.cryonum.captusbprint.core.DocumentContinuation.canPrefetch(1,512L*1024*1024,0))
+        } finally { dir.deleteRecursively() }
+    }
     @Test fun storageEstimateUsesBoundedSpoolRangeAndNeverGuessesCompression() {
         val mib = 1024L * 1024
         val e = QueueStorageEstimate(5*mib, 4, 30*mib)
