@@ -239,7 +239,9 @@ class CaptPrintService : PrintService() {
                 if (handle.job.isBlocked) handle.job.start()
                 handle.lastBlockReason = null
                 handle.job.setProgress(record.confirmed.toFloat() / record.sheets)
-                handle.job.setStatus(getString(when (record.phase) {
+                handle.job.setStatus(if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
+                    getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
+                else getString(when (record.phase) {
                     QueuePhase.QUEUED -> R.string.queue_queued
                     QueuePhase.PREPARING -> R.string.queue_preparing
                     QueuePhase.WAITING_PRINTER -> R.string.queue_waiting_printer
