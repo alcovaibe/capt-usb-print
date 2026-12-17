@@ -226,6 +226,10 @@ internal class DocumentQueue {
         check(at >= 0 && records[at].phase == QueuePhase.COUNTER_CONFIRMED)
         records[at] = records[at].copy(historyRetained = retained)
     }
+    @Synchronized fun removeHistory(id: Long) {
+        check(records.any { it.id == id && it.phase.terminal })
+        records.removeAll { it.id == id }
+    }
     @Synchronized fun clearHistory(retain: Set<Long>) {
         records.removeAll { it.phase.terminal && it.id !in retain }
     }

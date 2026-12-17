@@ -21,6 +21,12 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun removeSingleHistoryNeverDeletesLiveJobs() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.cancel(1)
+        assertThrows(IllegalStateException::class.java) { q.removeHistory(2) }
+        q.removeHistory(1)
+        assertEquals(listOf(2L),q.snapshot().map { it.id })
+    }
     @Test fun completedHistoryRetentionNeverMakesOldRecordRunnable() {
         val q = DocumentQueue(); q.add(job(1)); q.next()
         q.update(1,QueuePhase.WAITING_PRINTER); q.update(1,QueuePhase.TRANSMITTING,usbStarted=true)

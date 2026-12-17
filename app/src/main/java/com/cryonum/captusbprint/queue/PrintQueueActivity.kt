@@ -323,6 +323,19 @@ class PrintQueueActivity : Activity() {
                     }
                 }
             })
+            if (record.phase.terminal) jobs.addView(Button(this).apply {
+                setText(R.string.queue_remove_history_item)
+                isEnabled = !busy
+                setOnClickListener {
+                    AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_remove_history_confirm)
+                        .setNegativeButton(android.R.string.cancel,null)
+                        .setPositiveButton(android.R.string.ok) { _, _ ->
+                            runCatching { PrintQueueRuntime.removeHistory(record.id) }
+                                .onFailure { Toast.makeText(this@PrintQueueActivity,R.string.failure_history,Toast.LENGTH_LONG).show() }
+                            render()
+                        }.show()
+                }
+            })
             CaptUi.divider(jobs)
         }
         jobs.addView(Button(this).apply {

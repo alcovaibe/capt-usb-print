@@ -125,6 +125,8 @@
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
     <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_remove_history_item">Удалить запись истории</string>
+    <string name="queue_remove_history_confirm">Удалить эту запись, её сохранённый PDF и отчёт задания? Остальные задания и состояние принтера не изменятся.</string>
     <string name="queue_keep_completed">Сохранять до 4 завершённых PDF для повторной печати (приватно, в общей квоте; выключено по умолчанию)</string>
     <string name="queue_reprint">Повторить печать</string>
     <string name="queue_reprint_confirm">Создать новое задание с тем же сохранённым планом на %1$d сторон? Старые счётчики не переносятся. Это повторная печать, не продолжение.</string>

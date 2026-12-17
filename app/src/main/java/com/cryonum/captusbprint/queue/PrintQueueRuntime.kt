@@ -875,6 +875,14 @@ internal object PrintQueueRuntime {
         }
         persist()
     }
+    @Synchronized fun removeHistory(id: Long) {
+        check(!maintenanceBusy && !fileLeases.held(id))
+        queue.removeHistory(id)
+        // Persist removal before releasing the private source.
+        persist()
+        cleanup(id)
+        reportFile(id).delete()
+    }
     @Synchronized fun clearHistoryOnly() {
         check(!maintenanceBusy)
         val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
