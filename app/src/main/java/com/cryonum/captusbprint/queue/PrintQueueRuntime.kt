@@ -267,21 +267,26 @@ internal object PrintQueueRuntime {
             }
             if (!result.cleared || !result.paperReady) return
             val device = CaptPrinterMaintenance.deviceKey(app)
-            synchronized(this) {
+            val (nextId, directory) = synchronized(this) {
                 check(maintenanceBusy && recoverySlotAvailable() && intakes.isEmpty() && canRecover(id))
+                check(root().usableSpace >= HEADROOM) { "QUEUE_STORAGE_LIMIT" }
                 val nextId = ids.incrementAndGet()
                 newId = nextId
                 val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
                 newDirectory = directory
-                // The original immutable file stays linked until the child/parent
-                // queue transaction is durable. A crash before publication leaves
-                // only an orphan link, not a lost source or a second print intent.
-                check(root().usableSpace >= HEADROOM) { "QUEUE_STORAGE_LIMIT" }
                 allocations[nextId] = 0
-                copied = source.linkForRecovery(directory)
-                val newWork = Work(copied, plan, device, directory,
-                    sourceDigest = work.sourceDigest, recoveredFrom = id)
-                writeManualManifest(nextId, newWork) { false }
+                intakes.add(nextId)
+                nextId to directory
+            }
+            // Maintenance excludes new submissions; the reserved intake protects
+            // the link while the manifest is written and fsynced outside the monitor.
+            copied = source.linkForRecovery(directory)
+            val newWork = Work(copied, plan, device, directory,
+                sourceDigest = work.sourceDigest, recoveredFrom = id)
+            writeManualManifest(nextId, newWork) { false }
+            val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            synchronized(this) {
+                check(maintenanceBusy && recoverySlotAvailable() && intakes == setOf(nextId) && canRecover(id))
                 queue.addRecovery(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
                     documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex,
                     recoveredFromId = id))
@@ -291,7 +296,8 @@ internal object PrintQueueRuntime {
                 committed = true
                 // Charge the new owner before releasing the old one; if unlink fails,
                 // conservatively account for both paths until orphan reconciliation.
-                allocations[nextId] = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                allocations[nextId] = actualBytes
+                intakes.remove(nextId)
                 cleanup(id)
                 persist()
             }
@@ -307,6 +313,7 @@ internal object PrintQueueRuntime {
                         if (newDirectory?.deleteRecursively() != true)
                             orphanBytes += newDirectory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
                         allocations.remove(value)
+                        intakes.remove(value)
                     }
                     queue.pauseForPrinter()
                 }
@@ -427,7 +434,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun isPaused() = queue.paused || maintenanceBusy || CaptPrinterStateStore.requiresClear(app)
     @Synchronized fun hasRunnableWork() = !maintenanceBusy && !CaptPrinterStateStore.requiresClear(app) && queue.hasRunnableWork()
     @Synchronized fun hasWork() = queue.snapshot().any { !it.phase.terminal }
-    @Synchronized fun hasRoom() = !maintenanceBusy && queue.snapshot().count { !it.phase.terminal } + intakes.size < 4
+    @Synchronized fun hasRoom() = !maintenanceBusy && hasQueueAdmission(queue.snapshot().count { !it.phase.terminal }, intakes.size)
     @Synchronized fun cancelGeneration() = cancelVersion
 
     /** Same source bytes and exact immutable plan, only while the older job is live.
@@ -440,41 +447,79 @@ internal object PrintQueueRuntime {
     }
 
     /** Worker-thread only; caller retains its preview source and owns no queue files. */
-    @Synchronized fun enqueue(context: Context, source: DocumentSession,
+    fun enqueue(context: Context, source: DocumentSession,
         plan: JobSpecification, deviceKey: String, submissionId: String? = null, documentName: String? = null): Long =
         enqueueChecked(context, source, plan, deviceKey, submissionId, documentName) {}
 
-    /** Optional Office resource/cancellation checkpoint. Other entry points keep their contracts. */
-    @Synchronized fun enqueueChecked(context: Context, source: DocumentSession,
+    /** Reserve a slot under the monitor, then copy/hash outside it. Publication
+     * rechecks the cancellation generation, request token, and content fingerprint.
+     * Held intake paths are excluded from orphan cleanup until ownership transfers. */
+    fun enqueueChecked(context: Context, source: DocumentSession,
         plan: JobSpecification, deviceKey: String, submissionId: String? = null, documentName: String? = null, checkpoint: () -> Unit): Long {
         checkpoint()
         initialize(context)
-        check(hasRoom()) { "Queue full" }
-        check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
         require(plan.pageIndices.all { it in 0 until source.overview.pageCount })
         source.validatePlan(plan)
-        val id = ids.incrementAndGet()
-        val directory = File(root(), id.toString()).apply { check(mkdir()) }
-        allocations[id] = 0
+        val (id, directory, generation) = synchronized(this) {
+            check(hasRoom()) { "Queue full" }
+            check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
+            val nextId = ids.incrementAndGet()
+            val path = File(root(), nextId.toString()).apply { check(mkdir()) }
+            allocations[nextId] = 0
+            intakes.add(nextId)
+            Triple(nextId, path, cancelVersion)
+        }
+        fun checkIntake() {
+            checkpoint()
+            if (cancelGeneration() != generation || Thread.currentThread().isInterrupted)
+                throw CancellationException()
+        }
         var copied: DocumentSession? = null
         try {
-            copied = source.copyForPrint(directory) { checkpoint(); reserve(id, it) }
-            checkpoint()
+            copied = source.copyForPrint(directory) { bytes ->
+                checkIntake()
+                synchronized(this) {
+                    check(cancelVersion == generation)
+                    reserve(id, bytes)
+                }
+            }
+            checkIntake()
             val work = Work(copied, plan, deviceKey, directory)
-            work.sourceDigest = sourceDigest(work) { checkpoint(); false }
-            rejectDuplicate(work)
-            if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkpoint(); false }
-            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName), manualDuplex = plan.manualDuplex))
-            sources[id] = work
-            persist()
+            work.sourceDigest = sourceDigest(work) { checkIntake(); false }
+            if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkIntake(); false }
+            val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            checkIntake()
+            synchronized(this) {
+                check(!maintenanceBusy && cancelVersion == generation && id in intakes) { "INTAKE_INTERRUPTED" }
+                check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
+                rejectDuplicate(work)
+                check(orphanBytes + allocations.values.sum() - allocations.getValue(id) + actualBytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+                allocations[id] = actualBytes
+                queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size,
+                    ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName),
+                    manualDuplex = plan.manualDuplex))
+                sources[id] = work
+                persist()
+                intakes.remove(id)
+            }
             return id
         } catch (error: Throwable) {
-            copied?.close()
-            sources.remove(id)
-            if (!directory.deleteRecursively())
-                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            allocations.remove(id)
-            if (queue.snapshot().any { it.id == id && !it.phase.terminal }) queue.update(id, QueuePhase.ERROR)
+            // The held job has never been activated. Remove publication before
+            // closing the private file; keep its intake reservation until deletion.
+            synchronized(this) {
+                if (queue.snapshot().any { it.id == id && !it.phase.terminal })
+                    queue.update(id, QueuePhase.ERROR, failure = "INTAKE_INTERRUPTED")
+                sources.remove(id)
+                runCatching { persist() }
+            }
+            runCatching { copied?.close() }
+            val left = if (directory.deleteRecursively()) 0L
+                else directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            synchronized(this) {
+                orphanBytes += left
+                allocations.remove(id)
+                intakes.remove(id)
+            }
             throw error
         }
     }
@@ -509,9 +554,12 @@ internal object PrintQueueRuntime {
                 "spoolPageNumbers" to plan.pageIndices.map { it + 1 })
             val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata)
             writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
+            val actualBytes = ownedDirectory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
-                if (cancelled() || generation != cancelVersion) throw CancellationException()
+                if (cancelled() || generation != cancelVersion || maintenanceBusy) throw CancellationException()
                 rejectDuplicate(work)
+                check(orphanBytes + allocations.values.sum() - allocations.getValue(ownedId) + actualBytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+                allocations[ownedId] = actualBytes
                 queue.add(QueueRecord(ownedId, "SYSTEM_PDF", plan.outputPageOrder.size, ready = false, documentName = safeDocumentName(documentName)))
                 sources[ownedId] = work
                 persist()
@@ -1002,8 +1050,9 @@ internal object PrintQueueRuntime {
                     work.prepared = cache
                     // Account for actual files rather than accumulate old reservations
                     // from rewritten spool pages or small durable manifests.
+                    val actualSpoolBytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                     synchronized(this) {
-                        allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        allocations[id] = actualSpoolBytes
                     }
                     attemptStage = "VALIDATING_SPOOL"
                     report("PREPARING")

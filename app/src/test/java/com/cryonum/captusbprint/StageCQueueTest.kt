@@ -137,6 +137,13 @@ class StageCQueueTest {
         leases.acquire(1)
         assertFalse(leases.release(1))
     }
+    @Test fun concurrentIntakesReserveQueueSlotsBeforePublication() {
+        assertTrue(hasQueueAdmission(0, 0))
+        assertTrue(hasQueueAdmission(1, 2))
+        assertFalse(hasQueueAdmission(1, 3))
+        assertFalse(hasQueueAdmission(4, 0))
+        assertFalse(hasQueueAdmission(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
     @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
         val q = DocumentQueue()
         q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))

@@ -287,3 +287,9 @@ internal class QueueFileLeases {
         return pending.remove(id)
     }
 }
+
+/** Count reservations as occupied queue slots until their held record is published. */
+internal fun hasQueueAdmission(live: Int, pending: Int, limit: Int = 4): Boolean {
+    require(live >= 0 && pending >= 0 && limit > 0)
+    return live.toLong() + pending < limit
+}
