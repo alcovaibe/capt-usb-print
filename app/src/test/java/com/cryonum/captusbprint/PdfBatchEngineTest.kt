@@ -58,6 +58,9 @@ class PdfBatchEngineTest {
         var disconnectOnPage = 0
         var noPaperOnPage = 0
         var rejectedPaperOnPage = 0
+        var paperAfterStartOnPage = 0
+        var paperDeliveryActive = false
+        var failReleaseRead = false
         var rejectEnd = false
         var rejectAck: Int? = null
         var bufferSlots = 15
@@ -93,12 +96,13 @@ class PdfBatchEngineTest {
                     powerConfigured = true
                     return CaptFrame.encode(command, byteArrayOf(powerDownResult.toByte(), 0))
                 }
-                P.DISCARD_DATA, P.CLEAR_MIS_PRINT, P.CLEAR_ERROR, P.RELEASE_UNIT, P.SET_LED_STATUS -> Unit
+                P.RELEASE_UNIT -> if (failReleaseRead) throw IOException("Missing release reply")
+                P.DISCARD_DATA, P.CLEAR_MIS_PRINT, P.CLEAR_ERROR, P.SET_LED_STATUS -> Unit
                 P.START_PRINT -> {
                     val number = payload[0].toInt() and 255
                     starts.add(number)
                     if (drainOnStart) bufferSlots = 15
-                    if (number != stalledPage) completed = number
+                    if (number != stalledPage && number != paperAfterStartOnPage) completed = number
                 }
                 P.GET_EXTENDED_STATUS -> {
                     onExtended()
@@ -111,6 +115,10 @@ class PdfBatchEngineTest {
                         if (descriptors > 0 && decoded == noPaperOnPage && noPaperOnPage > 0) it[14] = 0
                         if (descriptors > 0 && decoded == rejectedPaperOnPage && rejectedPaperOnPage > 0) {
                             it[4] = 0x16; it[13] = 0x40; it[14] = 0
+                        }
+                        if (paperAfterStartOnPage > 0 && starts.lastOrNull() == paperAfterStartOnPage) {
+                            it[4] = 0x12; it[5] = 0x8a.toByte(); it[13] = 0x40; it[14] = 0
+                            it[12] = if (paperDeliveryActive) 0x84.toByte() else 0x80.toByte()
                         }
                         for (offset in listOf(18, 38)) { it[offset] = decoded.toByte(); it[offset + 1] = 0 }
                         for (offset in listOf(20, 22, 24)) { it[offset] = completed.toByte(); it[offset + 1] = 0 }
@@ -344,6 +352,33 @@ class PdfBatchEngineTest {
         assertEquals(true, result.protocolDiagnostics["releaseAcknowledged"])
     }
 
+    @Test fun incidentFourthSheetWithActiveDeliveryNeverSendsAbortOrReleaseWhileUnsettled() {
+        val printer = Printer().apply { paperAfterStartOnPage = 4; paperDeliveryActive = true }
+        val result = run(printer, pages = 151)
+        assertEquals("unknown_after_print_command", result.outcome)
+        assertEquals("PRINTER_CLEAR_REQUIRED", result.failureCode)
+        assertEquals(3, result.printerConfirmedPages)
+        assertEquals(listOf(1, 2, 3, 4), printer.starts)
+        assertEquals(listOf(1, 2), printer.flags)
+        assertFalse(printer.commands.contains(P.RELEASE_UNIT))
+        assertEquals(P.GET_EXTENDED_STATUS, printer.commands.last())
+        assertTrue(result.trace.any { it.contains("PAPER_DELIVERY_UNSETTLED") })
+        assertTrue(printer.closed)
+    }
+    @Test fun knownPaperBoundaryWithAbortAckAndLostReleaseKeepsManualContinuationOnly() {
+        val printer = Printer().apply { rejectedPaperOnPage = 4; failReleaseRead = true }
+        val result = run(printer, pages = 151)
+        assertEquals("waiting_for_paper", result.outcome)
+        assertEquals("PRINTER_CLEAR_REQUIRED", result.failureCode)
+        assertEquals(3, result.printerConfirmedPages)
+        assertEquals(listOf(1, 2, 3), printer.starts)
+        assertEquals(listOf(1, 2, 4), printer.flags)
+        assertEquals(1, printer.commands.count { it == P.RELEASE_UNIT })
+        assertEquals(P.RELEASE_UNIT, printer.commands.last())
+        assertEquals(true, result.protocolDiagnostics["abortAcknowledged"])
+        assertEquals(false, result.protocolDiagnostics["releaseAcknowledged"])
+        assertTrue(printer.closed)
+    }
     @Test fun softCancelBetweenWholeVideoFramesCleansButAPartialWriteNeverAddsCommands() {
         var stop = false
         val clean = Printer()
