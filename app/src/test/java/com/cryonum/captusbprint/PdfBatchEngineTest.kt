@@ -189,6 +189,32 @@ class PdfBatchEngineTest {
         }
     }
 
+    @Test fun thousandPageDocumentHasExactOrderAcrossAdaptiveBatches() {
+        val plan = JobSpecification.create(1000,"",1)
+        for (limit in listOf(1,4,8,16)) {
+            var base=0
+            var batches=0
+            val visited=ArrayList<Int>()
+            while(base<1000) {
+                val order=DocumentContinuation.segment(plan,base,true,limit)
+                assertTrue(order.size in 1..limit)
+                // Use the real CAPT sequence against the deterministic simulator.
+                val printer=Printer()
+                val result=run(printer,order.size)
+                assertEquals(result.trace.joinToString("\n"),"printer_counter_confirmed",result.outcome)
+                assertEquals((1..order.size).toList(),printer.starts)
+                assertEquals(1,printer.commands.count { it==P.RESERVE_UNIT })
+                assertEquals(1,printer.commands.count { it==P.RELEASE_UNIT })
+                assertEquals(true,result.protocolDiagnostics["releaseAcknowledged"])
+                visited.addAll(order)
+                base=DocumentContinuation.totalConfirmed(base,result.printerConfirmedPages,1000)
+                batches++
+            }
+            assertEquals((0..999).toList(),visited)
+            assertEquals((1000+limit-1)/limit,batches)
+        }
+    }
+
     @Test fun threeSheetsUseOneJobAndOneContinuationIncludingTheThirdCounter() {
         val printer = Printer()
         val saved = ArrayList<Int?>()
