@@ -279,6 +279,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun maintenanceState(): String = when {
         maintenanceBusy -> "BUSY"
         maintenanceFailure == "PAPER_NOT_READY" -> "PAPER_NOT_READY"
+        maintenanceFailure == "CAPT_TRANSPORT_INVALID" -> "TRANSPORT_INVALID"
         CaptPrinterStateStore.requiresClear(app) -> "REQUIRED"
         CaptPrinterStateStore.snapshot(app).optString("state") == "CLEAR_VERIFIED" -> "CLEARED"
         else -> ""
@@ -306,12 +307,18 @@ internal object PrintQueueRuntime {
             synchronized(this) {
                 check(maintenanceBusy)
                 queue.snapshot().filter { it.phase.terminal }.forEach { cleanup(it.id) }
-                queue.clearTerminal()
-                File(app.noBackupFilesDir, "print-reports").listFiles()?.forEach { it.delete() }
+                // Retain terminal metadata and reports until hardware clear is verified.
                 persist()
             }
             val result = CaptPrinterMaintenance.run(app)
-            synchronized(this) { maintenanceFailure = result.failure }
+            synchronized(this) {
+                maintenanceFailure = result.failure
+                if (result.cleared) {
+                    queue.clearTerminal()
+                    File(app.noBackupFilesDir, "print-reports").listFiles()?.forEach { it.delete() }
+                    persist()
+                }
+            }
         } finally { finishMaintenance() }
     }
     @Synchronized fun requestPaperContinuation(id: Long) {
