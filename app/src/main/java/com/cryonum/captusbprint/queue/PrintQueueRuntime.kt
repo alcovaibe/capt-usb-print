@@ -904,9 +904,9 @@ internal object PrintQueueRuntime {
         check(!maintenanceBusy)
         val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
         val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) }.map { it.id }.toSet()
-        removable.forEach { cleanup(it.id); reportFile(it.id).delete(); QueueSessionJournal.remove(app,it.id) }
         queue.clearHistory(retain)
         persist()
+        removable.forEach { cleanup(it.id); reportFile(it.id).delete(); QueueSessionJournal.remove(app,it.id) }
     }
 
     /** Legacy combined operation retained for callers that explicitly request destructive clear. */

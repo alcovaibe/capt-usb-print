@@ -162,7 +162,11 @@ class PrintQueueActivity : Activity() {
             setOnClickListener {
                 AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_clear_history_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.clearHistoryOnly() }.show()
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        runCatching { PrintQueueRuntime.clearHistoryOnly() }
+                            .onFailure { Toast.makeText(this@PrintQueueActivity,R.string.failure_history,Toast.LENGTH_LONG).show() }
+                        render()
+                    }.show()
             }
         })
         jobs.addView(Button(this).apply {
