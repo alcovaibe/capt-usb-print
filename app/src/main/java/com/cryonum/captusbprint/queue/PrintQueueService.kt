@@ -25,6 +25,7 @@ class PrintQueueService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             PrintQueueRuntime.initialize(this)
             if (intent?.action == CANCEL) PrintQueueRuntime.stopServiceJobs()
+            if (intent?.action == PAUSE) runCatching { PrintQueueRuntime.pauseAtBoundary() }
             PrintQueueWorker.execute {
                     try {
                         when (intent?.action) {
@@ -71,9 +72,12 @@ class PrintQueueService : Service() {
         val open = PendingIntent.getActivity(this, 1, Intent(this, PrintQueueActivity::class.java), flags)
         val cancel = PendingIntent.getService(this, 2,
             Intent(this, PrintQueueService::class.java).setAction(CANCEL), flags)
+        val pause = PendingIntent.getService(this, 3,
+            Intent(this,PrintQueueService::class.java).setAction(PAUSE),flags)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle(getString(R.string.queue_title)).setContentText(text)
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(android.R.drawable.ic_media_pause,getString(R.string.queue_pause_boundary),pause)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.queue_cancel_all), cancel)
             .build()
     }
@@ -84,6 +88,7 @@ class PrintQueueService : Service() {
     companion object {
         private const val CHANNEL = "capt_usb_jobs"
         private const val CANCEL = "com.cryonum.captusbprint.CANCEL_QUEUE"
+        private const val PAUSE = "com.cryonum.captusbprint.PAUSE_QUEUE"
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
         private const val PRINTER_CLEAR = "com.cryonum.captusbprint.CLEAR_PRINTER"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
@@ -140,6 +145,7 @@ internal object QueueEventNotifications {
     private const val CHANNEL = "capt_usb_job_events"
     private const val COMPLETION = 18
     private const val PAPER = 19
+    private const val PAUSED = 20
     @android.annotation.SuppressLint("MissingPermission")
     private fun post(context: Context, id: Int, title: String, message: String) {
         if (android.os.Build.VERSION.SDK_INT >= 33 &&
@@ -158,6 +164,24 @@ internal object QueueEventNotifications {
         if (row.phase == QueuePhase.WAITING_PAPER || (row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT"))
             post(context,PAPER,context.getString(R.string.queue_waiting_paper),
                 context.getString(R.string.queue_event_paper,row.confirmed,row.sheets))
+    }
+    @android.annotation.SuppressLint("MissingPermission")
+    fun paused(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,context.getString(R.string.queue_event_channel),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context,PAUSED,Intent(context,PrintQueueActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(PAUSED,Notification.Builder(context,CHANNEL).setSmallIcon(android.R.drawable.ic_media_pause)
+            .setContentTitle(context.getString(R.string.queue_paused)).setContentText(context.getString(R.string.queue_event_pause))
+            .setContentIntent(open).addAction(android.R.drawable.ic_media_play,context.getString(R.string.queue_resume),open)
+            .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    fun clearPause(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAUSED)
     }
     fun clearPaper(context: Context) {
         (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAPER)

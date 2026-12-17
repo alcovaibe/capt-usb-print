@@ -828,10 +828,14 @@ internal object PrintQueueRuntime {
         check(!maintenanceBusy)
         queue.pauseForPrinter()
         persist()
+        if (queue.snapshot().any { it.phase == QueuePhase.QUEUED } &&
+            queue.snapshot().none { it.phase in setOf(QueuePhase.PREPARING,QueuePhase.WAITING_PRINTER,QueuePhase.TRANSMITTING,QueuePhase.WAITING_CONFIRMATION) })
+            main.post { runCatching { QueueEventNotifications.paused(app) } }
     }
     @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
         check(!maintenanceBusy && !CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
         queue.resumeAfterInspection(turned); persist()
+        main.post { runCatching { QueueEventNotifications.clearPause(app) } }
     }
     @Synchronized fun owns(id: Long) = sources.containsKey(id)
     @Synchronized fun maintenanceState(): String = when {
@@ -1006,6 +1010,7 @@ internal object PrintQueueRuntime {
         if (paperTurn) queue.pauseForPrinter()
         val record = if (queue.paused) queue.parkSegment(id, confirmed, paperTurn) else queue.nextSegment(id, confirmed)
         persist()
+        if (record.phase == QueuePhase.QUEUED) main.post { runCatching { QueueEventNotifications.paused(app) } }
         return record
     }
 
