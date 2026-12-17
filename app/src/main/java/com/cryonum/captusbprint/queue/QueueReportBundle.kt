@@ -113,3 +113,39 @@ internal object QueueReportBundle {
         } catch (error: Throwable) { destination.delete(); throw error }
     }
 }
+
+/** Bounded, private per-CAPT-print-session journal; checkpoints replace the
+ * same UUID's entry, so earlier completed reservations survive later batches.
+ * No document bytes, names, URI, source hash, or reusable USB state. */
+internal object QueueSessionJournal {
+    const val MAX_ENTRY_BYTES = 512 * 1024
+    private const val MAX_ENTRIES = 32
+    private fun directory(context: Context) = File(context.noBackupFilesDir,"capt-session-journal").apply { mkdirs() }
+    private val filename = Regex("[0-9]+-[0-9a-fA-F-]{36}\\.json")
+    @Synchronized fun files(context: Context): List<File> = directory(context).listFiles()
+        ?.filter { it.isFile && filename.matches(it.name) }
+        ?.sortedByDescending { it.lastModified() }?.take(MAX_ENTRIES) ?: emptyList()
+    @Synchronized fun record(context: Context, jobId: Long, base: Int, sheets: Int,
+        result: com.cryonum.captusbprint.usb.CaptTestPrintResult) {
+        val trace = result.protocolDiagnostics
+        val session = trace["sessionId"] as? String ?: return
+        require(jobId > 0 && base >= 0 && sheets > 0)
+        check(java.util.UUID.fromString(session).toString().equals(session,true))
+        val data = com.cryonum.captusbprint.core.DiagnosticJson.stringify(mapOf(
+            "schemaVersion" to 1, "jobId" to jobId, "sessionId" to session,
+            "segmentBase" to base,"segmentSheets" to sheets,"outcome" to result.outcome,
+            "failureClass" to result.failureCode,"confirmedInSession" to result.printerConfirmedPages,
+            "updatedAtMillis" to System.currentTimeMillis(),"protocolDiagnostics" to trace))
+            .toByteArray(Charsets.UTF_8)
+        check(data.size in 1..MAX_ENTRY_BYTES)
+        val atomic = android.util.AtomicFile(File(directory(context),"$jobId-$session.json"))
+        val stream = atomic.startWrite()
+        try { stream.write(data); atomic.finishWrite(stream) }
+        catch (error: Throwable) { atomic.failWrite(stream); throw error }
+        directory(context).listFiles()?.filter { it.isFile && filename.matches(it.name) }
+            ?.sortedByDescending { it.lastModified() }?.drop(MAX_ENTRIES)?.forEach { android.util.AtomicFile(it).delete() }
+    }
+    @Synchronized fun remove(context: Context, jobId: Long) {
+        files(context).filter { it.name.startsWith("$jobId-") }.forEach { android.util.AtomicFile(it).delete() }
+    }
+}

@@ -886,12 +886,13 @@ internal object PrintQueueRuntime {
         persist()
         cleanup(id)
         reportFile(id).delete()
+        QueueSessionJournal.remove(app,id)
     }
     @Synchronized fun clearHistoryOnly() {
         check(!maintenanceBusy)
         val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
         val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) }.map { it.id }.toSet()
-        removable.forEach { cleanup(it.id); reportFile(it.id).delete() }
+        removable.forEach { cleanup(it.id); reportFile(it.id).delete(); QueueSessionJournal.remove(app,it.id) }
         queue.clearHistory(retain)
         persist()
     }
@@ -1395,6 +1396,7 @@ internal object PrintQueueRuntime {
                             val count = DocumentContinuation.totalConfirmed(segmentBase, observed.printerConfirmedPages,
                                 segmentBase + segmentSheets)
                             result = observed.copy(printerConfirmedPages = count)
+                            runCatching { QueueSessionJournal.record(app,id,segmentBase,segmentSheets,observed) }
                             val now = android.os.SystemClock.elapsedRealtime()
                             eta.printed(now - sheetStarted)
                             sheetStarted = now
@@ -1403,6 +1405,7 @@ internal object PrintQueueRuntime {
                             report("USB_ATTEMPT_STARTED")
                         })
                     val local = requireNotNull(result)
+                    runCatching { QueueSessionJournal.record(app,id,segmentBase,segmentSheets,local) }
                     val confirmed = DocumentContinuation.totalConfirmed(segmentBase, local.printerConfirmedPages,
                         segmentBase + segmentSheets)
                     result = local.copy(printerConfirmedPages = confirmed)
