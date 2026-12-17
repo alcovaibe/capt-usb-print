@@ -428,6 +428,11 @@ internal object PrintQueueRuntime {
         persist()
         return record
     }
+    @Synchronized private fun estimate(id: Long, preparation: Long?, total: Long?): QueueRecord {
+        val record = queue.estimate(id, preparation, total)
+        main.post { listeners.forEach { it() } }
+        return record
+    }
     @Synchronized private fun nextSegment(id: Long, confirmed: Int): QueueRecord {
         if (cancelled(id)) throw CancellationException()
         val record = queue.nextSegment(id, confirmed)
@@ -512,6 +517,28 @@ internal object PrintQueueRuntime {
             var validationElapsedMillis: Long? = null
             var usbStartedAt: Long? = null
             var priorUsbMillis = 0L
+            val eta = QueueEta()
+            var rasterLeft = 0
+            var etaPreparation: Long? = null
+            var etaTotal: Long? = null
+            fun updateEta(confirmed: Int) {
+                val estimates = eta.estimate(rasterLeft, record.sheets - confirmed)
+                etaPreparation = estimates.first
+                etaTotal = estimates.second
+                progress(estimate(id, etaPreparation, etaTotal))
+            }
+            // Count actual raster tasks, including repeated pages in later batches.
+            fun remainingRasterTasks(base: Int, cached: Set<Int>): Int {
+                if (!work.staged) return work.plan.pageIndices.count { it !in cached }
+                var offset = base
+                var count = 0
+                while (offset < record.sheets) {
+                    val batch = DocumentContinuation.segment(work.plan, offset, true)
+                    count += batch.distinct().count { offset != base || it !in cached }
+                    offset += batch.size
+                }
+                return count
+            }
             fun report(phase: String) {
                 val data = linkedMapOf<String, Any?>(
                     "schemaVersion" to 2, "jobId" to id, "phase" to phase,
@@ -529,6 +556,7 @@ internal object PrintQueueRuntime {
                     "confirmedBeforeAttempt" to record.confirmed, "manualContinuation" to (record.confirmed > 0),
                     "failureClass" to failure, "attemptStage" to attemptStage,
                     "preparedPages" to preparedPages, "preparationTotal" to preparationTotal,
+                    "preparationEtaSeconds" to etaPreparation, "totalEtaSeconds" to etaTotal,
                     "elapsedMillis" to (android.os.SystemClock.elapsedRealtime() - startedAt),
                     "rasterElapsedMillis" to ((rasterElapsedMillis ?: 0L) +
                         (rasterStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
@@ -554,9 +582,11 @@ internal object PrintQueueRuntime {
                 while (true) {
                     val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged)
                     segmentSheets = order.size
+                    rasterLeft = remainingRasterTasks(segmentBase, work.prepared?.keys ?: emptySet())
                     attemptStage = "PREPARATION_PREFLIGHT"
                     report("PREPARING")
                     progress(preparation(id, preparedPages, preparationTotal))
+                    updateEta(segmentBase)
                     if (cancelled(id)) throw CancellationException()
                     // Cheap admission before each batch; no state-changing CAPT commands.
                     check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
@@ -568,6 +598,7 @@ internal object PrintQueueRuntime {
                     for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()
                         if (cache.containsKey(page)) continue
+                        val pageStarted = android.os.SystemClock.elapsedRealtime()
                         cache[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
                             produce = { accept -> requireNotNull(work.source).forEachPrintBand(page, work.plan.orientationForPage(page),
                                 work.plan.contentRotationDegrees, { cancelled(id) }, accept,
@@ -576,7 +607,10 @@ internal object PrintQueueRuntime {
                             cancelled = { cancelled(id) }, reserve = { synchronized(this) { reserve(id, it) } })
                         preparedPages = maxOf(preparedPages,
                             DocumentContinuation.preparedCount(work.plan, segmentBase, cache.keys))
+                        eta.raster(android.os.SystemClock.elapsedRealtime() - pageStarted)
+                        rasterLeft--
                         progress(preparation(id, preparedPages, preparationTotal))
+                        updateEta(segmentBase)
                         report("PREPARING")
                     }
                     rasterElapsedMillis = (rasterElapsedMillis ?: 0L) +
@@ -602,6 +636,7 @@ internal object PrintQueueRuntime {
                     attemptUsbStarted = true
                     usbStartedAt = android.os.SystemClock.elapsedRealtime()
                     attemptStage = "CAPT_PRINTING"
+                    var sheetStarted = android.os.SystemClock.elapsedRealtime()
                     result = CaptDocumentPrintEngine.run(app, deviceKey,
                         order.map { cache.getValue(it) }, { cancelled(id) },
                         progress = { stage ->
@@ -612,9 +647,12 @@ internal object PrintQueueRuntime {
                             val count = DocumentContinuation.totalConfirmed(segmentBase, observed.printerConfirmedPages,
                                 segmentBase + segmentSheets)
                             result = observed.copy(printerConfirmedPages = count)
-                            report("USB_ATTEMPT_STARTED")
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            eta.printed(now - sheetStarted)
+                            sheetStarted = now
                             change(id, QueuePhase.WAITING_CONFIRMATION, count)
-                            progress(snapshot().first { it.id == id })
+                            updateEta(count)
+                            report("USB_ATTEMPT_STARTED")
                         })
                     val local = requireNotNull(result)
                     val confirmed = DocumentContinuation.totalConfirmed(segmentBase, local.printerConfirmedPages,
@@ -665,6 +703,7 @@ internal object PrintQueueRuntime {
                         if (work.staged) work.sourceDigest = sourceDigest(work) { cancelled(id) }
                         writeWork(work, confirmed, true)
                     }
+                    etaPreparation = null; etaTotal = null
                     report(final.name)
                     change(id, final, confirmed, failure = failure)
                     break
@@ -673,6 +712,7 @@ internal object PrintQueueRuntime {
                 failure = error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) } ?: error.javaClass.simpleName
                 val phase = if (usb) QueuePhase.OUTCOME_UNKNOWN
                             else if (error is CancellationException) QueuePhase.CANCELLED else QueuePhase.ERROR
+                etaPreparation = null; etaTotal = null
                 runCatching { report(phase.name) }
                 runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
             } finally {

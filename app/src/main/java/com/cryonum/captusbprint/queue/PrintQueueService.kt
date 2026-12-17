@@ -34,10 +34,11 @@ class PrintQueueService : Service() {
                         PrintQueueRuntime.drain { record ->
                             runCatching {
                                 (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(17,
-                                    notification(if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
+                                    notification((if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
                                         getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
                                     else if (record.phase == QueuePhase.WAITING_PRINTER) getString(R.string.queue_waiting_printer)
-                                    else getString(R.string.queue_progress, record.confirmed, record.sheets)))
+                                    else getString(R.string.queue_progress, record.confirmed, record.sheets)) +
+                                        record.etaText(this).let { if (it.isEmpty()) "" else " · " + it }))
                             }
                         }
                     } catch (_: Throwable) {

@@ -111,6 +111,20 @@ class StageCQueueTest {
         assertEquals(2L, q.next()!!.id)
     }
 
+    @Test fun etaWaitsForSamplesAndSeparatesRasterFromPhysicalSheets() {
+        val eta = QueueEta()
+        assertEquals(null to null, eta.estimate(4, 8))
+        eta.raster(2000); eta.raster(4000)
+        assertEquals(12L to null, eta.estimate(4, 8))
+        eta.printed(5000); eta.printed(7000)
+        assertEquals(12L to 60L, eta.estimate(4, 8))
+        assertEquals(0L to 0L, eta.estimate(0, 0))
+        val q = DocumentQueue(); q.add(job(1)); q.next()
+        q.estimate(1, 12, 60)
+        q.cancel(1)
+        assertNull(q.snapshot().first().totalEtaSeconds)
+    }
+
     @Test fun restartNeverResumesQueuedOrActiveDocuments() {
         val q = DocumentQueue()
         q.restore(listOf(job(1), job(2).copy(phase = QueuePhase.TRANSMITTING,

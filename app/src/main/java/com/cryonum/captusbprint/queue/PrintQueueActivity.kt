@@ -146,6 +146,7 @@ class PrintQueueActivity : Activity() {
                     text = (if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
                         getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
                     else phase(record.phase)) +
+                        record.etaText(c).let { if (it.isEmpty()) "" else "\n" + it } +
                         (record.failure?.let { "\n" + getString(R.string.queue_failure, failure(it)) } ?: "")
                     textSize = 13f
                     setTextColor(CaptUi.color(c, R.color.ui_muted))

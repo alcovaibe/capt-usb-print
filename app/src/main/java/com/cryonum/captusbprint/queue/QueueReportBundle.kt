@@ -57,7 +57,9 @@ internal object QueueReportBundle {
                     .put("format", r.format).put("phase", r.phase.name).put("sheets", r.sheets)
                     .put("confirmed", r.confirmed).put("failureClass", r.failure ?: JSONObject.NULL)
                     .put("usbStarted", r.usbStarted).put("cancelRequested", r.cancelRequested)
-                    .put("preparedPages", r.preparedPages).put("preparationTotal", r.preparationTotal)) }
+                    .put("preparedPages", r.preparedPages).put("preparationTotal", r.preparationTotal)
+                    .put("preparationEtaSeconds", r.preparationEtaSeconds ?: JSONObject.NULL)
+                    .put("totalEtaSeconds", r.totalEtaSeconds ?: JSONObject.NULL)) }
                 val header = JSONObject().put("schemaVersion", 1).put("reportType", "queue_bundle")
                     .put("appVersion", BuildConfig.VERSION_NAME).put("sourceRevision", BuildConfig.SOURCE_REVISION)
                     .put("generatedAtMillis", System.currentTimeMillis()).put("automaticRetry", false)

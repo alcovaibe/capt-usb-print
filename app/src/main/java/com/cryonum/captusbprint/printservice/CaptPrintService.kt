@@ -1,5 +1,7 @@
 package com.cryonum.captusbprint.printservice
 
+import com.cryonum.captusbprint.queue.etaText
+
 import android.os.Handler
 import android.os.Looper
 import android.print.PrintJobId
@@ -239,7 +241,7 @@ class CaptPrintService : PrintService() {
                 if (handle.job.isBlocked) handle.job.start()
                 handle.lastBlockReason = null
                 handle.job.setProgress(record.confirmed.toFloat() / record.sheets)
-                handle.job.setStatus(if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
+                handle.job.setStatus((if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
                     getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
                 else getString(when (record.phase) {
                     QueuePhase.QUEUED -> R.string.queue_queued
@@ -247,7 +249,7 @@ class CaptPrintService : PrintService() {
                     QueuePhase.WAITING_PRINTER -> R.string.queue_waiting_printer
                     QueuePhase.WAITING_CONFIRMATION -> R.string.queue_waiting_confirmation
                     else -> R.string.queue_transmitting
-                }))
+                })) + record.etaText(this).let { if (it.isEmpty()) "" else " · " + it })
             }
         }
         if (jobs.values.any { it.queueId != null }) scheduleDrain()

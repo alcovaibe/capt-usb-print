@@ -10,7 +10,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val phase: QueuePhase = QueuePhase.QUEUED, val confirmed: Int = 0,
     val usbStarted: Boolean = false, val cancelRequested: Boolean = false,
     val failure: String? = null, val ready: Boolean = true,
-    val preparedPages: Int = 0, val preparationTotal: Int = 0)
+    val preparedPages: Int = 0, val preparationTotal: Int = 0,
+    val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -57,7 +58,9 @@ internal class DocumentQueue {
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
-            usbStarted = old.usbStarted || usbStarted == true, failure = failure)
+            usbStarted = old.usbStarted || usbStarted == true, failure = failure,
+            preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
+            totalEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.totalEtaSeconds)
         records[at] = next
         if (phase.terminal || phase == QueuePhase.WAITING_PAPER) {
             if (active == id) active = null
@@ -90,13 +93,23 @@ internal class DocumentQueue {
         require(prepared >= old.preparedPages)
         return old.copy(preparedPages = prepared, preparationTotal = total).also { records[at] = it }
     }
+    @Synchronized fun estimate(id: Long, preparation: Long?, total: Long?): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        if (old.phase.terminal || old.phase == QueuePhase.WAITING_PAPER || old.cancelRequested) return old
+        require(preparation == null || preparation >= 0)
+        require(total == null || total >= 0)
+        return old.copy(preparationEtaSeconds = preparation, totalEtaSeconds = total).also { records[at] = it }
+    }
+
     @Synchronized fun cancel(id: Long) {
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)
         val old = records[at]
         if (old.phase.terminal) return
         if (old.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) update(id, QueuePhase.CANCELLED)
-        else records[at] = old.copy(cancelRequested = true)
+        else records[at] = old.copy(cancelRequested = true, preparationEtaSeconds = null, totalEtaSeconds = null)
     }
     @Synchronized fun resumeAfterInspection() {
         check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER }); paused = false
@@ -129,5 +142,26 @@ internal class DocumentQueue {
                 failure = "PROCESS_INTERRUPTED"))
         }
         paused = wasPaused || records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
+    }
+}
+
+/** A per-attempt estimate from completed units only; no wall-clock or guessed printer speed. */
+internal class QueueEta {
+    private var rasterMillis = 0L
+    private var rasterCount = 0
+    private var printMillis = 0L
+    private var printCount = 0
+    fun raster(ms: Long) { require(ms >= 0); rasterMillis += ms.coerceAtLeast(1); rasterCount++ }
+    fun printed(ms: Long) { require(ms >= 0); printMillis += ms.coerceAtLeast(1); printCount++ }
+    private fun remaining(ms: Long, count: Int, left: Int): Long? {
+        require(left >= 0)
+        if (left == 0) return 0
+        if (count < 2) return null
+        return kotlin.math.ceil(ms.toDouble() / count * left / 1000).toLong().coerceAtLeast(1)
+    }
+    fun estimate(rasterLeft: Int, sheetsLeft: Int): Pair<Long?, Long?> {
+        val prep = remaining(rasterMillis, rasterCount, rasterLeft)
+        val print = remaining(printMillis, printCount, sheetsLeft)
+        return prep to if (prep != null && print != null) prep + print else null
     }
 }
