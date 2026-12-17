@@ -53,12 +53,24 @@ internal object PrintQueueRuntime {
                             val deviceKey: String, val directory: File,
                             val systemMetadata: Map<String, Any?>? = null,
                             var prepared: Map<Int, StoredCaptPage>? = null,
+                            val batchLimit: Int = DocumentContinuation.PDF_BATCH_SHEETS,
                             val staged: Boolean = source?.overview?.format?.name == "PDF" &&
-                                (plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex),
+                                (plan.outputPageOrder.size > batchLimit || plan.manualDuplex),
                             var sourceDigest: String? = null,
                             val recoveredFrom: Long? = null)
     private fun root() = File(app.noBackupFilesDir, "print-queue").apply { mkdirs() }
     private fun history() = File(app.noBackupFilesDir, "print-history.json")
+    @Synchronized fun requestedBatchLimit(): Int = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getInt("batchLimit", 0).takeIf { it == 0 || it in DocumentContinuation.batchChoices } ?: 0
+    @Synchronized fun setRequestedBatchLimit(limit: Int) {
+        require(limit == 0 || limit in DocumentContinuation.batchChoices)
+        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putInt("batchLimit", limit).apply()
+    }
+    @Synchronized private fun newBatchLimit(): Int = DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
+        Runtime.getRuntime().maxMemory(), minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(),
+            root().usableSpace - HEADROOM).coerceAtLeast(0))
+    private fun restoredBatchLimit(json: JSONObject): Int =
+        json.optInt("batchLimit", DocumentContinuation.PDF_BATCH_SHEETS).also { check(it in DocumentContinuation.batchChoices) }
     private fun preservationMarker() = File(app.noBackupFilesDir, "print-history-preserve-spool.json")
     private var preserveUnknownSpool = false
     @Synchronized fun preservedUnknownBytes(): Long = if (preserveUnknownSpool) orphanBytes else 0L
@@ -181,9 +193,10 @@ internal object PrintQueueRuntime {
             it.name in setOf("resume.json", "resume.json.bak", "resume.json.new") }?.forEach {
             check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
         }
+        val batchLimit = restoredBatchLimit(json)
         return Work(null, plan, "", directory,
             systemMetadata = if (record.isSystemPrint) mapOf("restoredSystemJob" to true) else null,
-            staged = plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex,
+            batchLimit = batchLimit, staged = plan.outputPageOrder.size > batchLimit || plan.manualDuplex,
             sourceDigest = digest, recoveredFrom = record.recoveredFromId)
     }
 
@@ -194,7 +207,7 @@ internal object PrintQueueRuntime {
         check(file.isFile)
         work.sourceDigest = work.sourceDigest ?: sourceDigest(work, cancelled)
         atomicWrite(manualFile(work), mapOf("schemaVersion" to 1, "jobId" to id,
-            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
+            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest, "batchLimit" to work.batchLimit,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
             "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent,
@@ -293,7 +306,7 @@ internal object PrintQueueRuntime {
             // the link while the manifest is written and fsynced outside the monitor.
             copied = source.linkForRecovery(directory)
             val newWork = Work(copied, plan, device, directory,
-                sourceDigest = work.sourceDigest, recoveredFrom = id)
+                batchLimit = work.batchLimit, sourceDigest = work.sourceDigest, recoveredFrom = id)
             writeManualManifest(nextId, newWork) { false }
             val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
@@ -366,6 +379,7 @@ internal object PrintQueueRuntime {
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
         val staged = schema == 2 && json.getBoolean("staged")
+        val batchLimit = restoredBatchLimit(json)
         val sizes = json.getJSONObject("compressedBytes")
         val keys = sizes.keys().asSequence().map { key ->
             val page = key.toInt()
@@ -373,9 +387,9 @@ internal object PrintQueueRuntime {
             page
         }.toSet()
         val digest = if (staged) {
-            check(plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex)
-            check(keys.size <= DocumentContinuation.PDF_BATCH_SHEETS &&
-                keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true)))
+            check(plan.outputPageOrder.size > batchLimit || plan.manualDuplex)
+            check(keys.size <= batchLimit &&
+                keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true, batchLimit)))
             val source = File(directory, "source.bin")
             check(source.isFile && source.length() == json.getLong("sourceBytes") &&
                 source.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
@@ -387,7 +401,7 @@ internal object PrintQueueRuntime {
         val prepared = keys.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
         val metadata = if (record.isSystemPrint || json.optJSONObject("systemPrint") != null)
             mapOf("restoredPausedSystemJob" to true) else null
-        return Work(null, plan, "", directory, metadata, prepared, staged, digest)
+        return Work(null, plan, "", directory, metadata, prepared, batchLimit, staged, digest)
     }
     /** Hash the immutable private PDF only for an explicitly resumable paper pause. */
     private fun sourceDigest(work: Work, cancelled: () -> Boolean): String {
@@ -409,7 +423,7 @@ internal object PrintQueueRuntime {
 
     private fun writeWork(work: Work, confirmed: Int, resumeAllowed: Boolean) {
         atomicWrite(File(work.directory, "resume.json"), mapOf("schemaVersion" to if (work.staged) 2 else 1,
-            "staged" to work.staged,
+            "staged" to work.staged, "batchLimit" to work.batchLimit,
             "sourceBytes" to if (work.staged) File(work.directory, "source.bin").length() else null,
             "sourceSha256" to if (work.staged && resumeAllowed) requireNotNull(work.sourceDigest) else null,
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
@@ -508,7 +522,7 @@ internal object PrintQueueRuntime {
                 }
             }
             checkIntake()
-            val work = Work(copied, plan, deviceKey, directory)
+            val work = Work(copied, plan, deviceKey, directory, batchLimit = newBatchLimit())
             work.sourceDigest = sourceDigest(work) { checkIntake(); false }
             if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkIntake(); false }
             val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -576,7 +590,7 @@ internal object PrintQueueRuntime {
             val metadata = request.diagnostic() + mapOf("receivedPdfPages" to source!!.overview.pageCount,
                 "rangeMapping" to request.selection(source!!.overview.pageCount).mode,
                 "spoolPageNumbers" to plan.pageIndices.map { it + 1 })
-            val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata)
+            val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata, batchLimit = newBatchLimit())
             writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
             val actualBytes = ownedDirectory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
@@ -959,7 +973,7 @@ internal object PrintQueueRuntime {
                 var offset = base
                 var count = 0
                 while (offset < record.sheets) {
-                    val batch = DocumentContinuation.segment(work.plan, offset, true)
+                    val batch = DocumentContinuation.segment(work.plan, offset, true, work.batchLimit)
                     count += batch.distinct().count { offset != base || it !in cached }
                     offset += batch.size
                 }
@@ -998,7 +1012,7 @@ internal object PrintQueueRuntime {
                         (usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "usbAttemptStarted" to (attemptUsbStarted || phase == "USB_ATTEMPT_STARTED"),
                     "stagedPdf" to work.staged,
-                    "batchSheetLimit" to if (work.staged) DocumentContinuation.PDF_BATCH_SHEETS else record.sheets,
+                    "batchSheetLimit" to if (work.staged) work.batchLimit else record.sheets,
                     "segmentBase" to segmentBase, "segmentSheets" to segmentSheets,
                     "completedSegmentsThisAttempt" to completedSegments,
                     "previousSegmentPrintBytes" to previousSegmentPrintBytes,
@@ -1023,7 +1037,7 @@ internal object PrintQueueRuntime {
                     work.source = DocumentSession(file, overview)
                 }
                 while (true) {
-                    val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged)
+                    val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged, work.batchLimit)
                     segmentSheets = order.size
                     rasterLeft = remainingRasterTasks(segmentBase, work.prepared?.keys ?: emptySet())
                     attemptStage = "PREPARATION_PREFLIGHT"

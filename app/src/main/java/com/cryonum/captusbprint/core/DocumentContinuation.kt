@@ -3,12 +3,30 @@ package com.cryonum.captusbprint.core
 /** Physical output position, including collated copies; independent of source page numbers. */
 internal object DocumentContinuation {
     const val PDF_BATCH_SHEETS = 8
+    val batchChoices = setOf(1, 4, 8, 16)
+
+    /** Snapshot the resource-based limit when accepting a new job. It must not
+     * change after the job starts, otherwise recovery boundaries change. */
+    fun chooseBatchLimit(requested: Int, maxHeapBytes: Long, availableSpoolBytes: Long): Int {
+        require(requested == 0 || requested in batchChoices)
+        val mib = 1024L * 1024
+        val memoryLimit = when {
+            maxHeapBytes < 64 * mib -> 1
+            maxHeapBytes < 128 * mib -> 4
+            maxHeapBytes < 256 * mib -> 8
+            else -> 16
+        }
+        val diskLimit = batchChoices.filter { it * (12 * mib + 452) <= availableSpoolBytes }.maxOrNull() ?: 1
+        return minOf(if (requested == 0) 16 else requested, memoryLimit, diskLimit)
+    }
 
     /** Fixed output boundaries, including collated copies. After a manual
      * continuation finish the interrupted batch, not a new overlapping batch. */
-    fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean): List<Int> {
+    fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean,
+                batchLimit: Int = PDF_BATCH_SHEETS): List<Int> {
+        require(batchLimit in batchChoices)
         val remaining = remaining(plan, confirmed)
-        val limit = if (staged) PDF_BATCH_SHEETS - confirmed % PDF_BATCH_SHEETS else remaining.size
+        val limit = if (staged) batchLimit - confirmed % batchLimit else remaining.size
         val beforeTurn = plan.paperTurnAt?.takeIf { confirmed < it }?.minus(confirmed) ?: remaining.size
         return remaining.take(minOf(limit, beforeTurn))
     }

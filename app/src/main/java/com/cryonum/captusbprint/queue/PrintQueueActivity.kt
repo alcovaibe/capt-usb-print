@@ -49,6 +49,19 @@ class PrintQueueActivity : Activity() {
             setTextColor(CaptUi.color(this@PrintQueueActivity, R.color.ui_muted))
             setPadding(0, 0, 0, CaptUi.dp(this@PrintQueueActivity, 12))
         })
+        jobs.addView(Button(this).apply {
+            val current = PrintQueueRuntime.requestedBatchLimit()
+            text = getString(R.string.queue_batch_setting, if (current == 0) getString(R.string.queue_batch_auto) else current.toString())
+            setOnClickListener {
+                val choices = listOf(0, 1, 4, 8, 16)
+                val labels = choices.map { if (it == 0) getString(R.string.queue_batch_auto) else it.toString() }.toTypedArray()
+                AlertDialog.Builder(this@PrintQueueActivity).setTitle(R.string.queue_batch_title)
+                    .setSingleChoiceItems(labels, choices.indexOf(current)) { dialog, index ->
+                        PrintQueueRuntime.setRequestedBatchLimit(choices[index])
+                        dialog.dismiss(); render()
+                    }.setNegativeButton(android.R.string.cancel, null).show()
+            }
+        })
         val records = PrintQueueRuntime.snapshot()
         val preserved = PrintQueueRuntime.preservedUnknownBytes()
         if (preserved > 0) jobs.addView(TextView(this).apply {

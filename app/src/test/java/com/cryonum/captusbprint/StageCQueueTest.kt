@@ -21,6 +21,26 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun adaptiveBatchBoundariesAreStableAndRespectResourceCaps() {
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val mib = 1024L * 1024
+        assertEquals(1, c.chooseBatchLimit(0, 32*mib, 256*mib))
+        assertEquals(4, c.chooseBatchLimit(0, 96*mib, 256*mib))
+        assertEquals(16, c.chooseBatchLimit(0, 512*mib, 256*mib))
+        assertEquals(4, c.chooseBatchLimit(16, 512*mib, 60*mib))
+        assertEquals(1, c.chooseBatchLimit(1, 512*mib, 256*mib))
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 1)
+        for (limit in listOf(1,4,8,16)) {
+            var base = 0
+            val visited = mutableListOf<Int>()
+            while (base < 151) {
+                val group = c.segment(plan, base, true, limit)
+                assertTrue(group.size in 1..limit); visited.addAll(group); base += group.size
+            }
+            assertEquals((0..150).toList(), visited)
+        }
+        assertEquals(listOf(5,6,7), c.segment(plan, 5, true, 4))
+    }
     @Test fun unknownSpoolIsNotDisposableAfterHistoryLoss() {
         assertTrue(shouldPreserveUnknownSpool(true, true))
         assertFalse(shouldPreserveUnknownSpool(false, true))
