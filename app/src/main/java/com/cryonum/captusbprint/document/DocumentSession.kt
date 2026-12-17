@@ -252,38 +252,72 @@ class DocumentSession internal constructor(
         } catch (error: Throwable) { copy.delete(); throw error }
     }
 
-    /** General PDF/JPEG/PNG path. At most a bounded decoded image + a 64-row strip. */
+    /** Same private filesystem, same immutable inode, independent directory entry.
+     * No byte copy and no destructive rename of the only recoverable source.
+     * If hard links are unavailable, fail closed and keep the original document. */
+    internal fun linkForRecovery(directory: File): DocumentSession {
+        check(!closed && overview.format == DocumentFormat.PDF)
+        val link = File(directory, "source.bin")
+        check(!link.exists())
+        try {
+            android.system.Os.link(source.absolutePath, link.absolutePath)
+            check(link.length() == overview.copiedBytes)
+            return DocumentSession(link, overview, preparedPdfLayout)
+        } catch (error: Throwable) {
+            link.delete()
+            throw IllegalStateException("RECOVERY_LINK_FAILED", error)
+        }
+    }
+
+    /** General PDF/JPEG/PNG path. Bounded PDF render tiles, unchanged 64-row CAPT strips. */
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit) =
         forEachPrintBand(pageIndex, orientation, rotation, cancelled, consumer, false)
 
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit,
-        preservePdfLayout: Boolean) {
+        preservePdfLayout: Boolean,
+        pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
+        scalePercent: Int = 0) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
         require(!preserve || (overview.format == DocumentFormat.PDF && rotation == 0))
+        require(scalePercent == 0 || (!preserve && overview.format == DocumentFormat.PDF && scalePercent in 25..200))
         if (preparedPdfLayout != null) require(orientation == preparedPdfLayout.orientations[pageIndex])
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        require(pdfTileRows == 64 || pdfTileRows == 256)
+        // Four CAPT strips per PDF render on devices with adequate heap.
+        // Images and low-memory devices retain the original one-strip path.
+        val tileRows = if (overview.format == DocumentFormat.PDF) pdfTileRows else 64
         fun emit(width: Int, height: Int, draw: (Bitmap, Rect, Matrix) -> Unit) {
-            val bitmap = Bitmap.createBitmap(4960, 64, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(4960, tileRows, Bitmap.Config.ARGB_8888)
             val pixels = IntArray(4960 * 64)
             try {
                 var y = 0
                 while (y < 7016) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
-                    val lines = minOf(64, 7016 - y)
+                    val tileLines = minOf(tileRows, 7016 - y)
                     bitmap.eraseColor(Color.WHITE)
                     val matrix = Matrix().apply {
                         setValues(if (preserve) SystemPdfGeometry.matrix(width, height, orientation, y)
-                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y))
+                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y, scalePercent))
                     }
-                    draw(bitmap, Rect(0, 0, 4960, lines), matrix)
-                    bitmap.getPixels(pixels, 0, 4960, 0, 0, 4960, lines)
-                    consumer(y, MonochromeBands.packArgb(
-                        if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y, lines))
-                    y += lines
+                    val clip = if (scalePercent == 0) Rect(0, 0, 4960, tileLines) else {
+                        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
+                        Rect(inset, maxOf(0, inset-y), 4960-inset, minOf(tileLines, 7016-inset-y))
+                    }
+                    if (!clip.isEmpty) draw(bitmap, clip, matrix)
+                    var offset = 0
+                    while (offset < tileLines) {
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        val lines = minOf(64, tileLines - offset)
+                        bitmap.getPixels(pixels, 0, 4960, 0, offset, 4960, lines)
+                        consumer(y + offset, MonochromeBands.packArgb(
+                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines))
+                        offset += lines
+                    }
+                    y += tileLines
                 }
             } finally { bitmap.recycle() }
         }
@@ -323,13 +357,77 @@ class DocumentSession internal constructor(
         }
     }
 
+    /** Compose a portrait A4 sheet directly at 600 dpi, in bounded tiles.
+     * Each source page stays within its own cell; the incomplete last group is blank.
+     * No full ARGB sheet or intermediate PDF is allocated. */
+    fun forEachNUpBand(group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean,
+                      consumer: (Int, ByteArray) -> Unit) {
+        check(!closed && overview.format == DocumentFormat.PDF && preparedPdfLayout == null)
+        require(pagesPerSheet in setOf(2, 4, 8) && group.size in 1..pagesPerSheet &&
+            group.distinct().size == group.size && group.all { it in 0 until overview.pageCount })
+        val columns = if (pagesPerSheet == 2) 1 else 2
+        val rows = pagesPerSheet / columns
+        val tileRows = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64
+        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
+        val width = CaptTestPage.WIDTH
+        val height = CaptTestPage.HEIGHT
+        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
+            descriptor.close(); throw error
+        }
+        renderer.use { pdf ->
+            val tile = Bitmap.createBitmap(width, tileRows, Bitmap.Config.ARGB_8888)
+            val pixels = IntArray(width * 64)
+            try {
+                for (y in 0 until height step tileRows) {
+                    if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                    val lines = minOf(tileRows, height - y)
+                    tile.eraseColor(Color.WHITE)
+                    group.forEachIndexed { index, sourceIndex ->
+                        val column = index % columns
+                        val row = index / columns
+                        val left = inset + (width - 2 * inset) * column / columns + 24
+                        val right = inset + (width - 2 * inset) * (column + 1) / columns - 24
+                        val top = inset + (height - 2 * inset) * row / rows + 24
+                        val bottom = inset + (height - 2 * inset) * (row + 1) / rows - 24
+                        if (bottom <= y || top >= y + lines) return@forEachIndexed
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        pdf.openPage(sourceIndex).use { page ->
+                            val factor = minOf((right-left).toFloat() / page.width, (bottom-top).toFloat() / page.height)
+                            val w = page.width * factor
+                            val h = page.height * factor
+                            val x = (left + right - w) / 2f
+                            val t = (top + bottom - h) / 2f - y
+                            val matrix = sourceToDestination(page.width, page.height, RectF(x, t, x+w, t+h), 0)
+                            page.render(tile, Rect(left, maxOf(0, top-y), right, minOf(lines, bottom-y)),
+                                matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                        }
+                    }
+                    for (offset in 0 until lines step 64) {
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        val bandLines = minOf(64, lines-offset)
+                        tile.getPixels(pixels, 0, width, 0, offset, width, bandLines)
+                        consumer(y+offset, MonochromeBands.packArgb(
+                            if (bandLines == 64) pixels else pixels.copyOf(width*bandLines),
+                            width, y+offset, bandLines))
+                    }
+                }
+            } finally { tile.recycle() }
+        }
+    }
+
     /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
-        cancelled: () -> Boolean): Bitmap {
+        cancelled: () -> Boolean): Bitmap =
+        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled)
+
+    fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
+        group: List<Int>, pagesPerSheet: Int, scalePercent: Int, cancelled: () -> Boolean): Bitmap {
         val raw = ByteArray(620 * 7016)
-        forEachPrintBand(pageIndex, orientation, rotation, cancelled) { y, band ->
-            band.copyInto(raw, y * 620)
-        }
+        val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
+        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept)
+        else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
+            preservePdfLayout = preparedPdfLayout != null, scalePercent = scalePercent)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016

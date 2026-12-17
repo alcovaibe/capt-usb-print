@@ -19,7 +19,6 @@ import com.cryonum.captusbprint.core.CaptPageCounters
 import com.cryonum.captusbprint.core.DocumentPageProgress
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.core.CaptPrinterInfoParser
-import java.util.Locale
 import com.cryonum.captusbprint.document.PreparedCaptPage
 import com.cryonum.captusbprint.document.OfflinePdfHiscoaPreparation
 
@@ -65,7 +64,7 @@ internal object CaptDocumentPrintEngine {
             now = { SystemClock.elapsedRealtime() },
             pause = { Thread.sleep(it) }, protocol = protocol
         )
-        if (result.outcome == "unknown_after_print_command")
+        if (result.outcome == "unknown_after_print_command" || result.failureCode == "PRINTER_CLEAR_REQUIRED")
             runCatching { CaptPrinterStateStore.requireClear(context, "UNCERTAIN_PRINT_ATTEMPT") }
                 .onFailure { protocol.event("LEDGER_WRITE_FAILED", mapOf("failureClass" to it.javaClass.simpleName)) }
         return result.copy(protocolDiagnostics = protocol.snapshot())
@@ -95,6 +94,8 @@ internal object CaptDocumentPrintEngine {
         var cleaned = false
         var pageAnnounced = false
         var paperBoundaryKnown = false
+        var cleanupFailureCode: String? = null
+        var primaryFailureStage: String? = null
         val trace = ArrayList<String>()
 
         fun note(message: String) {
@@ -105,9 +106,7 @@ internal object CaptDocumentPrintEngine {
             check(!Thread.currentThread().isInterrupted) { "Worker interrupted; connection state uncertain" }
             if (!cleanupMode && cancelled()) throw CaptPrintCancelled()
         }
-        fun hex(raw: ByteArray): String = raw.joinToString(" ") {
-            String.format(Locale.ROOT, "%02X", it.toInt() and 0xff)
-        }
+        fun hex(raw: ByteArray): String = CaptProtocolTrace.hex(raw)
 
         try {
             // Every sheet was bounded and compressed by the caller BEFORE USB.
@@ -291,8 +290,18 @@ internal object CaptDocumentPrintEngine {
                     stage = "DOCUMENT_COUNTER_CONFIRMED"
                     note("$totalPages document sheets confirmed by CAPT counters; one job released; owner must check paper")
                 } catch (stop: Throwable) {
-                    if (stop is CaptPaperOut) paperBoundaryKnown = !pageAnnounced ||
-                        CaptPrinterRecovery.canResumeAfter(stop.status, confirmedPages ?: 0)
+                    primaryFailureStage = stage
+                    if (stop is CaptPaperOut) {
+                        paperBoundaryKnown = !pageAnnounced ||
+                            CaptPrinterRecovery.canResumeAfter(stop.status, confirmedPages ?: 0)
+                        protocol.event("PAPER_OUT_OBSERVED", mapOf(
+                            "failureStage" to primaryFailureStage, "confirmedPages" to confirmedPages,
+                            "paperBoundaryKnown" to paperBoundaryKnown,
+                            "auxiliaryByte" to stop.status.auxiliaryByte,
+                            "pageDecoding" to stop.status.pageDecoding, "pagePrinting" to stop.status.pagePrinting,
+                            "pageOut" to stop.status.pageOut, "pageCompleted" to stop.status.pageCompleted,
+                            "pageReceived" to stop.status.pageReceived))
+                    }
                     val softStop = stop is CaptPrintCancelled || stop is CaptPaperOut ||
                         (stop is java.util.concurrent.CancellationException && cancelled())
                     if (softStop && wireAligned && !Thread.currentThread().isInterrupted) {
@@ -301,6 +310,29 @@ internal object CaptDocumentPrintEngine {
                         try {
                             val id = ownedJob
                             if (id != null) {
+                                // 2026-12-17: paper-out with Aux.PAPER_DELIVERY set, followed
+                                // by an accepted ABORT and a missing ReleaseUnit reply.
+                                // Do not issue state-changing cleanup while delivery is active.
+                                if (stop is CaptPaperOut && (stop.status.auxiliaryByte and 0x04) != 0) {
+                                    stage = "WAITING_DELIVERY_BEFORE_CLEANUP"
+                                    val deadline = now() + WAIT_READY_MS
+                                    var samples = 0
+                                    var settled = stop.status
+                                    while ((settled.auxiliaryByte and 0x04) != 0 &&
+                                        now() < deadline && samples++ < 126) {
+                                        pause(120)
+                                        settled = state()
+                                        if (settled.engineFlags != 0 ||
+                                            (settled.engineCommunicationByte and 0xbf) != 0)
+                                            throw com.cryonum.captusbprint.core.CaptRecoveryFailure("PRINTER_STATUS")
+                                    }
+                                    if ((settled.auxiliaryByte and 0x04) != 0)
+                                        throw com.cryonum.captusbprint.core.CaptRecoveryFailure("PAPER_DELIVERY_UNSETTLED")
+                                    // A later status may establish the boundary, but only
+                                    // while the same paper-out signature and counters agree.
+                                    paperBoundaryKnown = CaptPrinterRecovery.canResumeAfter(settled, confirmedPages ?: 0)
+                                    stage = "CANCELLING_JOB"
+                                }
                                 if (confirmedPages == totalPages) {
                                     if (protocol.snapshot()["endAcknowledged"] != true)
                                         query(CaptJobProtocol.SET_JOB_INFO2,
@@ -322,8 +354,18 @@ internal object CaptDocumentPrintEngine {
                             cleaned = true
                             protocol.event("OWNED_JOB_CLEANED", mapOf("paperOut" to (stop is CaptPaperOut)))
                         } catch (cleanup: Throwable) {
-                            protocol.event("CLEANUP_FAILED", mapOf("type" to cleanup.javaClass.simpleName))
-                            note("Cancellation/clear not acknowledged; no guessed release or replay")
+                            cleanupFailureCode = when (cleanup) {
+                                is CaptReplyReadFailure -> "CAPT_TRANSPORT_INVALID"
+                                is CaptCommandAckFailure -> "CAPT_COMMAND_REJECTED"
+                                is com.cryonum.captusbprint.core.CaptRecoveryFailure -> cleanup.code
+                                is java.io.IOException -> "CAPT_TRANSPORT_INVALID"
+                                else -> "CLEAR_NOT_CONFIRMED"
+                            }
+                            protocol.event("CLEANUP_FAILED", mapOf("failureCode" to cleanupFailureCode,
+                                "primaryStage" to primaryFailureStage,
+                                "abortAcknowledged" to protocol.snapshot()["abortAcknowledged"],
+                                "releaseAcknowledged" to protocol.snapshot()["releaseAcknowledged"]))
+                            note("Cancellation/clear not acknowledged: $cleanupFailureCode; no guessed release or replay")
                         }
                     }
                     throw stop
@@ -338,14 +380,33 @@ internal object CaptDocumentPrintEngine {
             )
         } catch (error: Throwable) {
             val uncertain = sideEffectsStarted || bytesSent > 0L
+            // A proven rejected-sheet boundary plus an acknowledged ABORT can be
+            // retained even if ReleaseUnit's response is missing. The queue's
+            // explicit Continue action MUST perform a fresh verified clear first.
+            val deferredPaperClear = error is CaptPaperOut && paperBoundaryKnown && !cleaned &&
+                cleanupFailureCode == "CAPT_TRANSPORT_INVALID" &&
+                protocol.snapshot()["abortAcknowledged"] == true &&
+                protocol.snapshot()["releaseAcknowledged"] != true
             val outcome = when {
-                error is CaptPaperOut && cleaned && paperBoundaryKnown -> "waiting_for_paper"
+                error is CaptPaperOut && !cancelled() && paperBoundaryKnown &&
+                    (cleaned || deferredPaperClear) -> "waiting_for_paper"
                 (error is CaptPrintCancelled || error is java.util.concurrent.CancellationException) &&
                     (cleaned || !uncertain) -> "cancelled"
                 uncertain -> "unknown_after_print_command"
                 else -> "failed_before_print_commands"
             }
-            note("Stopped at $stage: ${error.javaClass.simpleName}: ${error.message ?: "no details"}; no automatic retry or recovery")
+            val primaryCode = when (error) {
+                is CaptPaperOut -> "PAPER_OUT"
+                is CaptPrintCancelled, is java.util.concurrent.CancellationException -> "CANCELLED"
+                is CaptPreflightFailure -> error.code
+                is CaptCommandAckFailure -> "CAPT_COMMAND_REJECTED"
+                is CaptReplyReadFailure, is java.io.IOException -> "CAPT_TRANSPORT_INVALID"
+                else -> "PRINTER_ERROR"
+            }
+            protocol.event("PRINT_STOPPED", mapOf("primaryFailureCode" to primaryCode,
+                "primaryStage" to (primaryFailureStage ?: stage), "cleanupFailureCode" to cleanupFailureCode,
+                "paperBoundaryKnown" to paperBoundaryKnown, "deferredPaperClear" to deferredPaperClear))
+            note("Stopped at ${primaryFailureStage ?: stage}: $primaryCode; cleanup=$cleanupFailureCode; no automatic retry or recovery")
             return CaptTestPrintResult(
                 outcome,
                 if (outcome == "waiting_for_paper") "Бумага закончилась. Отправка остановлена; подтверждено ${confirmedPages ?: 0} лист(а). Загрузите бумагу."

@@ -107,14 +107,28 @@ class StageDPrintSmoke : Instrumentation() {
             }
             val directCancelled = directJob()
             PrintQueueRuntime.stopServiceJobs(directOnly = true)
-            check(PrintQueueRuntime.snapshot().first { it.id == directCancelled }.phase == QueuePhase.CANCELLED)
-            check(PrintQueueRuntime.snapshot().first { it.id == id }.phase == QueuePhase.QUEUED && owned.exists())
+            check(PrintQueueRuntime.snapshot().first { it.id == directCancelled }.phase == QueuePhase.CANCELLED) {
+                "Explicit direct cancellation did not yield CANCELLED"
+            }
+            check(!PrintQueueRuntime.owns(directCancelled)) { "Unstarted explicitly cancelled source retained" }
+            check(PrintQueueRuntime.snapshot().first { it.id == id }.phase == QueuePhase.QUEUED && owned.exists()) {
+                "Direct cancellation disturbed the independent system PDF"
+            }
             val directFailed = directJob()
             PrintQueueRuntime.serviceFailure(directOnly = true)
-            check(PrintQueueRuntime.snapshot().first { it.id == directFailed }.phase == QueuePhase.ERROR)
-            check(PrintQueueRuntime.snapshot().first { it.id == id }.phase == QueuePhase.QUEUED && owned.exists())
+            check(PrintQueueRuntime.snapshot().first { it.id == directFailed }.let {
+                it.phase == QueuePhase.ERROR && it.failure == "SERVICE_INTERRUPTED"
+            }) { "Unexpected direct service failure did not yield recoverable ERROR" }
+            check(PrintQueueRuntime.canRecover(directFailed)) { "Unexpected failure lost the private PDF" }
+            check(PrintQueueRuntime.snapshot().first { it.id == id }.phase == QueuePhase.QUEUED && owned.exists()) {
+                "Direct failure disturbed the independent system PDF"
+            }
+            PrintQueueRuntime.discardRecovery(directFailed)
             PrintQueueRuntime.cancel(id)
             check(!owned.exists())
+            // The test operator has inspected the empty queue. Clear the pause
+            // explicitly before subsequent independent emulator scenarios.
+            PrintQueueRuntime.resumeAfterInspection()
             val before = File(context.noBackupFilesDir,"print-queue").listFiles()?.size ?: 0
             try {
                 PrintQueueRuntime.enqueueSystem(context,
@@ -181,7 +195,7 @@ class StageDPrintSmoke : Instrumentation() {
             result.putString("stream","CAPT_STAGE_D_SYSTEM_SMOKE_PASSED")
             resultCode = Activity.RESULT_OK
         } catch (error: Throwable) {
-            result.putString("stream","CAPT_STAGE_D_SYSTEM_SMOKE_FAILED: ${error.javaClass.simpleName}: ${error.message}")
+            result.putString("stream","CAPT_STAGE_D_SYSTEM_SMOKE_FAILED: ${error.stackTraceToString()}")
         } finally {
             runCatching {
                 uiAutomation.injectInputEvent(KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_BACK),true)

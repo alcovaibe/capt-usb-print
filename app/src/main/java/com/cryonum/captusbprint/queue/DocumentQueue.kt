@@ -9,7 +9,13 @@ internal enum class QueuePhase {
 internal data class QueueRecord(val id: Long, val format: String, val sheets: Int,
     val phase: QueuePhase = QueuePhase.QUEUED, val confirmed: Int = 0,
     val usbStarted: Boolean = false, val cancelRequested: Boolean = false,
-    val failure: String? = null, val ready: Boolean = true)
+    val failure: String? = null, val ready: Boolean = true,
+    val preparedPages: Int = 0, val preparationTotal: Int = 0,
+    val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
+    val nextSourcePage: Int? = null, val nextCopy: Int? = null,
+    val submissionId: String? = null, val documentName: String? = null,
+    val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
+    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -21,9 +27,48 @@ internal class DocumentQueue {
     @Synchronized fun add(record: QueueRecord) {
         require(record.id > 0 && record.sheets in 1..2000)
         check(records.none { it.id == record.id })
+        check(record.submissionId == null || records.none { it.submissionId == record.submissionId }) {
+            "DUPLICATE_SUBMISSION"
+        }
         check(records.count { !it.phase.terminal } < 4) { "Queue full" }
         records.add(record)
-        while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal }.also { check(it >= 0) })
+        while (records.size > 50) records.removeAt(records.indexOfFirst {
+            it.phase.terminal && it.id != record.recoveredFromId
+        }.also { check(it >= 0) })
+    }
+    /** Publish the child and consume its parent in the same queue snapshot. */
+    @Synchronized fun addRecovery(parentId: Long, child: QueueRecord) {
+        val parent = records.single { it.id == parentId }
+        check(parent.phase.terminal && parent.recoveryChildId == null)
+        check(child.recoveredFromId == parentId && child.id != parentId)
+        check(records.none { it.recoveredFromId == parentId })
+        addPriority(child)
+        val at = records.indexOfFirst { it.id == parentId }
+        check(at >= 0)
+        records[at] = records[at].copy(recoveryChildId = child.id)
+    }
+    @Synchronized fun addPriority(record: QueueRecord) {
+        check(active == null)
+        add(record)
+        records.removeAt(records.indexOfFirst { it.id == record.id })
+        records.add(0, record)
+    }
+    /** Reorder unstarted, activated jobs only; an active/parked job is never displaced. */
+    @Synchronized fun moveWaiting(id: Long, delta: Int): Boolean {
+        require(delta == -1 || delta == 1)
+        val eligible = records.indices.filter { index ->
+            val item = records[index]
+            item.phase == QueuePhase.QUEUED && item.ready && !item.usbStarted && item.confirmed == 0
+        }
+        val from = eligible.indexOfFirst { records[it].id == id }
+        if (from < 0 || from + delta !in eligible.indices) return false
+        java.util.Collections.swap(records, eligible[from], eligible[from + delta])
+        return true
+    }
+    @Synchronized fun activateAll(ids: List<Long>) {
+        require(ids.isNotEmpty() && ids.distinct().size == ids.size)
+        check(ids.all { id -> records.any { it.id == id && it.phase == QueuePhase.QUEUED && !it.ready } })
+        ids.forEach { activate(it) }
     }
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
@@ -44,8 +89,8 @@ internal class DocumentQueue {
         check(!old.phase.terminal)
         val allowed = when (old.phase) {
             QueuePhase.QUEUED -> setOf(QueuePhase.PREPARING, QueuePhase.CANCELLED, QueuePhase.ERROR)
-            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR)
-            QueuePhase.WAITING_PRINTER -> setOf(QueuePhase.TRANSMITTING, QueuePhase.CANCELLED, QueuePhase.ERROR)
+            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
+            QueuePhase.WAITING_PRINTER -> setOf(QueuePhase.TRANSMITTING, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.TRANSMITTING -> setOf(QueuePhase.WAITING_CONFIRMATION, QueuePhase.WAITING_PAPER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.WAITING_CONFIRMATION -> setOf(QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION,
                 QueuePhase.COUNTER_CONFIRMED, QueuePhase.WAITING_PAPER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
@@ -56,7 +101,9 @@ internal class DocumentQueue {
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
-            usbStarted = old.usbStarted || usbStarted == true, failure = failure)
+            usbStarted = old.usbStarted || usbStarted == true, failure = failure,
+            preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
+            totalEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.totalEtaSeconds)
         records[at] = next
         if (phase.terminal || phase == QueuePhase.WAITING_PAPER) {
             if (active == id) active = null
@@ -65,16 +112,84 @@ internal class DocumentQueue {
         }
         return next
     }
+    /** Keep FIFO ownership across a fully confirmed, acknowledged CAPT segment.
+     * No transition through QUEUED and no automatic restart after process death. */
+    @Synchronized fun nextSegment(id: Long, confirmed: Int): QueueRecord {
+        check(active == id)
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted)
+        check(!old.cancelRequested)
+        require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
+        return old.copy(phase = QueuePhase.PREPARING, failure = null).also { records[at] = it }
+    }
+
+    /** Park only after an acknowledged batch, preserving the physical offset. */
+    @Synchronized fun parkSegment(id: Long, confirmed: Int, paperTurn: Boolean = false): QueueRecord {
+        check(paused && active == id)
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted && !old.cancelRequested)
+        require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
+        val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null,
+            duplexAwaitingTurn = paperTurn)
+        records.removeAt(at); records.add(0, parked); active = null
+        return parked
+    }
+
+    /** Preparation counts distinct source pages, never physically confirmed sheets. */
+    @Synchronized fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.PREPARING)
+        require(total in 1..old.sheets && prepared in 0..total)
+        require(old.preparationTotal == 0 || old.preparationTotal == total)
+        require(prepared >= old.preparedPages)
+        return old.copy(preparedPages = prepared, preparationTotal = total).also { records[at] = it }
+    }
+    @Synchronized fun position(id: Long, sourcePage: Int?, copy: Int?): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        return old.copy(nextSourcePage = sourcePage, nextCopy = copy).also { records[at] = it }
+    }
+
+    @Synchronized fun estimate(id: Long, preparation: Long?, total: Long?): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        if (old.phase.terminal || old.phase == QueuePhase.WAITING_PAPER || old.cancelRequested) return old
+        require(preparation == null || preparation >= 0)
+        require(total == null || total >= 0)
+        return old.copy(preparationEtaSeconds = preparation, totalEtaSeconds = total).also { records[at] = it }
+    }
+
+    @Synchronized fun interruptIdle(id: Long) {
+        val old = records.single { it.id == id }
+        check(old.phase == QueuePhase.QUEUED || old.phase == QueuePhase.WAITING_PAPER)
+        // No worker owns an idle record; the last known physical boundary survives.
+        val at = records.indexOfFirst { it.id == id }
+        records[at] = old.copy(phase = if (old.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
+            failure = "SERVICE_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null)
+        paused = true
+    }
     @Synchronized fun cancel(id: Long) {
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)
         val old = records[at]
         if (old.phase.terminal) return
         if (old.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) update(id, QueuePhase.CANCELLED)
-        else records[at] = old.copy(cancelRequested = true)
+        else records[at] = old.copy(cancelRequested = true, preparationEtaSeconds = null, totalEtaSeconds = null)
     }
-    @Synchronized fun resumeAfterInspection() {
-        check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER }); paused = false
+    @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
+        check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER })
+        val turning = records.indices.filter { records[it].phase == QueuePhase.QUEUED && records[it].duplexAwaitingTurn }
+        check(turning.isEmpty() || turned) { "PAPER_TURN_REQUIRED" }
+        turning.forEach { records[it] = records[it].copy(duplexAwaitingTurn = false) }
+        paused = false
     }
     @Synchronized fun pauseForPrinter() { paused = true }
     @Synchronized fun resumePaper(id: Long) {
@@ -88,21 +203,104 @@ internal class DocumentQueue {
         records.add(0, old.copy(phase = QueuePhase.QUEUED, cancelRequested = false, failure = null, ready = true))
         paused = false
     }
+    @Synchronized fun clearHistory(retain: Set<Long>) {
+        records.removeAll { it.phase.terminal && it.id !in retain }
+    }
     @Synchronized fun clearTerminal() {
         check(active == null && records.all { it.phase.terminal })
         records.clear(); paused = false
     }
-    @Synchronized fun restore(old: List<QueueRecord>, wasPaused: Boolean = false, resumable: Set<Long> = emptySet()) {
+    @Synchronized fun restore(old: List<QueueRecord>, wasPaused: Boolean = false, resumable: Set<Long> = emptySet(),
+                              publishedQueued: Set<Long> = emptySet()) {
         check(records.isEmpty() && active == null)
         val bounded = old.takeLast(50)
         require(bounded.map { it.id }.distinct().size == bounded.size)
         bounded.forEach { require(it.id in 1 until Long.MAX_VALUE && it.sheets in 1..2000 && it.confirmed in 0..it.sheets) }
         bounded.forEach { require(it.phase != QueuePhase.COUNTER_CONFIRMED || it.confirmed == it.sheets) }
         bounded.forEach { record ->
-            records.add(if (record.phase.terminal || (record.phase == QueuePhase.WAITING_PAPER && record.id in resumable)) record else record.copy(
+            records.add(if (record.phase.terminal || (record.phase == QueuePhase.WAITING_PAPER && record.id in resumable) ||
+                (record.phase == QueuePhase.QUEUED && record.ready && record.id in publishedQueued)) record.copy(
+                    preparationEtaSeconds = null, totalEtaSeconds = null) else record.copy(
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
-                failure = "PROCESS_INTERRUPTED"))
+                failure = "PROCESS_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null))
         }
-        paused = wasPaused || records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
+        paused = wasPaused || publishedQueued.isNotEmpty() ||
+            records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
+    }
+}
+
+/** A per-attempt estimate from completed units only; no wall-clock or guessed printer speed. */
+internal class QueueEta {
+    private var rasterMillis = 0L
+    private var rasterCount = 0
+    private var printMillis = 0L
+    private var printCount = 0
+    fun raster(ms: Long) { require(ms >= 0); rasterMillis += ms.coerceAtLeast(1); rasterCount++ }
+    fun printed(ms: Long) { require(ms >= 0); printMillis += ms.coerceAtLeast(1); printCount++ }
+    private fun remaining(ms: Long, count: Int, left: Int): Long? {
+        require(left >= 0)
+        if (left == 0) return 0
+        if (count < 2) return null
+        return kotlin.math.ceil(ms.toDouble() / count * left / 1000).toLong().coerceAtLeast(1)
+    }
+    fun estimate(rasterLeft: Int, sheetsLeft: Int): Pair<Long?, Long?> {
+        val prep = remaining(rasterMillis, rasterCount, rasterLeft)
+        val print = remaining(printMillis, printCount, sheetsLeft)
+        return prep to if (prep != null && print != null) prep + print else null
+    }
+}
+
+/** Local-only display label; never part of report or submission identity. */
+internal fun safeDocumentName(name: String?): String? = name?.substringAfterLast('/')?.substringAfterLast('\\')
+    ?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
+    ?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+
+/** Compare immutable print intent, never a document name or approximate page count. */
+internal fun samePrintIntent(digest: String, plan: com.cryonum.captusbprint.core.JobSpecification,
+    otherDigest: String?, otherPlan: com.cryonum.captusbprint.core.JobSpecification): Boolean =
+    digest == otherDigest && plan == otherPlan
+
+/** Pin a USB device address for this drain attempt; a new address requires explicit recovery. */
+internal class QueueConnectionGuard {
+    private var first: String? = null
+    fun observe(key: String): String {
+        check(first == null || first == key) { "USB_DEVICE_CHANGED" }
+        first = key
+        return key
+    }
+}
+
+/** All calls are under the runtime monitor. Deletion waits for the last owner. */
+internal class QueueFileLeases {
+    private val owned = HashSet<Long>()
+    private val pending = HashSet<Long>()
+    fun acquire(id: Long) { check(owned.add(id)) }
+    fun held(id: Long) = id in owned
+    fun ids(): Set<Long> = owned.toSet()
+    fun requestDelete(id: Long): Boolean {
+        if (id !in owned) return true
+        pending.add(id)
+        return false
+    }
+    fun release(id: Long): Boolean {
+        check(owned.remove(id))
+        return pending.remove(id)
+    }
+}
+
+/** Count reservations as occupied queue slots until their held record is published. */
+internal fun hasQueueAdmission(live: Int, pending: Int, limit: Int = 4): Boolean {
+    require(live >= 0 && pending >= 0 && limit > 0)
+    return live.toLong() + pending < limit
+}
+
+/** Best-effort filename-shaped URI hint; never a provider call, format decision,
+ * raw URI, or opaque document ID. A missing hint uses the normal format/job label. */
+internal fun documentNameHint(segment: String?): String? {
+    val name = safeDocumentName(segment?.substringAfterLast(':')) ?: return null
+    if (name.substringBeforeLast('.', "").isBlank()) return null
+    return name.takeIf {
+        it.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in
+            setOf("pdf", "jpg", "jpeg", "png", "doc", "docx", "xls", "xlsx")
     }
 }

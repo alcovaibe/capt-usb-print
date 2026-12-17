@@ -21,6 +21,146 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun optionalDocumentNameHintNeverNeedsProviderMetadataOrOpaqueId() {
+        assertEquals("report.pdf", documentNameHint("primary:Download/report.pdf"))
+        assertEquals("word.DOCX", documentNameHint("word.DOCX"))
+        assertEquals("scan.png", documentNameHint("raw:/storage/emulated/0/scan.png"))
+        assertNull(documentNameHint("msf:12345"))
+        assertNull(documentNameHint("opaque-token"))
+        assertNull(documentNameHint(null))
+        assertNull(documentNameHint(".pdf"))
+        assertEquals("word.docx", documentNameHint("word\u202e.docx"))
+    }
+    @Test fun multiFileHandoffIsAtomicAndNeverMergesDocuments() {
+        val q = DocumentQueue()
+        for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, ready = false))
+        assertThrows(IllegalStateException::class.java) { q.activateAll(listOf(1L, 99L)) }
+        assertNull(q.next())
+        q.activateAll(listOf(1L, 2L, 3L, 4L))
+        assertEquals(4, q.snapshot().size)
+        assertEquals(listOf(151, 151, 151, 151), q.snapshot().map { it.sheets })
+        assertEquals(1L, q.next()!!.id)
+    }
+    @Test fun identicalBytesAndPrintParametersAreRequiredForContentDuplicate() {
+        val a = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 1)
+        val b = com.cryonum.captusbprint.core.JobSpecification.create(151, "1-151", 1)
+        assertTrue(samePrintIntent("hash", a, "hash", b))
+        assertFalse(samePrintIntent("hash", a, "other", b))
+        assertFalse(samePrintIntent("hash", a, "hash",
+            com.cryonum.captusbprint.core.JobSpecification.create(151, "", 2)))
+        assertFalse(samePrintIntent("hash", a, "hash", b.remainingAfterManualCheck(30)))
+    }
+    @Test fun repeatedSubmissionIsRejectedButFourIndependentJobsStaySeparate() {
+        val q = DocumentQueue()
+        for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, submissionId = "request-$i"))
+        assertEquals(listOf(151, 151, 151, 151), q.snapshot().map { it.sheets })
+        assertEquals(4, q.snapshot().map { it.id }.distinct().size)
+        val duplicate = DocumentQueue()
+        duplicate.add(QueueRecord(1, "PDF", 151, submissionId = "same"))
+        assertThrows(IllegalStateException::class.java) {
+            duplicate.add(QueueRecord(2, "PDF", 151, submissionId = "same"))
+        }
+        assertEquals(1, duplicate.snapshot().size)
+    }
+    @Test fun recoveryParentIsConsumedExactlyOnceAcrossRestore() {
+        val q = DocumentQueue(); q.add(job(1)); q.cancel(1)
+        q.addRecovery(1, job(2).copy(recoveredFromId = 1))
+        assertEquals(2L, q.snapshot().single { it.id == 1L }.recoveryChildId)
+        val restored = DocumentQueue(); restored.restore(q.snapshot())
+        assertThrows(IllegalStateException::class.java) {
+            restored.addRecovery(1, job(3).copy(recoveredFromId = 1))
+        }
+        assertEquals(2, restored.snapshot().size)
+    }
+    @Test fun manualRecoveryGetsPriorityWithoutMergingOrDiscardingQueuedJobs() {
+        val q = DocumentQueue()
+        q.add(job(1)); q.add(job(2)); q.pauseForPrinter()
+        q.addPriority(job(3))
+        q.resumeAfterInspection()
+        assertEquals(3L, q.next()!!.id)
+        assertEquals(setOf(1L, 2L), q.snapshot().filter { it.phase == QueuePhase.QUEUED }.map { it.id }.toSet())
+    }
+    @Test fun pauseAtAcknowledgedBoundaryKeepsOriginalOffsetAndOwnerOrder() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.next()
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        q.pauseForPrinter()
+        assertEquals(QueuePhase.QUEUED, q.parkSegment(1, 8).phase)
+        assertNull(q.next())
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+        assertEquals(8, q.snapshot().first().confirmed)
+    }
+    @Test fun reorderWaitingNeverDisplacesActiveOrPartiallyPrintedOwner() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
+        q.next()
+        assertFalse(q.moveWaiting(1, 1))
+        assertTrue(q.moveWaiting(3, -1))
+        assertEquals(listOf(1L, 3L, 2L), q.snapshot().map { it.id })
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        q.pauseForPrinter(); q.parkSegment(1, 8)
+        assertFalse(q.moveWaiting(1, 1))
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+    }
+    @Test fun interruptedIdleJobPreservesConfirmedBoundaryAndPauses() {
+        val q = DocumentQueue(); q.add(job(1).copy(confirmed = 8, usbStarted = true))
+        q.interruptIdle(1)
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, q.snapshot().single().phase)
+        assertEquals(8, q.snapshot().single().confirmed)
+        assertEquals("SERVICE_INTERRUPTED", q.snapshot().single().failure)
+        assertNull(q.next())
+    }
+    @Test fun bootRestoresOnlyPublishedVerifiedManifestJobsAndRequiresExplicitResume() {
+        val q = DocumentQueue()
+        q.restore(listOf(job(1).copy(confirmed = 8, usbStarted = true),
+            job(2).copy(ready = false), job(3)), publishedQueued = setOf(1L, 2L, 3L))
+        assertEquals(QueuePhase.QUEUED, q.snapshot()[0].phase)
+        assertEquals(QueuePhase.ERROR, q.snapshot()[1].phase)
+        assertNull(q.next())
+        q.resumeAfterInspection()
+        assertEquals(1L, q.next()!!.id)
+        assertEquals(8, q.snapshot()[0].confirmed)
+    }
+    @Test fun usbReconnectCannotSilentlySwitchDeviceWithinAttempt() {
+        val guard = QueueConnectionGuard()
+        assertEquals("usb-1", guard.observe("usb-1"))
+        assertEquals("usb-1", guard.observe("usb-1"))
+        val failure = assertThrows(IllegalStateException::class.java) { guard.observe("usb-2") }
+        assertEquals("USB_DEVICE_CHANGED", failure.message)
+        assertEquals("usb-2", QueueConnectionGuard().observe("usb-2"))
+    }
+    @Test fun deletingLeasedSpoolIsDeferredUntilWorkerReturnsOwnership() {
+        val leases = QueueFileLeases()
+        leases.acquire(1)
+        assertTrue(leases.held(1))
+        assertEquals(setOf(1L), leases.ids())
+        assertFalse(leases.requestDelete(1))
+        assertFalse(leases.requestDelete(1))
+        assertTrue(leases.requestDelete(2))
+        assertThrows(IllegalStateException::class.java) { leases.acquire(1) }
+        assertTrue(leases.release(1))
+        assertTrue(leases.requestDelete(1))
+        leases.acquire(1)
+        assertFalse(leases.release(1))
+    }
+    @Test fun concurrentIntakesReserveQueueSlotsBeforePublication() {
+        assertTrue(hasQueueAdmission(0, 0))
+        assertTrue(hasQueueAdmission(1, 2))
+        assertFalse(hasQueueAdmission(1, 3))
+        assertFalse(hasQueueAdmission(4, 0))
+        assertFalse(hasQueueAdmission(Int.MAX_VALUE, Int.MAX_VALUE))
+    }
+    @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
+        val q = DocumentQueue()
+        q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))
+        q.clearHistory(setOf(2L))
+        assertEquals(listOf(2L, 3L), q.snapshot().map { it.id })
+        assertEquals(3L, q.next()!!.id)
+    }
     @Test fun fifoAndSingleOwnerIncludePendingCancellation() {
         val q = DocumentQueue()
         q.add(job(1)); q.add(job(2)); q.add(job(3))
@@ -48,6 +188,182 @@ class StageCQueueTest {
         assertEquals(2L, q.next()!!.id)
         assertEquals(2, q.snapshot()[0].confirmed)
         assertThrows(IllegalStateException::class.java) { q.update(1, QueuePhase.PREPARING) }
+    }
+    @Test fun preparationProgressDoesNotConfirmPhysicalSheets() {
+        val q = DocumentQueue()
+        q.add(QueueRecord(1, "PDF", 151))
+        q.next()
+        q.preparation(1, 0, 151)
+        val progress = q.preparation(1, 37, 151)
+        assertEquals(37, progress.preparedPages)
+        assertEquals(151, progress.preparationTotal)
+        assertEquals(0, progress.confirmed)
+        assertThrows(IllegalArgumentException::class.java) { q.preparation(1, 36, 151) }
+        assertThrows(IllegalArgumentException::class.java) { q.preparation(1, 152, 151) }
+        q.cancel(1)
+        val cancelled = q.update(1, QueuePhase.CANCELLED)
+        assertEquals(37, cancelled.preparedPages)
+        assertEquals(0, cancelled.confirmed)
+    }
+    @Test fun stagedPdfUsesFixedPhysicalBoundariesEvenWithRangesCopiesAndContinuation() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(30, "2,5,9,10-16", 2)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val order = plan.outputPageOrder
+        assertEquals(order.take(8), c.segment(plan, 0, true))
+        assertEquals(order.subList(3, 8), c.segment(plan, 3, true))
+        assertEquals(order.subList(8, 16), c.segment(plan, 8, true))
+        assertEquals(order.drop(16), c.segment(plan, 16, true))
+        assertEquals(order.drop(3), c.segment(plan, 3, false))
+        assertEquals(10, c.preparedCount(plan, 10, setOf(order[10])))
+        for (pages in listOf(151, 500)) {
+            val large = com.cryonum.captusbprint.core.JobSpecification.create(pages, "", 1)
+            var confirmed = 0
+            val seen = ArrayList<Int>()
+            while (confirmed < pages) {
+                val batch = c.segment(large, confirmed, true)
+                assertTrue(batch.size in 1..8)
+                seen.addAll(batch)
+                confirmed += batch.size
+            }
+            assertEquals(large.outputPageOrder, seen)
+        }
+    }
+
+    @Test fun acknowledgedSegmentKeepsOwnershipAndCrashDoesNotReplay() {
+        val q = DocumentQueue(); q.add(QueueRecord(1, "PDF", 151)); q.add(job(2))
+        q.next()
+        q.preparation(1, 8, 151)
+        q.update(1, QueuePhase.WAITING_PRINTER)
+        q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 8)
+        assertThrows(IllegalArgumentException::class.java) { q.nextSegment(1, 7) }
+        assertEquals(QueuePhase.PREPARING, q.nextSegment(1, 8).phase)
+        assertNull(q.next())
+        assertEquals(8, q.snapshot().first().confirmed)
+        q.preparation(1, 16, 151)
+        val recovered = DocumentQueue()
+        recovered.restore(q.snapshot())
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, recovered.snapshot().first().phase)
+        assertEquals(8, recovered.snapshot().first().confirmed)
+        assertNull(recovered.next())
+        q.cancel(1)
+        q.update(1, QueuePhase.CANCELLED)
+        assertEquals(2L, q.next()!!.id)
+    }
+
+    @Test fun oddEvenFilterUsesOriginalPageNumbersAndRejectsEmptySelection() {
+                assertEquals(listOf(2, 4, 6), com.cryonum.captusbprint.core.JobSpecification.create(10, "2-8", 1,
+            parity = com.cryonum.captusbprint.core.PageParity.ODD).pageIndices)
+        assertEquals(listOf(1, 3, 5, 7), com.cryonum.captusbprint.core.JobSpecification.create(10, "2-8", 1,
+            parity = com.cryonum.captusbprint.core.PageParity.EVEN).pageIndices)
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(1, "", 1, parity = com.cryonum.captusbprint.core.PageParity.EVEN)
+        }
+    }
+    @Test fun reverseRespectsSelectionAndSurvivesManualContinuation() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(10, "2,5-8", 2,
+            parity = com.cryonum.captusbprint.core.PageParity.EVEN, reverse = true)
+        assertEquals(listOf(7, 5, 1, 7, 5, 1), plan.outputPageOrder)
+        assertEquals(listOf(1, 7, 5, 1), plan.remainingAfterManualCheck(2).outputPageOrder)
+    }
+    @Test fun uncollatedCopiesPreservePhysicalOutputOffsetAndCopyNumber() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(10, "2,5,9", 2, collated = false)
+        assertEquals(listOf(1, 1, 4, 4, 8, 8), plan.outputPageOrder)
+        assertEquals(listOf(1, 2, 1, 2, 1, 2), plan.outputPageOrder.indices.map { plan.copyForSheet(it) })
+        val remaining = plan.remainingAfterManualCheck(3)
+        assertEquals(listOf(4, 8, 8), remaining.outputPageOrder)
+        assertEquals(2, remaining.copyForSheet(0))
+    }
+    @Test fun manualDuplexRequiresExplicitTurnAndCannotCrossPassInOneSegment() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(6, "", 1, manualDuplex = true)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        assertEquals(listOf(0, 2, 4, 5, 3, 1), plan.outputPageOrder)
+        assertEquals(3, plan.paperTurnAt)
+        assertEquals(listOf(0, 2, 4), c.segment(plan, 0, true))
+        assertEquals(listOf(5, 3, 1), c.segment(plan, 3, true))
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(5, "", 1, manualDuplex = true)
+        }
+        val q = DocumentQueue(); q.add(QueueRecord(1, "PDF", 6, manualDuplex = true)); q.next()
+        q.update(1, QueuePhase.WAITING_PRINTER); q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+        q.update(1, QueuePhase.WAITING_CONFIRMATION, 3); q.pauseForPrinter()
+        q.parkSegment(1, 3, true)
+        assertThrows(IllegalStateException::class.java) { q.resumeAfterInspection() }
+        assertNull(q.next())
+        q.resumeAfterInspection(true)
+        assertEquals(3, q.next()!!.confirmed)
+    }
+    @Test fun nUpGroupsCountPhysicalSheetsAndKeepCopyAndRecoveryMapping() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7, "", 2, pagesPerSheet = 4)
+        assertEquals(listOf(listOf(0,1,2,3), listOf(4,5,6)), plan.sheetGroups)
+        assertEquals(listOf(0,4,0,4), plan.outputPageOrder)
+        assertEquals(listOf(4,0,4), plan.remainingAfterManualCheck(1).outputPageOrder)
+        assertEquals(2, plan.copyForSheet(2))
+        assertEquals(listOf(4,5,6), plan.sourceGroup(4))
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(6, "", 1, manualDuplex = true, pagesPerSheet = 2)
+        }
+    }
+    @Test fun actualPdfScaleUsesPointsAndPreservesScaleAcrossRecovery() {
+        val geometry = com.cryonum.captusbprint.document.A4PageGeometry
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val actual = geometry.scaledPdf(72, 144, o, 0, 100).content
+        assertEquals(600.0, actual.width, 0.0001)
+        assertEquals(1200.0, actual.height, 0.0001)
+        val rotated = geometry.scaledPdf(72, 144, o, 90, 50).content
+        assertEquals(600.0, rotated.width, 0.0001)
+        assertEquals(300.0, rotated.height, 0.0001)
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7, "", 1, scalePercent = 125)
+        assertEquals(125, plan.remainingAfterManualCheck(3).scalePercent)
+        assertThrows(IllegalArgumentException::class.java) {
+            com.cryonum.captusbprint.core.JobSpecification.create(7, "", 1, pagesPerSheet = 2, scalePercent = 100)
+        }
+    }
+    @Test fun selectedRange31To151NeverStartsAtOriginalPageOne() {
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "31-151", 1)
+        assertEquals((30..150).toList(), plan.outputPageOrder)
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        assertEquals((30..37).toList(), c.segment(plan, 0, true))
+        assertEquals((38..45).toList(), c.segment(plan, 8, true))
+        val copies = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 4)
+        val resumed = copies.remainingAfterManualCheck(46)
+        assertEquals(558, resumed.outputPageOrder.size)
+        assertEquals(46, resumed.outputPageOrder.first())
+        assertEquals(1, resumed.copyForSheet(0))
+        assertEquals(2, resumed.copyForSheet(105))
+        assertEquals(1, resumed.remainingAfterManualCheck(106).outputPageOrder.first())
+        assertEquals(0, copies.remainingAfterManualCheck(151).outputPageOrder.first())
+        assertEquals(2, copies.remainingAfterManualCheck(151).copyForSheet(0))
+        assertThrows(IllegalArgumentException::class.java) { copies.remainingAfterManualCheck(604) }
+        assertThrows(IllegalArgumentException::class.java) { copies.remainingAfterManualCheck(-1) }
+        val restored = com.cryonum.captusbprint.core.JobSpecification.restorePrepared(
+            resumed.pageIndices, resumed.copies, resumed.orientation, resumed.contentRotationDegrees,
+            resumed.layout, resumed.pageOrientations, resumed.outputOffset)
+        assertEquals(resumed.outputPageOrder, restored.outputPageOrder)
+    }
+
+    @Test fun etaWaitsForSamplesAndSeparatesRasterFromPhysicalSheets() {
+        val eta = QueueEta()
+        assertEquals(null to null, eta.estimate(4, 8))
+        eta.raster(2000); eta.raster(4000)
+        assertEquals(12L to null, eta.estimate(4, 8))
+        eta.printed(5000); eta.printed(7000)
+        assertEquals(12L to 60L, eta.estimate(4, 8))
+        assertEquals(0L to 0L, eta.estimate(0, 0))
+        val q = DocumentQueue(); q.add(job(1)); q.next()
+        q.estimate(1, 12, 60)
+        q.cancel(1)
+        assertNull(q.snapshot().first().totalEtaSeconds)
+    }
+
+    @Test fun interruptedPreparationRemainsExplicitlyRecoverableButNeverRunnable() {
+        val q = DocumentQueue()
+        q.restore(listOf(job(1).copy(phase = QueuePhase.PREPARING, confirmed = 0),
+            job(2).copy(phase = QueuePhase.PREPARING, confirmed = 8, usbStarted = true)))
+        assertEquals(QueuePhase.ERROR, q.snapshot()[0].phase)
+        assertEquals(QueuePhase.OUTCOME_UNKNOWN, q.snapshot()[1].phase)
+        assertEquals(8, q.snapshot()[1].confirmed)
+        assertNull(q.next())
     }
     @Test fun restartNeverResumesQueuedOrActiveDocuments() {
         val q = DocumentQueue()

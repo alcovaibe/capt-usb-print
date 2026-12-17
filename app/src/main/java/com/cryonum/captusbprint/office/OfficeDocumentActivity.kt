@@ -14,6 +14,7 @@ internal class OfficeDocumentActivity : OfficePreviewActivity() {
     override val officeKind get() = kind
     override val allowQueue get() = true
     override val sourceDescription get() = R.string.office_local_document
+    override val documentName get() = com.cryonum.captusbprint.queue.safeDocumentName(intent.getStringExtra("document-name"))
     override fun openSource() = File(snapshotDirectory, "source.bin").inputStream()
 
     override fun onCreate(savedInstanceState: Bundle?) {

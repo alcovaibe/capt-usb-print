@@ -170,6 +170,18 @@ class CaptPrinterRecoveryTest {
         assertFalse(CaptPrinterRecovery.isPaperOut(paper.copy(engineCommunicationByte = 0x41)))
         assertFalse(CaptPrinterRecovery.isPaperOut(paper.copy(paperAvailabilityByte = 0x80)))
     }
+    @Test fun capturedDecember17PaperOutDoesNotProveTheFourthSheetWasNotDelivered() {
+        val frame = ("A8 A0 38 00 12 8A 00 00 0F 00 00 00 84 40 00 00 00 00 " +
+            "04 00 03 00 03 00 03 00 00 00 57 00 00 00 04 00 00 00 00 03 04 00 " +
+            "00 00 00 00 00 00 00 00 01 00 00 00 00 00 00 00")
+            .split(" ").map { it.toInt(16).toByte() }.toByteArray()
+        val state = CaptExtendedStatusParser.parse(frame)
+        assertTrue(CaptPrinterRecovery.isPaperOut(state))
+        assertEquals(0x84, state.auxiliaryByte)
+        assertEquals(3, state.pageCompleted)
+        assertEquals(3, state.pageOut)
+        assertFalse(CaptPrinterRecovery.canResumeAfter(state, 3))
+    }
     @Test fun cancelBeforeJobInfoStartReleasesOnlyItsOwnValidReservation() {
         val commands = ArrayList<Int>()
         CaptPrinterRecovery.cancelOwned({ cmd, bytes ->

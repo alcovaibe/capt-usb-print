@@ -1,5 +1,7 @@
 package com.cryonum.captusbprint.printservice
 
+import com.cryonum.captusbprint.queue.etaText
+
 import android.os.Handler
 import android.os.Looper
 import android.print.PrintJobId
@@ -138,10 +140,11 @@ class CaptPrintService : PrintService() {
             handle.job.setStatus(getString(R.string.system_reading))
             val input = requireNotNull(descriptor)
             val deviceKey = device.deviceName
+            val documentName = handle.job.document.info.name
             intake.execute {
                 val outcome = runCatching {
                     PrintQueueRuntime.enqueueSystem(applicationContext, input, requireNotNull(handle.request),
-                        deviceKey) { handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() }
+                        deviceKey, documentName) { handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() }
                 }
                 main.post {
                     handle.importing = false
@@ -239,13 +242,15 @@ class CaptPrintService : PrintService() {
                 if (handle.job.isBlocked) handle.job.start()
                 handle.lastBlockReason = null
                 handle.job.setProgress(record.confirmed.toFloat() / record.sheets)
-                handle.job.setStatus(getString(when (record.phase) {
+                handle.job.setStatus((if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
+                    getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
+                else getString(when (record.phase) {
                     QueuePhase.QUEUED -> R.string.queue_queued
                     QueuePhase.PREPARING -> R.string.queue_preparing
                     QueuePhase.WAITING_PRINTER -> R.string.queue_waiting_printer
                     QueuePhase.WAITING_CONFIRMATION -> R.string.queue_waiting_confirmation
                     else -> R.string.queue_transmitting
-                }))
+                })) + record.etaText(this).let { if (it.isEmpty()) "" else " · " + it })
             }
         }
         if (jobs.values.any { it.queueId != null }) scheduleDrain()

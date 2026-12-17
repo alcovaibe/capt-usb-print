@@ -41,6 +41,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     protected open val allowQueue: Boolean get() = false
     protected open val sourceAvailable: Boolean get() = true
     protected open val sourceDescription: Int get() = R.string.office_internal_fixture
+    protected open val documentName: String? get() = null
     private lateinit var preparation: OfficePreviewPreparation
     private lateinit var preview: DocumentPreviewPanel
     private lateinit var message: TextView
@@ -49,7 +50,10 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var fit: CheckBox
     private lateinit var acknowledge: CheckBox
     private lateinit var range: EditText
+    private lateinit var parity: Spinner
+    private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
+    private lateinit var collate: CheckBox
     private lateinit var print: Button
     private lateinit var cancel: Button
     private lateinit var retry: Button
@@ -125,12 +129,29 @@ internal abstract class OfficePreviewActivity : Activity() {
         text(R.string.document_pages)
         range = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages); tag = "office-range" }
         body.addView(range)
+        text(R.string.document_page_parity)
+        parity = Spinner(this).apply {
+            adapter = ArrayAdapter(this@OfficePreviewActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
+            setSelection((savedInstanceState?.getInt("parity") ?: 0).coerceIn(0, 2))
+        }
+        body.addView(parity)
+        reverse = CheckBox(this).apply {
+            setText(R.string.document_reverse_pages)
+            isChecked = savedInstanceState?.getBoolean("reverse") ?: false
+        }
+        body.addView(reverse)
         text(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); tag = "office-copies"
             setText(savedInstanceState?.getString("copies") ?: "1")
         }
         body.addView(copies)
+        collate = CheckBox(this).apply {
+            setText(R.string.document_collate)
+            isChecked = savedInstanceState?.getBoolean("collate", true) ?: true
+        }
+        body.addView(collate)
         text(R.string.office_compatibility)
         text(R.string.office_fonts)
         body.addView(Button(this).apply {
@@ -212,6 +233,27 @@ internal abstract class OfficePreviewActivity : Activity() {
             override fun afterTextChanged(s: Editable?) = Unit
         }
         range.addTextChangedListener(watcher); copies.addTextChangedListener(watcher)
+        parity.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!muted) {
+                    acknowledge.isChecked = false
+                    runCatching { plan().pageIndices.first() }.getOrNull()?.let { if (it != page) render(it) }
+                    updateActions()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        collate.setOnCheckedChangeListener { _, _ ->
+            acknowledge.isChecked = false
+            updateActions()
+        }
+        reverse.setOnCheckedChangeListener { _, _ ->
+            if (!muted) {
+                acknowledge.isChecked = false
+                runCatching { plan().pageIndices.first() }.getOrNull()?.let { if (it != page) render(it) }
+                updateActions()
+            }
+        }
         if (officeKind.spreadsheet) inspectSheets() else reprepare(clearRange = false)
     }
     private fun invalidatePreview() {
@@ -297,7 +339,8 @@ internal abstract class OfficePreviewActivity : Activity() {
     }
     private fun plan(): JobSpecification {
         val meta = requireNotNull(metadata)
-        return JobSpecification.preparedPdf(meta.orientations, range.text.toString(), copies.text.toString().trim().toInt())
+        return JobSpecification.preparedPdf(meta.orientations, range.text.toString(), copies.text.toString().trim().toInt(),
+            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked, collate.isChecked)
     }
     private fun updateActions() {
         if (!::print.isInitialized) return
@@ -307,7 +350,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         cancel.isEnabled = !enqueuing
         retry.visibility = if (!loading && metadata == null) View.VISIBLE else View.GONE
         fit.isEnabled = !enqueuing
-        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing
+        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
     private fun checkQueueForPrint(): Boolean {
@@ -353,7 +396,7 @@ internal abstract class OfficePreviewActivity : Activity() {
                         startActivity(Intent(this,PrintQueueActivity::class.java))
                     } catch (_: Exception) { PrintQueueRuntime.cancel(id); message.setText(R.string.queue_start_failed) }
                     updateActions()
-                }, { showFailure(it); enqueuing = false; updateActions() })
+                }, { showFailure(it); enqueuing = false; updateActions() }, documentName, frozen)
             }.show()
     }
     private fun showFailure(code: OfficeFailure) { lastFailure = code; message.setText(OfficePreviewMessages.resource(code)); preview.showError(message.text.toString()) }
@@ -365,6 +408,9 @@ internal abstract class OfficePreviewActivity : Activity() {
         if (!::fit.isInitialized) return
         out.putBoolean("fit",fit.isChecked); out.putString("range",range.text.toString())
         out.putString("copies",copies.text.toString()); out.putInt("page",page)
+        out.putInt("parity", parity.selectedItemPosition)
+        out.putBoolean("reverse", reverse.isChecked)
+        out.putBoolean("collate", collate.isChecked)
     }
     override fun onDestroy() {
         cancelPendingSheetPreparation()
@@ -375,7 +421,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     // Instrumentation can exercise the same held handoff without finding a USB printer.
     internal fun enqueueHeldForSmoke(success: (Long) -> Unit, failure: (OfficeFailure) -> Unit) {
         check(previewReady && acknowledge.isChecked && plan().pageIndices.first() == page)
-        preparation.enqueueHeld(token,range.text.toString(),plan().copies,"offline-office-ui-no-usb",success,failure)
+        preparation.enqueueHeld(token,range.text.toString(),plan().copies,"offline-office-ui-no-usb",success,failure, reviewedPlan = plan())
     }
     internal data class Snapshot(val version: Long,val ready: Boolean,val page: Int,val pages: Int,val sheets: List<Int>,val fit: Boolean,val failure: OfficeFailure?,val loading: Boolean,val sheetCount: Int)
     internal fun snapshot() = Snapshot(token,previewReady,page,metadata?.pageCount ?: 0,selected.toList(),fit.isChecked,lastFailure,loading,names.size)
