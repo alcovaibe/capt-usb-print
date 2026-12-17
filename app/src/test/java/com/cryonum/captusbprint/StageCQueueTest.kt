@@ -49,6 +49,22 @@ class StageCQueueTest {
         assertEquals(2, q.snapshot()[0].confirmed)
         assertThrows(IllegalStateException::class.java) { q.update(1, QueuePhase.PREPARING) }
     }
+    @Test fun preparationProgressDoesNotConfirmPhysicalSheets() {
+        val q = DocumentQueue()
+        q.add(QueueRecord(1, "PDF", 151))
+        q.next()
+        q.preparation(1, 0, 151)
+        val progress = q.preparation(1, 37, 151)
+        assertEquals(37, progress.preparedPages)
+        assertEquals(151, progress.preparationTotal)
+        assertEquals(0, progress.confirmed)
+        assertThrows(IllegalArgumentException::class.java) { q.preparation(1, 36, 151) }
+        assertThrows(IllegalArgumentException::class.java) { q.preparation(1, 152, 151) }
+        q.cancel(1)
+        val cancelled = q.update(1, QueuePhase.CANCELLED)
+        assertEquals(37, cancelled.preparedPages)
+        assertEquals(0, cancelled.confirmed)
+    }
     @Test fun restartNeverResumesQueuedOrActiveDocuments() {
         val q = DocumentQueue()
         q.restore(listOf(job(1), job(2).copy(phase = QueuePhase.TRANSMITTING,
