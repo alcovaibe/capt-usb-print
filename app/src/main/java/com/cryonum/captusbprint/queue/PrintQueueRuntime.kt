@@ -198,7 +198,9 @@ internal object PrintQueueRuntime {
         val record = queue.snapshot().firstOrNull { it.id == id } ?: return false
         if (fileLeases.held(id) || maintenanceBusy || !record.phase.terminal ||
             (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
-                "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY")) ||
+                "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY",
+                "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID",
+                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
@@ -778,7 +780,8 @@ internal object PrintQueueRuntime {
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null) {
         queue.update(id, phase, confirmed, usbStarted, failure)
-        if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED"))
+        if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED",
+            "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED"))
             queue.pauseForPrinter()
         persist()
     }
@@ -956,8 +959,13 @@ internal object PrintQueueRuntime {
                     progress(preparation(id, preparedPages, preparationTotal))
                     updateEta(segmentBase)
                     if (cancelled(id)) throw CancellationException()
-                    // Cheap admission before each batch; no state-changing CAPT commands.
+                    // A read-only readiness probe prevents expensive rendering for a
+                    // disconnected, paper-out, busy or non-responsive printer.
                     check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
+                    val preflightDevice = currentDevice()
+                    attemptStage = "CAPT_READ_ONLY_PREFLIGHT"
+                    report("PREPARING")
+                    CaptPrinterMaintenance.checkReady(app, preflightDevice) { cancelled(id) }
                     currentDevice()
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())

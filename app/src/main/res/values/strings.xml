@@ -103,6 +103,9 @@
     <string name="document_parity_all">Все выбранные страницы</string>
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
+    <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_storage_limit">Недостаточно места в приватной очереди. Удалите ненужные сохранённые задания или освободите место.</string>
+    <string name="queue_duplicate_intent">Идентичный документ с такими же параметрами уже находится в очереди.</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>

@@ -20,6 +20,43 @@ internal object CaptPrinterMaintenance {
         check(usb.hasPermission(device)) { "USB_PERMISSION" }
         return device.deviceName
     }
+    /** Read-only CAPT admission BEFORE rasterization. No reservation, clear, online,
+     * job-start or page commands. The actual engine repeats its own preflight. */
+    fun checkReady(context: Context, key: String, cancelled: () -> Boolean) {
+        check(!CaptPrinterStateStore.requiresClear(context)) { "PRINTER_CLEAR_REQUIRED" }
+        check(!CaptUsbOwnership.isOccupied()) { "USB_BUSY" }
+        val trace = CaptProtocolTrace(now = { SystemClock.elapsedRealtime() })
+        try {
+            CaptUsbSession.open(context, key, { Thread.currentThread().isInterrupted },
+                trace, "QUEUE_PREPARATION_PREFLIGHT").use { usb ->
+                CaptDocumentPreflight.awaitReady(query = { command ->
+                    check(command in setOf(CaptJobProtocol.GET_EXTENDED_STATUS, CaptJobProtocol.GET_INPUT_STATUS))
+                    usb.query(command)
+                }, guard = {
+                    if (cancelled() || Thread.currentThread().isInterrupted)
+                        throw java.util.concurrent.CancellationException()
+                }, now = { SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) }, note = {})
+            }
+        } catch (error: CaptPaperOut) {
+            throw IllegalStateException("PAPER_OUT", error)
+        } catch (error: CaptPreflightFailure) {
+            throw IllegalStateException(error.code, error)
+        } catch (error: CaptReplyReadFailure) {
+            throw IllegalStateException("CAPT_TRANSPORT_INVALID", error)
+        } catch (error: CaptCommandAckFailure) {
+            throw IllegalStateException("CAPT_COMMAND_REJECTED", error)
+        } catch (error: IllegalStateException) {
+            val code = when {
+                error.message?.contains("in use") == true -> "USB_BUSY"
+                error.message?.contains("not connected") == true -> "PRINTER_DISCONNECTED"
+                error.message?.contains("not granted") == true -> "USB_PERMISSION"
+                else -> error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) } ?: "PRINTER_STATUS"
+            }
+            if (error is java.util.concurrent.CancellationException) throw error
+            throw IllegalStateException(code, error)
+        }
+    }
+
     fun run(context: Context): Result {
         val trace = CaptProtocolTrace(phase = { "USER_REQUESTED_CLEAR" }, now = { SystemClock.elapsedRealtime() })
         // Do not persist a successful clear merely because a probe released its ID.

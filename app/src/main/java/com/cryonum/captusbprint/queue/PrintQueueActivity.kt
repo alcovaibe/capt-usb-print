@@ -336,6 +336,9 @@ class PrintQueueActivity : Activity() {
     private fun failure(code: String) = getString(when (code) {
         "PRINTER_DISCONNECTED" -> R.string.failure_disconnected
         "USB_PERMISSION" -> R.string.failure_permission
+        "USB_DEVICE_CHANGED" -> R.string.queue_usb_changed
+        "QUEUE_STORAGE_LIMIT" -> R.string.queue_storage_limit
+        "DUPLICATE_PRINT_INTENT" -> R.string.queue_duplicate_intent
         "USB_BUSY" -> R.string.failure_busy
         "USB_TIMEOUT" -> R.string.failure_timeout
         "CAPT_STATUS_CONFLICT" -> R.string.failure_status_conflict
