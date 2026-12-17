@@ -73,7 +73,17 @@ class PrintQueueActivity : Activity() {
         jobs.addView(CheckBox(this).apply {
             setText(R.string.queue_keep_completed)
             isChecked = PrintQueueRuntime.keepCompletedPdf()
-            setOnCheckedChangeListener { _, checked -> PrintQueueRuntime.setKeepCompletedPdf(checked) }
+            setOnCheckedChangeListener { _, checked ->
+                if (checked) runCatching { PrintQueueRuntime.setKeepCompletedPdf(true) }.onFailure { render() }
+                else AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_disable_retention_confirm)
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> render() }
+                    .setOnCancelListener { render() }
+                    .setPositiveButton(android.R.string.ok) { _, _ ->
+                        runCatching { PrintQueueRuntime.setKeepCompletedPdf(false) }
+                            .onFailure { Toast.makeText(this@PrintQueueActivity,R.string.failure_history,Toast.LENGTH_LONG).show() }
+                        render()
+                    }.show()
+            }
         })
         val records = PrintQueueRuntime.snapshot()
         jobs.addView(Button(this).apply {

@@ -163,6 +163,7 @@
     <string name="queue_detail_plan">Копий: %1$d; страниц на стороне: %2$d; масштаб: %3$d (0 — вписать); контраст: %4$d%%.</string>
     <string name="queue_remove_history_item">Удалить запись истории</string>
     <string name="queue_remove_history_confirm">Удалить эту запись, её сохранённый PDF и отчёт задания? Остальные задания и состояние принтера не изменятся.</string>
+    <string name="queue_disable_retention_confirm">Выключить хранение завершённых PDF и удалить уже сохранённые исходники повторной печати? Записи истории и незавершённые задания сохранятся.</string>
     <string name="queue_keep_completed">Сохранять до 4 завершённых PDF для повторной печати (приватно, в общей квоте; выключено по умолчанию)</string>
     <string name="queue_reprint">Повторить печать</string>
     <string name="queue_reprint_confirm">Создать новое задание с тем же сохранённым планом на %1$d сторон? Старые счётчики не переносятся. Это повторная печать, не продолжение.</string>

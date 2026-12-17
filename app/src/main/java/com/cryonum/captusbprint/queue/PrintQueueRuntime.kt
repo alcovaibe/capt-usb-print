@@ -176,7 +176,7 @@ internal object PrintQueueRuntime {
             }
         // A successful job's retained PDF is a local history artifact, never runnable.
         queue.snapshot().filter { it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained }
-            .sortedByDescending { it.id }.take(4).forEach { record ->
+            .sortedByDescending { it.id }.take(if (keepCompletedPdf()) 4 else 0).forEach { record ->
                 runCatching { readManualRecovery(record) }.onSuccess { work ->
                     val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                     if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
@@ -184,6 +184,9 @@ internal object PrintQueueRuntime {
                     }
                 }
             }
+        queue.snapshot().filter { it.historyRetained && it.id !in sources }.forEach {
+            queue.markHistoryRetained(it.id,false)
+        }
         // Only an explicitly paused paper-out segment with a proven boundary may survive.
         // An unacknowledged release still requires explicit verified printer maintenance.
         // It remains paused until the user presses Continue; CRC is checked before USB.
@@ -282,7 +285,15 @@ internal object PrintQueueRuntime {
     @Synchronized fun keepCompletedPdf(): Boolean = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
         .getBoolean("keepCompletedPdf", false)
     @Synchronized fun setKeepCompletedPdf(enabled: Boolean) {
-        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putBoolean("keepCompletedPdf", enabled).apply()
+        check(app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit()
+            .putBoolean("keepCompletedPdf", enabled).commit())
+        if (!enabled) {
+            val retained = queue.snapshot().filter { it.historyRetained && it.phase == QueuePhase.COUNTER_CONFIRMED &&
+                !fileLeases.held(it.id) }
+            retained.forEach { queue.markHistoryRetained(it.id,false) }
+            persist()
+            retained.forEach { cleanup(it.id) }
+        }
     }
     @Synchronized private fun retainCompletedPdf(id: Long, work: Work): Boolean {
         if (!keepCompletedPdf() || fileLeases.held(id)) return false
@@ -303,7 +314,7 @@ internal object PrintQueueRuntime {
         return true
     }
     @Synchronized fun reprintPlan(id: Long): JobSpecification? =
-        if (!fileLeases.held(id) && queue.snapshot().any { it.id == id && it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained })
+        if (keepCompletedPdf() && !fileLeases.held(id) && queue.snapshot().any { it.id == id && it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained })
             sources[id]?.takeIf { manualFile(it).isFile && File(it.directory, "source.bin").isFile }?.plan
         else null
 

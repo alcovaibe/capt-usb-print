@@ -57,6 +57,15 @@ class StageCQueueTest {
         assertEquals(0,q.snapshot().last().confirmed)
         assertTrue(q.snapshot().first().historyRetained)
     }
+    @Test fun disablingCompletedRetentionKeepsCountersAndLiveJobs() {
+        val q=DocumentQueue()
+        q.restore(listOf(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10,historyRetained=true),job(2)),
+            publishedQueued=setOf(2L))
+        q.markHistoryRetained(1,false)
+        assertFalse(q.snapshot().first().historyRetained)
+        assertEquals(10,q.snapshot().first().confirmed)
+        assertEquals(QueuePhase.QUEUED,q.snapshot().last().phase)
+    }
     @Test fun waitingEditRejectsStaleParentAndCannotReplaceSystemJob() {
         val q = DocumentQueue(); q.add(job(1)); q.add(QueueRecord(2,"SYSTEM_PDF",10))
         q.pauseForPrinter()
