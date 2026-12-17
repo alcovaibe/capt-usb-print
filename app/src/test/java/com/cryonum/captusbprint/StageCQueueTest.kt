@@ -33,6 +33,13 @@ class StageCQueueTest {
         }
         assertEquals(1, duplicate.snapshot().size)
     }
+    @Test fun historyClearPreservesWaitingAndRecoverableJobs() {
+        val q = DocumentQueue()
+        q.add(job(1)); q.cancel(1); q.add(job(2)); q.cancel(2); q.add(job(3))
+        q.clearHistory(setOf(2L))
+        assertEquals(listOf(2L, 3L), q.snapshot().map { it.id })
+        assertEquals(3L, q.next()!!.id)
+    }
     @Test fun fifoAndSingleOwnerIncludePendingCancellation() {
         val q = DocumentQueue()
         q.add(job(1)); q.add(job(2)); q.add(job(3))

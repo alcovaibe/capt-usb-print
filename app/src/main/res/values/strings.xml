@@ -65,6 +65,12 @@
     <string name="queue_manual_recovery_failed">Ручное восстановление не удалось. Проверьте USB, бумагу и свободное место. Сохранённый PDF можно использовать повторно, если он ещё доступен.</string>
     <string name="queue_discard_recovery">Удалить сохранённый PDF</string>
     <string name="queue_discard_recovery_confirm">Удалить приватную копию PDF для ручного восстановления? Диагностический отчёт останется.</string>
+    <string name="queue_clear_printer_only">Очистить только принтер</string>
+    <string name="queue_clear_printer_confirm">Проверить и очистить принтер? Задания, отчёты и сохранённые PDF останутся. Печать возобновляется вручную.</string>
+    <string name="queue_cancel_waiting">Отменить ожидающие задания</string>
+    <string name="queue_cancel_waiting_confirm">Отменить только ожидающие задания? Активное задание не прерывается.</string>
+    <string name="queue_clear_history_only">Очистить историю</string>
+    <string name="queue_clear_history_confirm">Удалить завершённые записи и их отчёты, кроме заданий с сохранённым PDF для восстановления?</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>

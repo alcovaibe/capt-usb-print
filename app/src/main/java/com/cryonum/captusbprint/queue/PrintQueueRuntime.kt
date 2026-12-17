@@ -493,7 +493,42 @@ internal object PrintQueueRuntime {
         CaptPrinterStateStore.beginMaintenance()
         maintenanceBusy = true; maintenanceFailure = null
     }
-    /** UI-thread request: stop new work and signal ALL active print paths before the serial barrier. */
+    /** Independent maintenance: keep all waiting documents and diagnostic history. */
+    @Synchronized fun requestPrinterClear() {
+        check(queue.snapshot().none { it.phase in setOf(QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER,
+            QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION) }) { "PRINTER_BUSY" }
+        beginMaintenance()
+        queue.pauseForPrinter()
+        CaptPrinterStateStore.requestCancellation()
+        persist()
+    }
+    fun clearPrinterOnly() {
+        try {
+            val result = CaptPrinterMaintenance.run(app)
+            synchronized(this) {
+                maintenanceFailure = result.failure ?: if (!result.paperReady) "PAPER_NOT_READY" else null
+                // Deliberately keep paused: the user chooses the next action.
+                persist()
+            }
+        } finally { finishMaintenance() }
+    }
+    @Synchronized fun cancelWaitingJobs() {
+        check(!maintenanceBusy)
+        queue.snapshot().filter { it.phase == QueuePhase.QUEUED }.forEach {
+            queue.cancel(it.id); cleanup(it.id)
+        }
+        persist()
+    }
+    @Synchronized fun clearHistoryOnly() {
+        check(!maintenanceBusy)
+        val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) }
+        val retain = queue.snapshot().filter { canRecover(it.id) }.map { it.id }.toSet()
+        removable.forEach { cleanup(it.id); reportFile(it.id).delete() }
+        queue.clearHistory(retain)
+        persist()
+    }
+
+    /** Legacy combined operation retained for callers that explicitly request destructive clear. */
     @Synchronized fun requestClear() {
         beginMaintenance()
         cancelVersion++

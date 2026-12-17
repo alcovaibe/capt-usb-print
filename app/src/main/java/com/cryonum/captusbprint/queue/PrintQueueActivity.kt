@@ -77,7 +77,9 @@ class PrintQueueActivity : Activity() {
             })
         }
         jobs.addView(Button(this).apply {
-            setText(R.string.queue_clear_all); isEnabled = !busy
+            setText(R.string.queue_clear_printer_only); isEnabled = !busy &&
+                records.none { it.phase in setOf(QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER,
+                    QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION) }
             setOnClickListener {
                 if (CanonUsbAvailability.grantedDevice(this@PrintQueueActivity) == null) {
                     Toast.makeText(this@PrintQueueActivity,
@@ -85,16 +87,32 @@ class PrintQueueActivity : Activity() {
                     render()
                     return@setOnClickListener
                 }
-                AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_clear_confirm)
+                AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_clear_printer_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.queue_clear_all) { _, _ ->
-                        runCatching { PrintQueueService.clear(this@PrintQueueActivity) }.onFailure {
+                    .setPositiveButton(R.string.queue_clear_printer_only) { _, _ ->
+                        runCatching { PrintQueueService.clearPrinter(this@PrintQueueActivity) }.onFailure {
                             val reason = if (CanonUsbAvailability.grantedDevice(this@PrintQueueActivity) == null)
                                 CanonUsbAvailability.reason(this@PrintQueueActivity) else R.string.queue_start_failed
                             Toast.makeText(this@PrintQueueActivity, reason, Toast.LENGTH_LONG).show()
                             render()
                         }
                     }.show()
+            }
+        })
+        jobs.addView(Button(this).apply {
+            setText(R.string.queue_cancel_waiting); isEnabled = !busy && records.any { it.phase == QueuePhase.QUEUED }
+            setOnClickListener {
+                AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_cancel_waiting_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.cancelWaitingJobs() }.show()
+            }
+        })
+        jobs.addView(Button(this).apply {
+            setText(R.string.queue_clear_history_only); isEnabled = !busy && records.any { it.phase.terminal }
+            setOnClickListener {
+                AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_clear_history_confirm)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.clearHistoryOnly() }.show()
             }
         })
         if (PrintQueueRuntime.isPaused() && !busy && maintenance !in setOf("REQUIRED", "TRANSPORT_INVALID") &&

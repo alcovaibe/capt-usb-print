@@ -138,6 +138,9 @@ internal class DocumentQueue {
         records.add(0, old.copy(phase = QueuePhase.QUEUED, cancelRequested = false, failure = null, ready = true))
         paused = false
     }
+    @Synchronized fun clearHistory(retain: Set<Long>) {
+        records.removeAll { it.phase.terminal && it.id !in retain }
+    }
     @Synchronized fun clearTerminal() {
         check(active == null && records.all { it.phase.terminal })
         records.clear(); paused = false

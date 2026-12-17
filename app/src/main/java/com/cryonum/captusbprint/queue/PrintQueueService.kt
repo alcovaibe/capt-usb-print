@@ -29,6 +29,7 @@ class PrintQueueService : Service() {
                     try {
                         when (intent?.action) {
                             CLEAR -> PrintQueueRuntime.clearRequested()
+                            PRINTER_CLEAR -> PrintQueueRuntime.clearPrinterOnly()
                             CONTINUE -> PrintQueueRuntime.continuePaper(intent.getLongExtra("jobId", -1))
                             RECOVER -> PrintQueueRuntime.recoverManual(intent.getLongExtra("jobId", -1),
                                 intent.getIntExtra("lastPrinted", -1))
@@ -58,7 +59,7 @@ class PrintQueueService : Service() {
             expectedStop.set(true)
             when (intent?.action) {
                 CLEAR -> PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
-                CONTINUE, RECOVER -> PrintQueueRuntime.maintenanceStartFailed()
+                CONTINUE, RECOVER, PRINTER_CLEAR -> PrintQueueRuntime.maintenanceStartFailed()
                 else -> PrintQueueRuntime.serviceFailure(directOnly = true)
             }
             stopSelf(startId)
@@ -84,8 +85,17 @@ class PrintQueueService : Service() {
         private const val CHANNEL = "capt_usb_jobs"
         private const val CANCEL = "com.cryonum.captusbprint.CANCEL_QUEUE"
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
+        private const val PRINTER_CLEAR = "com.cryonum.captusbprint.CLEAR_PRINTER"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
         private const val RECOVER = "com.cryonum.captusbprint.RECOVER_MANUAL"
+        fun clearPrinter(context: Context) {
+            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+            PrintQueueRuntime.requestPrinterClear()
+            runCatching { start(context, PRINTER_CLEAR) }.onFailure {
+                PrintQueueRuntime.maintenanceStartFailed()
+                throw it
+            }
+        }
         fun clear(context: Context) {
             // Do not cancel jobs or change persistent recovery state without a usable USB grant.
             // A later detach is still handled conservatively by the maintenance worker.
