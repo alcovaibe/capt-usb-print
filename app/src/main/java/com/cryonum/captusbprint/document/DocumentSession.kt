@@ -252,38 +252,49 @@ class DocumentSession internal constructor(
         } catch (error: Throwable) { copy.delete(); throw error }
     }
 
-    /** General PDF/JPEG/PNG path. At most a bounded decoded image + a 64-row strip. */
+    /** General PDF/JPEG/PNG path. Bounded PDF render tiles, unchanged 64-row CAPT strips. */
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit) =
         forEachPrintBand(pageIndex, orientation, rotation, cancelled, consumer, false)
 
     fun forEachPrintBand(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit,
-        preservePdfLayout: Boolean) {
+        preservePdfLayout: Boolean,
+        pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
         require(!preserve || (overview.format == DocumentFormat.PDF && rotation == 0))
         if (preparedPdfLayout != null) require(orientation == preparedPdfLayout.orientations[pageIndex])
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        require(pdfTileRows == 64 || pdfTileRows == 256)
+        // Four CAPT strips per PDF render on devices with adequate heap.
+        // Images and low-memory devices retain the original one-strip path.
+        val tileRows = if (overview.format == DocumentFormat.PDF) pdfTileRows else 64
         fun emit(width: Int, height: Int, draw: (Bitmap, Rect, Matrix) -> Unit) {
-            val bitmap = Bitmap.createBitmap(4960, 64, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(4960, tileRows, Bitmap.Config.ARGB_8888)
             val pixels = IntArray(4960 * 64)
             try {
                 var y = 0
                 while (y < 7016) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
-                    val lines = minOf(64, 7016 - y)
+                    val tileLines = minOf(tileRows, 7016 - y)
                     bitmap.eraseColor(Color.WHITE)
                     val matrix = Matrix().apply {
                         setValues(if (preserve) SystemPdfGeometry.matrix(width, height, orientation, y)
                             else PrintRasterGeometry.matrix(width, height, orientation, rotation, y))
                     }
-                    draw(bitmap, Rect(0, 0, 4960, lines), matrix)
-                    bitmap.getPixels(pixels, 0, 4960, 0, 0, 4960, lines)
-                    consumer(y, MonochromeBands.packArgb(
-                        if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y, lines))
-                    y += lines
+                    draw(bitmap, Rect(0, 0, 4960, tileLines), matrix)
+                    var offset = 0
+                    while (offset < tileLines) {
+                        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                        val lines = minOf(64, tileLines - offset)
+                        bitmap.getPixels(pixels, 0, 4960, 0, offset, 4960, lines)
+                        consumer(y + offset, MonochromeBands.packArgb(
+                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines))
+                        offset += lines
+                    }
+                    y += tileLines
                 }
             } finally { bitmap.recycle() }
         }
