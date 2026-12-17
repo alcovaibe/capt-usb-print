@@ -20,6 +20,7 @@ import com.cryonum.captusbprint.printservice.CanonUsbAvailability
 
 class PrintQueueActivity : Activity() {
     private lateinit var jobs: LinearLayout
+    private lateinit var scroll: ScrollView
     private val exportWorker = Executors.newSingleThreadExecutor()
     private var exporting = false
     private var filter = QueueFilter.ALL
@@ -33,7 +34,7 @@ class PrintQueueActivity : Activity() {
         PrintQueueRuntime.initialize(this)
         val inset = CaptUi.dp(this, 16)
         jobs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(jobs) }
+        scroll = ScrollView(this).apply { isFillViewport = true; addView(jobs) }
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(safe.left, safe.top, safe.right, safe.bottom); insets
@@ -45,7 +46,9 @@ class PrintQueueActivity : Activity() {
     override fun onResume() { super.onResume(); render() }
     override fun onStop() { PrintQueueRuntime.removeListener(listener); super.onStop() }
     private fun render() {
+        val priorScroll = scroll.scrollY
         jobs.removeAllViews()
+        scroll.post { if (!isDestroyed && !isFinishing) scroll.scrollTo(0,priorScroll) }
         jobs.addView(CaptUi.title(this, R.string.queue_title))
         jobs.addView(TextView(this).apply {
             setText(R.string.queue_explanation)
@@ -214,6 +217,14 @@ class PrintQueueActivity : Activity() {
         jobs.addView(Button(this).apply {
             text = getString(R.string.queue_filter_count,shown.size,records.size)
             setOnClickListener { configureFilter() }
+        })
+        val hiddenLive = records.count { !it.phase.terminal } - shown.count { !it.phase.terminal }
+        if (hiddenLive > 0) jobs.addView(TextView(this).apply {
+            text = getString(R.string.queue_filter_hidden_live,hiddenLive)
+        })
+        if (filter != QueueFilter.ALL || search.isNotBlank()) jobs.addView(Button(this).apply {
+            setText(R.string.queue_filter_reset)
+            setOnClickListener { filter=QueueFilter.ALL; search=""; render() }
         })
         if (shown.isEmpty() && records.isNotEmpty())
             jobs.addView(TextView(this).apply { setText(R.string.queue_filter_empty) })

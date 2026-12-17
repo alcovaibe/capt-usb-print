@@ -366,7 +366,9 @@ internal fun filterQueue(records: List<QueueRecord>, filter: QueueFilter, query:
             QueueFilter.FAILED -> row.phase.terminal && row.phase != QueuePhase.COUNTER_CONFIRMED
         }
         matches && (term.isEmpty() || row.id.toString().contains(term) || row.format.contains(term, true) ||
-            row.documentName?.contains(term, true) == true || row.failure?.contains(term, true) == true)
+            row.documentName?.contains(term, true) == true || row.failure?.contains(term, true) == true ||
+            row.phase.name.contains(term,true) || row.recoveredFromId?.toString()?.contains(term) == true ||
+            row.reprintOfId?.toString()?.contains(term) == true)
     }
 }
 

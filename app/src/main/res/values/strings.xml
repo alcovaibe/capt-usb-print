@@ -141,6 +141,7 @@
     <string name="queue_filter_failed">Ошибки и отменённые</string>
     <string name="queue_filter_query">Имя, ID, формат или код ошибки</string>
     <string name="queue_filter_reset">Сбросить</string>
+    <string name="queue_filter_hidden_live">Фильтр скрывает текущие или ожидающие задания: %1$d. Они остаются в очереди; общие действия применяются ко всей очереди.</string>
     <string name="queue_filter_empty">По выбранному фильтру ничего не найдено</string>
     <string name="queue_event_channel">События печати</string>
     <string name="queue_event_pause">Откройте очередь и подтвердите продолжение после проверки листов.</string>

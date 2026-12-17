@@ -39,6 +39,8 @@ class StageCQueueTest {
         assertEquals(listOf(2L),filterQueue(rows,QueueFilter.FAILED,"timeout").map { it.id })
         assertEquals(listOf(3L),filterQueue(rows,QueueFilter.COMPLETED,"").map { it.id })
         assertEquals(3,rows.size)
+        assertEquals(listOf(3L),filterQueue(rows,QueueFilter.ALL,"COUNTER_CONFIRMED").map { it.id })
+        assertEquals(listOf(4L),filterQueue(listOf(job(4).copy(reprintOfId=98)),QueueFilter.ALL,"98").map { it.id })
     }
     @Test fun removeSingleHistoryNeverDeletesLiveJobs() {
         val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.cancel(1)
