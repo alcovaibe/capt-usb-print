@@ -60,12 +60,35 @@ class DocumentSession internal constructor(
 
     internal fun validatePlan(plan: JobSpecification) {
         check(!closed)
-        if (preparedPdfLayout == null) require(plan.layout != DocumentLayout.PREPARED_PDF)
+        if (preparedPdfLayout == null) {
+            require(plan.layout != DocumentLayout.PREPARED_PDF)
+            require(plan.pageOrientations.isEmpty() || (overview.format == DocumentFormat.PDF &&
+                plan.layout == DocumentLayout.APP_FIT && plan.pagesPerSheet == 1 &&
+                plan.pageOrientations.keys == plan.pageIndices.toSet()))
+        }
         else {
             require(plan.layout == DocumentLayout.PREPARED_PDF && plan.contentRotationDegrees == 0)
             require(plan.pageOrientations.keys == plan.pageIndices.toSet())
             require(plan.pageIndices.all { it in preparedPdfLayout.orientations.indices &&
                 plan.orientationForPage(it) == preparedPdfLayout.orientations[it] })
+        }
+    }
+
+    /** Read actual PDF page dimensions on the intake worker, never on UI. */
+    internal fun readPageOrientations(cancelled: () -> Boolean): List<Orientation> {
+        check(!closed)
+        if (overview.format != DocumentFormat.PDF)
+            return listOf(PageOrientationChoice.AUTO.resolve(overview.width, overview.height))
+        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
+        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
+            descriptor.close(); throw error
+        }
+        return renderer.use { pdf ->
+            check(pdf.pageCount == overview.pageCount)
+            (0 until pdf.pageCount).map { index ->
+                if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+                pdf.openPage(index).use { PageOrientationChoice.AUTO.resolve(it.width, it.height) }
+            }
         }
     }
 
@@ -278,11 +301,12 @@ class DocumentSession internal constructor(
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit,
         preservePdfLayout: Boolean,
         pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
-        scalePercent: Int = 0) {
+        scalePercent: Int = 0, tonerSaver: Boolean = false, contrastPercent: Int = 100,
+        margins: com.cryonum.captusbprint.core.PrintMargins? = null) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
-        require(!preserve || (overview.format == DocumentFormat.PDF && rotation == 0))
+        require(!preserve || (overview.format == DocumentFormat.PDF && rotation == 0 && margins == null))
         require(scalePercent == 0 || (!preserve && overview.format == DocumentFormat.PDF && scalePercent in 25..200))
         if (preparedPdfLayout != null) require(orientation == preparedPdfLayout.orientations[pageIndex])
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
@@ -301,11 +325,11 @@ class DocumentSession internal constructor(
                     bitmap.eraseColor(Color.WHITE)
                     val matrix = Matrix().apply {
                         setValues(if (preserve) SystemPdfGeometry.matrix(width, height, orientation, y)
-                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y, scalePercent))
+                            else PrintRasterGeometry.matrix(width, height, orientation, rotation, y, scalePercent, margins))
                     }
-                    val clip = if (scalePercent == 0) Rect(0, 0, 4960, tileLines) else {
-                        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
-                        Rect(inset, maxOf(0, inset-y), 4960-inset, minOf(tileLines, 7016-inset-y))
+                    val clip = if (scalePercent == 0 && margins == null) Rect(0, 0, 4960, tileLines) else {
+                        val p = A4PageGeometry.physicalPrintableBox(orientation, margins)
+                        Rect(p.left.toInt(), maxOf(0, p.top.toInt()-y), p.right.toInt(), minOf(tileLines, p.bottom.toInt()-y))
                     }
                     if (!clip.isEmpty) draw(bitmap, clip, matrix)
                     var offset = 0
@@ -314,7 +338,7 @@ class DocumentSession internal constructor(
                         val lines = minOf(64, tileLines - offset)
                         bitmap.getPixels(pixels, 0, 4960, 0, offset, 4960, lines)
                         consumer(y + offset, MonochromeBands.packArgb(
-                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines))
+                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines, tonerSaver = tonerSaver, contrastPercent = contrastPercent))
                         offset += lines
                     }
                     y += tileLines
@@ -357,18 +381,36 @@ class DocumentSession internal constructor(
         }
     }
 
+    /** Only an entirely white nominal print raster is considered blank.
+     * Stop on the first marked band. Tone saving must not hide faint content. */
+    internal fun isBlankPrintPage(pageIndex: Int, plan: JobSpecification, cancelled: () -> Boolean): Boolean {
+        require(overview.format == DocumentFormat.PDF && plan.pagesPerSheet == 1 && !plan.manualDuplex)
+        class NonBlank : RuntimeException()
+        return try {
+            forEachPrintBand(pageIndex, plan.orientationForPage(pageIndex), plan.contentRotationDegrees,
+                cancelled, { _, band -> if (band.any { it != 0.toByte() }) throw NonBlank() },
+                preservePdfLayout = plan.layout != com.cryonum.captusbprint.core.DocumentLayout.APP_FIT,
+                pdfTileRows = 64, scalePercent = plan.scalePercent, margins = plan.margins)
+            true
+        } catch (_: NonBlank) { false }
+    }
+
     /** Compose a portrait A4 sheet directly at 600 dpi, in bounded tiles.
      * Each source page stays within its own cell; the incomplete last group is blank.
      * No full ARGB sheet or intermediate PDF is allocated. */
     fun forEachNUpBand(group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean,
-                      consumer: (Int, ByteArray) -> Unit) {
+                      consumer: (Int, ByteArray) -> Unit,
+                      pdfTileRows: Int = RasterMemoryPolicy.pdfRows(false, Runtime.getRuntime().maxMemory()),
+                      tonerSaver: Boolean = false, contrastPercent: Int = 100,
+                      margins: com.cryonum.captusbprint.core.PrintMargins? = null) {
         check(!closed && overview.format == DocumentFormat.PDF && preparedPdfLayout == null)
         require(pagesPerSheet in setOf(2, 4, 8) && group.size in 1..pagesPerSheet &&
             group.distinct().size == group.size && group.all { it in 0 until overview.pageCount })
         val columns = if (pagesPerSheet == 2) 1 else 2
         val rows = pagesPerSheet / columns
-        val tileRows = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64
-        val inset = A4PageGeometry.PROVISIONAL_INSET_PX
+        require(pdfTileRows in setOf(64, 256))
+        val tileRows = pdfTileRows
+        val printable = A4PageGeometry.printableBox(Orientation.PORTRAIT, margins)
         val width = CaptTestPage.WIDTH
         val height = CaptTestPage.HEIGHT
         val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
@@ -386,10 +428,10 @@ class DocumentSession internal constructor(
                     group.forEachIndexed { index, sourceIndex ->
                         val column = index % columns
                         val row = index / columns
-                        val left = inset + (width - 2 * inset) * column / columns + 24
-                        val right = inset + (width - 2 * inset) * (column + 1) / columns - 24
-                        val top = inset + (height - 2 * inset) * row / rows + 24
-                        val bottom = inset + (height - 2 * inset) * (row + 1) / rows - 24
+                        val left = (printable.left + printable.width * column / columns).toInt() + 24
+                        val right = (printable.left + printable.width * (column + 1) / columns).toInt() - 24
+                        val top = (printable.top + printable.height * row / rows).toInt() + 24
+                        val bottom = (printable.top + printable.height * (row + 1) / rows).toInt() - 24
                         if (bottom <= y || top >= y + lines) return@forEachIndexed
                         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
                         pdf.openPage(sourceIndex).use { page ->
@@ -409,7 +451,7 @@ class DocumentSession internal constructor(
                         tile.getPixels(pixels, 0, width, 0, offset, width, bandLines)
                         consumer(y+offset, MonochromeBands.packArgb(
                             if (bandLines == 64) pixels else pixels.copyOf(width*bandLines),
-                            width, y+offset, bandLines))
+                            width, y+offset, bandLines, tonerSaver = tonerSaver, contrastPercent = contrastPercent))
                     }
                 }
             } finally { tile.recycle() }
@@ -419,15 +461,18 @@ class DocumentSession internal constructor(
     /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean): Bitmap =
-        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled)
+        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled = cancelled)
 
     fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
-        group: List<Int>, pagesPerSheet: Int, scalePercent: Int, cancelled: () -> Boolean): Bitmap {
+        group: List<Int>, pagesPerSheet: Int, scalePercent: Int,
+        lowMemory: Boolean = false, tonerSaver: Boolean = false, contrastPercent: Int = 100,
+        margins: com.cryonum.captusbprint.core.PrintMargins? = null, cancelled: () -> Boolean): Bitmap {
+        val tileRows = RasterMemoryPolicy.pdfRows(lowMemory, Runtime.getRuntime().maxMemory())
         val raw = ByteArray(620 * 7016)
         val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
-        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept)
+        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows, tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
-            preservePdfLayout = preparedPdfLayout != null, scalePercent = scalePercent)
+            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent, tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016
@@ -457,7 +502,10 @@ class DocumentSession internal constructor(
     }
 
     fun renderPreparedPrintPreview(pageIndex: Int, cancelled: () -> Boolean): Bitmap =
-        renderPrintPreview(pageIndex, requireNotNull(preparedPdfLayout).orientations[pageIndex], 0, cancelled)
+        renderPreparedPrintPreview(pageIndex, false, 100, cancelled)
+    fun renderPreparedPrintPreview(pageIndex: Int, tonerSaver: Boolean, contrastPercent: Int = 100, cancelled: () -> Boolean): Bitmap =
+        renderLayoutPreview(pageIndex, requireNotNull(preparedPdfLayout).orientations[pageIndex], 0,
+            listOf(pageIndex), 1, 0, tonerSaver = tonerSaver, contrastPercent = contrastPercent, cancelled = cancelled)
 
     /** Affine source-to-A4 mapping, identical for PDF and decoded image content.
      * 90 degrees clockwise: (x,y) -> (H-y,x), then FIT into target.
@@ -512,3 +560,8 @@ class DocumentSession internal constructor(
     }
 }
 
+
+/** Lower tile height preserves 600 dpi and bit ordering. */
+internal object RasterMemoryPolicy {
+    fun pdfRows(forceLow: Boolean, heapBytes: Long): Int = if (forceLow || heapBytes < 64L * 1024 * 1024) 64 else 256
+}

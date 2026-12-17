@@ -42,6 +42,22 @@ class DocumentActivity : Activity() {
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var collate: CheckBox
+    private lateinit var tonerSaver: CheckBox
+    private var reviewedTonerSaver = false
+    private lateinit var contrast: Spinner
+    private val contrastChoices = listOf(50,75,100,125,150,175,200)
+    private var reviewedContrast = 100
+    private var margins: com.cryonum.captusbprint.core.PrintMargins? = null
+    private var reviewedMargins: com.cryonum.captusbprint.core.PrintMargins? = null
+    private var sourceOrientations = emptyList<Orientation>()
+    private var reviewedOrientation = Orientation.PORTRAIT
+    private var reviewedRotation = 0
+    private lateinit var marginButton: Button
+    private lateinit var skipBlank: CheckBox
+    private var blankScan = false
+    private val blankCancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private var blankSelection: Pair<JobSpecification, Set<Int>>? = null
+    private fun selectedContrast() = contrastChoices[contrast.selectedItemPosition.coerceIn(0, contrastChoices.lastIndex)]
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
     private lateinit var scaleMode: Spinner
@@ -111,6 +127,11 @@ class DocumentActivity : Activity() {
             setText(R.string.document_cancel_import)
             visibility = View.GONE
             setOnClickListener {
+                if (blankScan) {
+                    blankCancelled.set(true)
+                    status.setText(R.string.document_blank_cancelled)
+                    return@setOnClickListener
+                }
                 ++generation; ++previewGeneration
                 importing = false; sourceUri = null; restoring = null
                 preview.showError(getString(R.string.document_import_cancelled))
@@ -148,6 +169,8 @@ class DocumentActivity : Activity() {
         layout.addView(parity)
         reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
         layout.addView(reverse)
+        skipBlank = CheckBox(this).apply { setText(R.string.document_skip_blank); isEnabled = false }
+        layout.addView(skipBlank)
         label(R.string.document_copies)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
@@ -156,6 +179,14 @@ class DocumentActivity : Activity() {
         layout.addView(copies)
         collate = CheckBox(this).apply { setText(R.string.document_collate); isChecked = true }
         layout.addView(collate)
+        tonerSaver = CheckBox(this).apply { setText(R.string.document_toner_saver) }
+        layout.addView(tonerSaver)
+        label(R.string.document_contrast)
+        contrast = Spinner(this).apply {
+            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item, contrastChoices.map { "$it%" })
+            setSelection(2)
+        }
+        layout.addView(contrast)
         manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
         layout.addView(manualDuplex)
         label(R.string.document_nup)
@@ -175,6 +206,11 @@ class DocumentActivity : Activity() {
         }
         layout.addView(scaleValue)
         layout.addView(TextView(this).apply { setText(R.string.document_scale_help) })
+        marginButton = Button(this).apply {
+            setText(R.string.document_margins_default)
+            setOnClickListener { configureMargins() }
+        }
+        layout.addView(marginButton)
         label(R.string.document_orientation)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
@@ -186,6 +222,10 @@ class DocumentActivity : Activity() {
         layout.addView(orientation)
         rotation = CheckBox(this).apply { setText(R.string.document_rotate) }
         layout.addView(rotation)
+        layout.addView(Button(this).apply {
+            setText(R.string.document_profiles)
+            setOnClickListener { configureProfile() }
+        })
         nUp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 val source = session ?: return
@@ -203,6 +243,13 @@ class DocumentActivity : Activity() {
         }
         orientation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        tonerSaver.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        contrast.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (session != null) requestPreview(displayedPage)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         status = TextView(this).apply { setTextIsSelectable(true) }
         layout.addView(status)
         print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); setOnClickListener { confirmPrint() } }
@@ -253,6 +300,7 @@ class DocumentActivity : Activity() {
         visible = false
         saveRange()
         if (testRunning) testCancelled.set(true)
+        if (blankScan) blankCancelled.set(true)
         super.onStop()
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -302,7 +350,8 @@ class DocumentActivity : Activity() {
                     snapshot.use { source ->
                         val meta = source.overview
                         val plan = JobSpecification.create(meta.pageCount, "", 1,
-                            PageOrientationChoice.AUTO.resolve(meta.width, meta.height))
+                            PageOrientationChoice.AUTO.resolve(meta.width, meta.height),
+                            autoOrientations = if (meta.format == DocumentFormat.PDF) source.readPageOrientations { request != generation } else null)
                         held.add(PrintQueueRuntime.enqueue(applicationContext, source, plan, device.deviceName,
                             UUID.randomUUID().toString(), label))
                         labels.add("${label ?: meta.format.name} — ${plan.outputPageOrder.size}")
@@ -376,6 +425,7 @@ class DocumentActivity : Activity() {
         saveRange()
         sourceUri = uri
         documentName = null
+        blankSelection = null
         val request = ++generation
         ++previewGeneration
         previewReady = false
@@ -389,6 +439,7 @@ class DocumentActivity : Activity() {
             var officeSource: File? = null
             var officeKind: OfficeKind? = null
             var candidateSession: DocumentSession? = null
+            var candidateOrientations = emptyList<Orientation>()
             // A name is optional, local-only and untrusted. Never query the provider
             // (including DISPLAY_NAME): a granted stream need not support metadata.
             val name = com.cryonum.captusbprint.queue.documentNameHint(uri.lastPathSegment)
@@ -407,7 +458,10 @@ class DocumentActivity : Activity() {
                         val directory = File(cacheDir, "stage-c-inspection").apply { check(isDirectory || mkdirs()) }
                         val target = File(directory, "${UUID.randomUUID()}.bin")
                         java.nio.file.Files.move(imported.file.toPath(), target.toPath())
-                        DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }.also { candidateSession = it }
+                        DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }.also {
+                            candidateSession = it
+                            candidateOrientations = it.readPageOrientations { request != generation }
+                        }
                     }
                 }
             }
@@ -444,6 +498,7 @@ class DocumentActivity : Activity() {
                     }
                     runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     session = source
+                    sourceOrientations = candidateOrientations
                     documentName = name
                     val meta = source.overview
                     message.text = getString(R.string.document_meta, meta.format.label,
@@ -458,14 +513,20 @@ class DocumentActivity : Activity() {
                     reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
                     copies.setText(saved?.getString("copies") ?: "1")
                     collate.isChecked = saved?.getBoolean("collate", true) ?: true
+                    tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
+                    contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
                     manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
+                    skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
+                    skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
                     nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
                     nUp.isEnabled = source.overview.format == DocumentFormat.PDF
                     scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
                     scaleValue.setText(saved?.getString("scaleValue") ?: "100")
                     scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
                     scaleValue.isEnabled = scaleMode.isEnabled
+                    margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
+                    updateMarginsLabel()
                     // Keep an invalid remembered selection visible; never silently
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
@@ -486,11 +547,13 @@ class DocumentActivity : Activity() {
     internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean)
     internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing)
 
-    private fun selectedOrientation(): Orientation {
+    private fun orientationMode() = findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0
+    private fun selectedOrientation(page: Int = 0): Orientation {
         val source = session ?: return Orientation.PORTRAIT
-        return when (findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0) {
+        return when (orientationMode()) {
             1 -> Orientation.PORTRAIT; 2 -> Orientation.LANDSCAPE
-            else -> PageOrientationChoice.AUTO.resolve(source.overview.width, source.overview.height)
+            else -> if (nUp.selectedItemPosition > 0) Orientation.PORTRAIT
+                else sourceOrientations.getOrNull(page) ?: PageOrientationChoice.AUTO.resolve(source.overview.width, source.overview.height)
         }
     }
     private fun requestPreview(page: Int) {
@@ -498,16 +561,20 @@ class DocumentActivity : Activity() {
         if (copying || page !in 0 until source.overview.pageCount) return
         val request = generation
         val render = ++previewGeneration
-        val orientation = selectedOrientation()
         val degrees = if (rotation.isChecked) 90 else 0
         val currentPlan = runCatching { plan(source) }.getOrNull()
+        val orientation = if (currentPlan != null && page in currentPlan.pageIndices) currentPlan.orientationForPage(page)
+            else selectedOrientation(page)
         val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
         val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
         val scale = currentPlan?.scalePercent ?: 0
+        val toner = tonerSaver.isChecked
+        val contrastValue = selectedContrast()
+        val marginValue = margins
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -516,7 +583,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue; reviewedOrientation = orientation; reviewedRotation = degrees
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -524,15 +591,143 @@ class DocumentActivity : Activity() {
             }
         }
     }
-    private fun plan(source: DocumentSession): JobSpecification {
+    /** Three explicit reusable slots, containing only settings, no URIs or page selections. */
+    private fun configureProfile() {
+        if (copying || session == null) return
+        val prefs = getSharedPreferences("print-profiles", MODE_PRIVATE)
+        val labels = (1..3).map { slot ->
+            getString(R.string.document_profile_slot,slot) +
+                if (prefs.contains("slot-$slot")) " •" else ""
+        }.toTypedArray()
+        AlertDialog.Builder(this).setTitle(R.string.document_profiles).setItems(labels) { _, index ->
+            val key = "slot-${index+1}"
+            AlertDialog.Builder(this).setTitle(labels[index]).setItems(arrayOf(
+                getString(R.string.document_profile_load),getString(R.string.document_profile_save),
+                getString(R.string.document_profile_delete))) { _, action ->
+                when (action) {
+                    0 -> {
+                        val raw = prefs.getString(key,null)
+                        if (raw == null) { status.setText(R.string.document_profile_empty); return@setItems }
+                        runCatching { applyProfile(org.json.JSONObject(raw)) }.onFailure {
+                            status.setText(R.string.document_profile_incompatible)
+                        }
+                    }
+                    1 -> {
+                        if (runCatching { plan(requireNotNull(session)) }.isFailure) {
+                            status.setText(R.string.document_plan_invalid); return@setItems
+                        }
+                        val value = org.json.JSONObject()
+                            .put("copies",copies.text.toString().trim().toInt())
+                            .put("collate",collate.isChecked).put("toner",tonerSaver.isChecked)
+                            .put("contrast",contrast.selectedItemPosition).put("duplex",manualDuplex.isChecked)
+                            .put("nup",nUp.selectedItemPosition).put("scaleMode",scaleMode.selectedItemPosition)
+                            .put("scaleValue",scaleValue.text.toString().trim().take(3))
+                            .put("orientation",orientationMode()).put("rotate",rotation.isChecked)
+                            .put("skipBlank",skipBlank.isChecked)
+                        margins?.let { value.put("margins",org.json.JSONArray(it.millimeters())) }
+                        prefs.edit().putString(key,value.toString()).apply()
+                        status.setText(R.string.document_profile_saved)
+                    }
+                    2 -> prefs.edit().remove(key).apply()
+                }
+            }.show()
+        }.show()
+    }
+    private fun applyProfile(value: org.json.JSONObject) {
+        val source = requireNotNull(session)
+        val pdf = source.overview.format == DocumentFormat.PDF
+        val count = value.getInt("copies").also { require(it in 1..JobSpecification.MAX_COPIES) }
+        val mode = value.getInt("orientation").also { require(it in 0..2) }
+        val n = value.getInt("nup").also { require(it in 0..3) }
+        val scale = value.getInt("scaleMode").also { require(it in 0..2) }
+        val custom = value.optString("scaleValue","100")
+        if (scale == 2) require(custom.toInt() in 25..200)
+        val mappedMargins = value.optJSONArray("margins")?.let { array ->
+            require(array.length()==4)
+            com.cryonum.captusbprint.core.PrintMargins.from((0 until 4).map { array.getInt(it) })
+        }
+        val duplex = value.optBoolean("duplex")
+        val skip = value.optBoolean("skipBlank")
+        val rotate = if (value.optBoolean("rotate")) 90 else 0
+        val contrastIndex = value.optInt("contrast",2).also { require(it in contrastChoices.indices) }
+        val pagesPerSheet = listOf(1,2,4,8)[n]
+        val scalePercent = when(scale) { 1 -> 100; 2 -> custom.toInt(); else -> 0 }
+        require(pdf || (n==0 && scale==0 && !duplex && !skip))
+        require(!skip || (!duplex && n==0))
+        val paperOrientation = when(mode) {
+            1 -> Orientation.PORTRAIT
+            2 -> Orientation.LANDSCAPE
+            else -> if (n>0) Orientation.PORTRAIT else sourceOrientations.firstOrNull()
+                ?: PageOrientationChoice.AUTO.resolve(source.overview.width,source.overview.height)
+        }
+        // Validate the entire candidate against the current document and selection
+        // before touching any widget. A rejected profile must not partly apply.
+        val revised = JobSpecification.create(source.overview.pageCount,selectedRange(source),count,paperOrientation,
+            contentRotationDegrees=rotate,parity=PageParity.entries[parity.selectedItemPosition.coerceIn(0,2)],
+            reverse=reverse.isChecked,collated=value.optBoolean("collate",true),manualDuplex=duplex,
+            pagesPerSheet=pagesPerSheet,scalePercent=scalePercent,tonerSaver=value.optBoolean("toner"),
+            contrastPercent=contrastChoices[contrastIndex],margins=mappedMargins,
+            autoOrientations=if(pdf && mode==0 && n==0) sourceOrientations else null)
+        source.validatePlan(revised)
+        copies.setText(count.toString()); collate.isChecked=value.optBoolean("collate",true)
+        tonerSaver.isChecked=value.optBoolean("toner")
+        contrast.setSelection(contrastIndex)
+        manualDuplex.isChecked=value.optBoolean("duplex")
+        nUp.setSelection(n); scaleMode.setSelection(scale); scaleValue.setText(custom)
+        orientation.check((0 until orientation.childCount).map { orientation.getChildAt(it) }
+            .first { it.tag == mode }.id)
+        rotation.isChecked=value.optBoolean("rotate"); skipBlank.isChecked=value.optBoolean("skipBlank")
+        margins=mappedMargins; updateMarginsLabel(); blankSelection=null
+        requestPreview(revised.outputPageOrder.first())
+        status.setText(R.string.document_profile_loaded)
+    }
+
+    private fun updateMarginsLabel() {
+        marginButton.text = margins?.let { getString(R.string.document_margins_value, it.left, it.top, it.right, it.bottom) }
+            ?: getString(R.string.document_margins_default)
+    }
+    private fun configureMargins() {
+        if (copying) return
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,0,24,0) }
+        val fields = listOf(R.string.document_margin_left, R.string.document_margin_top,
+            R.string.document_margin_right, R.string.document_margin_bottom).mapIndexed { index, label ->
+            panel.addView(TextView(this).apply { setText(label) })
+            EditText(this).apply {
+                inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                setSingleLine(true); setText((margins?.millimeters()?.get(index) ?: 11).toString())
+                panel.addView(this)
+            }
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.document_margins_title).setView(panel)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setNeutralButton(R.string.document_margins_reset) { _, _ ->
+                margins = null; updateMarginsLabel(); requestPreview(displayedPage)
+            }.setPositiveButton(android.R.string.ok, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val value = runCatching { com.cryonum.captusbprint.core.PrintMargins.from(fields.map { it.text.toString().trim().toInt() }) }.getOrNull()
+                if (value == null) {
+                    fields.first().error = getString(R.string.document_margins_invalid); return@setOnClickListener
+                }
+                margins = value; updateMarginsLabel(); dialog.dismiss(); requestPreview(displayedPage)
+            }
+        }
+        dialog.show()
+    }
+
+    private fun selectedRange(source: DocumentSession): String {
         val range = pageRange.text.toString().trim()
         val start = startPage.text.toString().trim()
         require(start.isEmpty() || range.isEmpty()) // never silently override a selected range
-        val selection = if (start.isEmpty()) range else {
+        return if (start.isEmpty()) range else {
             val first = start.toInt()
             require(first in 1..source.overview.pageCount)
             "$first-${source.overview.pageCount}"
         }
+    }
+
+    private fun plan(source: DocumentSession): JobSpecification {
+        val selection = selectedRange(source)
         val n = listOf(1, 2, 4, 8)[nUp.selectedItemPosition.coerceIn(0, 3)]
         val scale = when (scaleMode.selectedItemPosition) {
             1 -> 100
@@ -543,11 +738,14 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast(), margins = margins,
+            autoOrientations = if (source.overview.format == DocumentFormat.PDF && orientationMode() == 0 && n == 1)
+                sourceOrientations.also { require(it.size == source.overview.pageCount) } else null)
     }
 
     private fun updatePrintActions() {
-        cancelImport.visibility = if (importing) View.VISIBLE else View.GONE
+        cancelImport.visibility = if (importing || blankScan) View.VISIBLE else View.GONE
+        cancelImport.setText(if (blankScan) R.string.document_blank_stop else R.string.document_cancel_import)
         printActions.visibility = if (session != null) View.VISIBLE else View.GONE
         print.isEnabled = previewReady && !copying
         testPrint.visibility = if (session?.overview?.format == DocumentFormat.PDF) View.VISIBLE else View.GONE
@@ -579,7 +777,7 @@ class DocumentActivity : Activity() {
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0) {
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100 || frozen.margins != null || skipBlank.isChecked) {
             status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
@@ -599,7 +797,7 @@ class DocumentActivity : Activity() {
             .setPositiveButton(R.string.document_test_action) { _, _ ->
                 if (source !== session || request != generation || page != displayedPage ||
                     !visible || !previewReady || copying || PrintQueueRuntime.hasWork() ||
-                    runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                    skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
                 copying = true; testRunning = true; testCancelled.set(false)
                 pick.isEnabled = false; pageRange.isEnabled = false; startPage.isEnabled = false; copies.isEnabled = false
                 rotation.isEnabled = false
@@ -646,13 +844,56 @@ class DocumentActivity : Activity() {
         return false
     }
 
+    private fun scanBlankPages(source: DocumentSession, raw: JobSpecification) {
+        if (source.overview.format != DocumentFormat.PDF || raw.manualDuplex || raw.pagesPerSheet != 1) {
+            status.setText(R.string.document_blank_incompatible); return
+        }
+        val version = generation
+        blankCancelled.set(false); blankScan = true; copying = true; pick.isEnabled = false
+        updatePrintActions()
+        worker.execute {
+            val result = runCatching {
+                val blank = linkedSetOf<Int>()
+                val stopped = { blankCancelled.get() || generation != version }
+                raw.pageIndices.forEachIndexed { index, page ->
+                    if (stopped()) throw CancellationException()
+                    if (source.isBlankPrintPage(page, raw, stopped)) blank.add(page)
+                    runOnUiThread {
+                        if (blankScan && generation == version && !isDestroyed)
+                            status.text = getString(R.string.document_blank_progress, index+1, raw.pageIndices.size)
+                    }
+                }
+                blank.toSet()
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || generation != version) return@runOnUiThread
+                blankScan = false; copying = false; pick.isEnabled = true; updatePrintActions()
+                if (blankCancelled.get() || result.isFailure) {
+                    status.setText(if (blankCancelled.get() || result.exceptionOrNull() is CancellationException)
+                        R.string.document_blank_cancelled else R.string.document_blank_failed)
+                    return@runOnUiThread
+                }
+                if (!visible || source !== session || !skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != raw) return@runOnUiThread
+                blankSelection = raw to result.getOrThrow()
+                confirmPrint()
+            }
+        }
+    }
+
     private fun confirmPrint() {
         if (!checkQueueForPrint()) return
         val source = session ?: return
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
-        val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
+        val raw = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
+        val skipping = skipBlank.isChecked
+        if (skipping && blankSelection?.first != raw) { scanBlankPages(source, raw); return }
+        val skipped = if (skipping) requireNotNull(blankSelection).second else emptySet()
+        val frozen = if (skipping) runCatching { raw.withoutBlankPages(skipped) }.getOrElse {
+            status.setText(R.string.document_blank_all); return
+        } else raw
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins ||
+            reviewedOrientation != frozen.orientationForPage(frozen.outputPageOrder.first()) || reviewedRotation != frozen.contentRotationDegrees) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -662,21 +903,35 @@ class DocumentActivity : Activity() {
             UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
         }.singleOrNull()
         if (device == null || !usb.hasPermission(device)) { status.setText(R.string.document_no_printer); return }
+        val storage = PrintQueueRuntime.estimateStorage(source.overview.copiedBytes,
+            source.overview.format == DocumentFormat.PDF, frozen.outputPageOrder.size)
+        if (!storage.fitsMinimum) { status.setText(R.string.queue_storage_limit); return }
+        val storageText = getString(R.string.document_storage_estimate,
+            android.text.format.Formatter.formatFileSize(this, storage.maximumBytes),
+            android.text.format.Formatter.formatFileSize(this, storage.availableBytes)) +
+            if (!storage.fitsMaximum) "\n" + getString(R.string.document_storage_uncertain) else ""
         val request = generation
         val submission = UUID.randomUUID().toString()
         AlertDialog.Builder(this).setTitle(R.string.document_print)
             .setMessage(getString(R.string.document_print_confirm, frozen.outputPageOrder.size,
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
                     (if (frozen.pageIndices.size > 20) ", …" else ""),
-                getString(if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait
-                    else R.string.document_landscape), frozen.contentRotationDegrees) +
+                getString(if (frozen.pageOrientations.values.distinct().size > 1) R.string.document_mixed_orientation
+                    else if (frozen.orientation == Orientation.PORTRAIT) R.string.document_portrait else R.string.document_landscape), frozen.contentRotationDegrees) +
                 (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
                 (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
-                (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else ""))
+                (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
+                (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
+                (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
+                (if (skipping) "\n" + getString(R.string.document_blank_confirm, skipped.size,
+                    skipped.take(30).joinToString(", ") { (it+1).toString() } + if (skipped.size > 30) ", …" else "") else "") +
+                (frozen.margins?.let { "\n" + getString(R.string.document_margins_value, it.left,it.top,it.right,it.bottom) } ?: "") +
+                "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
-                    runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                    !visible || skipBlank.isChecked != skipping ||
+                    runCatching { plan(source) }.getOrNull() != raw) return@setPositiveButton
                 if (!checkQueueForPrint()) return@setPositiveButton
                 // Notification denial does not remove the OS foreground-service requirement.
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -745,6 +1000,10 @@ class DocumentActivity : Activity() {
         outState.putInt("parity", parity.selectedItemPosition)
         outState.putBoolean("reverse", reverse.isChecked)
         outState.putBoolean("collate", collate.isChecked)
+        outState.putBoolean("tonerSaver", tonerSaver.isChecked)
+        outState.putInt("contrast", contrast.selectedItemPosition)
+        outState.putBoolean("skipBlank", skipBlank.isChecked)
+        margins?.let { outState.putIntArray("margins", it.millimeters().toIntArray()) }
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)

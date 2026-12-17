@@ -15,7 +15,11 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
     val submissionId: String? = null, val documentName: String? = null,
     val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
-    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null)
+    val recoveryChildId: Long? = null, val recoveredFromId: Long? = null,
+    val historyRetained: Boolean = false, val reprintOfId: Long? = null) {
+    // Persisted origin, independent of the volatile framework handle or Work.
+    val isSystemPrint: Boolean get() = format == "SYSTEM_PDF"
+}
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -46,6 +50,22 @@ internal class DocumentQueue {
         val at = records.indexOfFirst { it.id == parentId }
         check(at >= 0)
         records[at] = records[at].copy(recoveryChildId = child.id)
+    }
+    @Synchronized fun canReplaceWaiting(id: Long): Boolean = paused && active == null &&
+        records.any { it.id == id && it.phase == QueuePhase.QUEUED && it.ready &&
+            !it.usbStarted && it.confirmed == 0 && !it.isSystemPrint && !it.duplexAwaitingTurn }
+    @Synchronized fun replaceWaiting(id: Long, child: QueueRecord) {
+        check(canReplaceWaiting(id))
+        require(child.id > 0 && child.sheets in 1..2000 && child.recoveredFromId == id &&
+            child.phase == QueuePhase.QUEUED && child.ready && !child.usbStarted && child.confirmed == 0)
+        check(records.none { it.id == child.id })
+        check(child.format == records.single { it.id == id }.format && !child.isSystemPrint)
+        check(child.recoveryChildId == null && !child.historyRetained)
+        val at = records.indexOfFirst { it.id == id }
+        val parent = records[at]
+        records[at] = child
+        records.add(parent.copy(phase = QueuePhase.CANCELLED, failure = "JOB_EDITED", recoveryChildId = child.id))
+        while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal && it.id != id })
     }
     @Synchronized fun addPriority(record: QueueRecord) {
         check(active == null)
@@ -203,6 +223,15 @@ internal class DocumentQueue {
         records.add(0, old.copy(phase = QueuePhase.QUEUED, cancelRequested = false, failure = null, ready = true))
         paused = false
     }
+    @Synchronized fun markHistoryRetained(id: Long, retained: Boolean) {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0 && records[at].phase == QueuePhase.COUNTER_CONFIRMED)
+        records[at] = records[at].copy(historyRetained = retained)
+    }
+    @Synchronized fun removeHistory(id: Long) {
+        check(records.any { it.id == id && it.phase.terminal })
+        records.removeAll { it.id == id }
+    }
     @Synchronized fun clearHistory(retain: Set<Long>) {
         records.removeAll { it.phase.terminal && it.id !in retain }
     }
@@ -235,6 +264,9 @@ internal class QueueEta {
     private var rasterCount = 0
     private var printMillis = 0L
     private var printCount = 0
+    private var overheadMillis = 0L
+    private var overheadCount = 0
+    fun batchOverhead(ms: Long) { require(ms >= 0); overheadMillis += ms; overheadCount++ }
     fun raster(ms: Long) { require(ms >= 0); rasterMillis += ms.coerceAtLeast(1); rasterCount++ }
     fun printed(ms: Long) { require(ms >= 0); printMillis += ms.coerceAtLeast(1); printCount++ }
     private fun remaining(ms: Long, count: Int, left: Int): Long? {
@@ -243,10 +275,15 @@ internal class QueueEta {
         if (count < 2) return null
         return kotlin.math.ceil(ms.toDouble() / count * left / 1000).toLong().coerceAtLeast(1)
     }
-    fun estimate(rasterLeft: Int, sheetsLeft: Int): Pair<Long?, Long?> {
+    fun estimate(rasterLeft: Int, sheetsLeft: Int, batchesLeft: Int = 0): Pair<Long?, Long?> {
+        require(batchesLeft >= 0)
         val prep = remaining(rasterMillis, rasterCount, rasterLeft)
         val print = remaining(printMillis, printCount, sheetsLeft)
-        return prep to if (prep != null && print != null) prep + print else null
+        // Measured admission/validation/release overhead, not a fictional fixed
+        // printer speed. Before the first completed batch this component is unknown.
+        val overhead = if (overheadCount == 0) 0L
+            else kotlin.math.ceil(overheadMillis.toDouble() / overheadCount * batchesLeft / 1000).toLong()
+        return prep to if (prep != null && print != null) prep + print + overhead else null
     }
 }
 
@@ -304,3 +341,69 @@ internal fun documentNameHint(segment: String?): String? {
             setOf("pdf", "jpg", "jpeg", "png", "doc", "docx", "xls", "xlsx")
     }
 }
+
+/** Unknown job directories are not disposable when the durable index was lost. */
+internal fun shouldPreserveUnknownSpool(historyLost: Boolean, directory: Boolean): Boolean = historyLost && directory
+
+/** Conservative range; the compressed size cannot be known before rendering. */
+internal data class QueueStorageEstimate(val sourceBytes: Long, val batchPages: Int, val availableBytes: Long) {
+    init { require(sourceBytes in 0..256L*1024*1024 && batchPages in 0..16 && availableBytes >= 0) }
+    val minimumBytes: Long get() = sourceBytes + batchPages * (12L + 110L * 5L)
+    val maximumBytes: Long get() = sourceBytes + batchPages * (12L * 1024 * 1024 + 452)
+    val fitsMinimum: Boolean get() = availableBytes >= minimumBytes
+    val fitsMaximum: Boolean get() = availableBytes >= maximumBytes
+}
+
+/** Search local display labels and identifiers only; never inspect document bytes. */
+internal enum class QueueFilter { ALL, LIVE, COMPLETED, FAILED }
+internal fun filterQueue(records: List<QueueRecord>, filter: QueueFilter, query: String): List<QueueRecord> {
+    val term = query.trim().take(160)
+    return records.filter { row ->
+        val matches = when (filter) {
+            QueueFilter.ALL -> true
+            QueueFilter.LIVE -> !row.phase.terminal
+            QueueFilter.COMPLETED -> row.phase == QueuePhase.COUNTER_CONFIRMED
+            QueueFilter.FAILED -> row.phase.terminal && row.phase != QueuePhase.COUNTER_CONFIRMED
+        }
+        matches && (term.isEmpty() || row.id.toString().contains(term) || row.format.contains(term, true) ||
+            row.documentName?.contains(term, true) == true || row.failure?.contains(term, true) == true ||
+            row.phase.name.contains(term,true) || row.recoveredFromId?.toString()?.contains(term) == true ||
+            row.reprintOfId?.toString()?.contains(term) == true)
+    }
+}
+
+/** Evidence from retained queue history, not the printer's lifetime meter. */
+internal data class QueueHistoryStatistics(val jobs: Int, val completed: Int, val failed: Int,
+    val cancelled: Int, val uncertain: Int, val confirmedSides: Long, val live: Int,
+    val systemJobs: Int, val systemConfirmedSides: Long, val reprintJobs: Int,
+    val uncertainConfirmedSides: Long) {
+    companion object {
+        fun from(rows: List<QueueRecord>) = QueueHistoryStatistics(rows.size,
+            rows.count { it.phase == QueuePhase.COUNTER_CONFIRMED },
+            rows.count { it.phase == QueuePhase.ERROR },
+            rows.count { it.phase == QueuePhase.CANCELLED },
+            rows.count { it.phase == QueuePhase.OUTCOME_UNKNOWN },
+            rows.sumOf { it.confirmed.toLong() },
+            rows.count { !it.phase.terminal },
+            rows.count { it.isSystemPrint },
+            rows.filter { it.isSystemPrint }.sumOf { it.confirmed.toLong() },
+            rows.count { it.reprintOfId != null },
+            rows.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN }.sumOf { it.confirmed.toLong() })
+    }
+}
+
+internal fun isCompletionEvent(row: QueueRecord): Boolean =
+    row.phase == QueuePhase.COUNTER_CONFIRMED && row.confirmed == row.sheets
+
+internal enum class PaperEvent { WAITING, UNCERTAIN }
+internal fun paperEvent(row: QueueRecord, observed: Boolean): PaperEvent? = when {
+    row.phase == QueuePhase.WAITING_PAPER -> PaperEvent.WAITING
+    row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT" -> PaperEvent.WAITING
+    row.phase == QueuePhase.OUTCOME_UNKNOWN && (observed || row.failure in setOf("PAPER_OUT","PAPER_BOUNDARY_UNKNOWN")) -> PaperEvent.UNCERTAIN
+    else -> null
+}
+
+/** The notification is an inspection entry point, not permission to replay. */
+internal fun canOfferPauseNotification(rows: List<QueueRecord>, paused: Boolean): Boolean =
+    paused && rows.any { it.phase == QueuePhase.QUEUED && it.ready } &&
+        rows.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }

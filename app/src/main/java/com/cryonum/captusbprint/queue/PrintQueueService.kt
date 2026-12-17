@@ -25,6 +25,7 @@ class PrintQueueService : Service() {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             PrintQueueRuntime.initialize(this)
             if (intent?.action == CANCEL) PrintQueueRuntime.stopServiceJobs()
+            if (intent?.action == PAUSE) runCatching { PrintQueueRuntime.pauseAtBoundary() }
             PrintQueueWorker.execute {
                     try {
                         when (intent?.action) {
@@ -47,6 +48,10 @@ class PrintQueueService : Service() {
                     } catch (_: Throwable) {
                         PrintQueueRuntime.serviceFailure()
                     } finally {
+                        runCatching {
+                            if (PrintQueueRuntime.canNotifyPaused()) QueueEventNotifications.paused(this)
+                            else QueueEventNotifications.clearPause(this)
+                        }
                         if (!PrintQueueRuntime.hasRunnableWork() || PrintQueueRuntime.isPaused()) {
                             // A newer startId has its own queued worker command.
                             expectedStop.set(true)
@@ -71,9 +76,12 @@ class PrintQueueService : Service() {
         val open = PendingIntent.getActivity(this, 1, Intent(this, PrintQueueActivity::class.java), flags)
         val cancel = PendingIntent.getService(this, 2,
             Intent(this, PrintQueueService::class.java).setAction(CANCEL), flags)
+        val pause = PendingIntent.getService(this, 3,
+            Intent(this,PrintQueueService::class.java).setAction(PAUSE),flags)
         return Notification.Builder(this, CHANNEL).setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle(getString(R.string.queue_title)).setContentText(text)
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(android.R.drawable.ic_media_pause,getString(R.string.queue_pause_boundary),pause)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.queue_cancel_all), cancel)
             .build()
     }
@@ -84,6 +92,7 @@ class PrintQueueService : Service() {
     companion object {
         private const val CHANNEL = "capt_usb_jobs"
         private const val CANCEL = "com.cryonum.captusbprint.CANCEL_QUEUE"
+        private const val PAUSE = "com.cryonum.captusbprint.PAUSE_QUEUE"
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
         private const val PRINTER_CLEAR = "com.cryonum.captusbprint.CLEAR_PRINTER"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
@@ -132,5 +141,63 @@ class PrintQueueService : Service() {
             // Only callers reached from a visible Activity may start this service.
             context.startForegroundService(Intent(context, PrintQueueService::class.java).setAction(action).putExtra("jobId", id).putExtra("lastPrinted", lastPrinted))
         }
+    }
+}
+
+/** Advisory notifications never control the queue or expose document names. */
+internal object QueueEventNotifications {
+    private const val CHANNEL = "capt_usb_job_events"
+    private const val COMPLETION = 18
+    private const val PAPER = 19
+    private const val PAUSED = 20
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun post(context: Context, id: Int, title: String, message: String, tag: String? = null) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.queue_event_channel),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context,id,Intent(context,PrintQueueActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(tag,id,Notification.Builder(context,CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentTitle(title).setContentText(message)
+            .setContentIntent(open).setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    fun paper(context: Context, row: QueueRecord, observed: Boolean = false) {
+        val event = paperEvent(row,observed) ?: return
+        val title = if (event == PaperEvent.UNCERTAIN) R.string.queue_event_paper_uncertain else R.string.queue_waiting_paper
+        post(context,PAPER,context.getString(title),
+            context.getString(R.string.queue_event_paper,row.confirmed,row.sheets))
+    }
+    @android.annotation.SuppressLint("MissingPermission")
+    fun paused(context: Context) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (!manager.areNotificationsEnabled()) return
+        manager.createNotificationChannel(NotificationChannel(CHANNEL,context.getString(R.string.queue_event_channel),
+            NotificationManager.IMPORTANCE_DEFAULT))
+        val open = PendingIntent.getActivity(context,PAUSED,Intent(context,PrintQueueActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        manager.notify(PAUSED,Notification.Builder(context,CHANNEL).setSmallIcon(android.R.drawable.ic_media_pause)
+            .setContentTitle(context.getString(R.string.queue_paused)).setContentText(context.getString(R.string.queue_event_pause))
+            .setContentIntent(open).addAction(android.R.drawable.ic_media_play,context.getString(R.string.queue_resume),open)
+            .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build())
+    }
+    fun clearPause(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAUSED)
+    }
+    fun clearPaper(context: Context) {
+        (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(PAPER)
+    }
+    fun completed(context: Context, row: QueueRecord) {
+        if (!isCompletionEvent(row)) return
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        post(context,COMPLETION,context.getString(R.string.queue_event_complete),
+            context.getString(R.string.queue_progress,row.confirmed,row.sheets), "capt-completed-${row.id}")
+        // Separate notifications for independent jobs; keep the latest eight.
+        manager.activeNotifications.filter { it.id == COMPLETION && it.tag?.startsWith("capt-completed-") == true }
+            .sortedByDescending { it.postTime }.drop(8).forEach { manager.cancel(it.tag,it.id) }
     }
 }

@@ -53,19 +53,58 @@ internal object PrintQueueRuntime {
                             val deviceKey: String, val directory: File,
                             val systemMetadata: Map<String, Any?>? = null,
                             var prepared: Map<Int, StoredCaptPage>? = null,
+                            val batchLimit: Int = DocumentContinuation.PDF_BATCH_SHEETS,
                             val staged: Boolean = source?.overview?.format?.name == "PDF" &&
-                                (plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex),
+                                (plan.outputPageOrder.size > batchLimit || plan.manualDuplex),
                             var sourceDigest: String? = null,
                             val recoveredFrom: Long? = null)
     private fun root() = File(app.noBackupFilesDir, "print-queue").apply { mkdirs() }
     private fun history() = File(app.noBackupFilesDir, "print-history.json")
+    @Synchronized fun requestedBatchLimit(): Int = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getInt("batchLimit", 0).takeIf { it == 0 || it in DocumentContinuation.batchChoices } ?: 0
+    @Synchronized fun setRequestedBatchLimit(limit: Int) {
+        require(limit == 0 || limit in DocumentContinuation.batchChoices)
+        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putInt("batchLimit", limit).apply()
+    }
+    @Synchronized fun lowMemoryMode(): Boolean = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getBoolean("lowMemory", false)
+    @Synchronized fun setLowMemoryMode(enabled: Boolean) {
+        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putBoolean("lowMemory", enabled).apply()
+    }
+    @Synchronized private fun newBatchLimit(): Int = DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
+        if (lowMemoryMode()) 32L * 1024 * 1024 else Runtime.getRuntime().maxMemory(), minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(),
+            root().usableSpace - HEADROOM).coerceAtLeast(0))
+    @Synchronized private fun availableSpoolBytes(): Long =
+        minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM).coerceAtLeast(0)
+    @Synchronized fun estimateStorage(sourceBytes: Long, pdf: Boolean, outputSheets: Int): QueueStorageEstimate {
+        val available = availableSpoolBytes()
+        val limit = if (pdf) DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
+            if (lowMemoryMode()) 32L * 1024 * 1024 else Runtime.getRuntime().maxMemory(),
+            (available - sourceBytes).coerceAtLeast(0)) else 1
+        return QueueStorageEstimate(sourceBytes, minOf(outputSheets, limit), available)
+    }
+    @Synchronized private fun prefetchStopped(): Boolean = queue.paused || maintenanceBusy
+    @Synchronized private fun canPrefetch(pages: Int): Boolean =
+        !lowMemoryMode() && DocumentContinuation.canPrefetch(pages, Runtime.getRuntime().maxMemory(),
+            minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM))
+    private fun restoredMargins(json: JSONObject): com.cryonum.captusbprint.core.PrintMargins? =
+        json.optJSONArray("margins")?.let { values ->
+            check(values.length() == 4)
+            com.cryonum.captusbprint.core.PrintMargins.from((0 until 4).map { values.getInt(it) })
+        }
+    private fun restoredBatchLimit(json: JSONObject): Int =
+        json.optInt("batchLimit", DocumentContinuation.PDF_BATCH_SHEETS).also { check(it in DocumentContinuation.batchChoices) }
+    private fun preservationMarker() = File(app.noBackupFilesDir, "print-history-preserve-spool.json")
+    private var preserveUnknownSpool = false
+    @Synchronized fun preservedUnknownBytes(): Long = if (preserveUnknownSpool) orphanBytes else 0L
 
     @Synchronized fun initialize(context: Context) {
         if (initialized) return
         app = context.applicationContext
         val f = history()
+        preserveUnknownSpool = preservationMarker().exists()
         try {
-            if (f.isFile) {
+            if (f.isFile || File(f.path + ".bak").isFile) {
                 check(f.length() <= 1024 * 1024)
                 val json = JSONObject(AtomicFile(f).openRead().bufferedReader().use { it.readText() })
                 if (json.optBoolean("maintenancePending"))
@@ -83,7 +122,9 @@ internal object PrintQueueRuntime {
                         documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }),
                         manualDuplex = o.optBoolean("manualDuplex"), duplexAwaitingTurn = o.optBoolean("duplexAwaitingTurn"),
                         recoveryChildId = o.optLong("recoveryChildId", 0).takeIf { it > 0 },
-                        recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 })
+                        recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 },
+                        historyRetained = o.optBoolean("historyRetained"),
+                        reprintOfId = o.optLong("reprintOfId", 0).takeIf { it > 0 })
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -108,8 +149,13 @@ internal object PrintQueueRuntime {
                 check(allocations.values.sum() <= MAX_DISK_BYTES)
                 // Never replay at boot: all restored, published PDF jobs require explicit resume.
                 queue.restore(records, json.optBoolean("paused"), resumable, parked)
+            } else if (root().listFiles()?.any { it.isDirectory } == true) {
+                error("HISTORY_MISSING_WITH_SPOOL")
             }
         } catch (_: Exception) {
+            // Unknown files may be the only copies of interrupted documents.
+            // Persist a fail-closed marker before replacing unreadable history.
+            preserveUnknownSpool = true
             // Corrupt metadata must not prevent manual diagnostics or imply a successful print.
             sources.clear(); allocations.clear()
             queue.restore(listOf(QueueRecord(ids.incrementAndGet(), "UNKNOWN", 1,
@@ -128,11 +174,25 @@ internal object PrintQueueRuntime {
                     }
                 }
             }
+        // A successful job's retained PDF is a local history artifact, never runnable.
+        queue.snapshot().filter { it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained }
+            .sortedByDescending { it.id }.take(if (keepCompletedPdf()) 4 else 0).forEach { record ->
+                runCatching { readManualRecovery(record) }.onSuccess { work ->
+                    val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
+                        sources[record.id] = work; allocations[record.id] = bytes
+                    }
+                }
+            }
+        queue.snapshot().filter { it.historyRetained && it.id !in sources }.forEach {
+            queue.markHistoryRetained(it.id,false)
+        }
         // Only an explicitly paused paper-out segment with a proven boundary may survive.
         // An unacknowledged release still requires explicit verified printer maintenance.
         // It remains paused until the user presses Continue; CRC is checked before USB.
         sweepOrphans()
-        ids.set(maxOf(ids.get(), queue.snapshot().maxOfOrNull { it.id } ?: 0))
+        ids.set(maxOf(ids.get(), queue.snapshot().maxOfOrNull { it.id } ?: 0,
+            root().listFiles()?.mapNotNull { it.name.toLongOrNull()?.takeIf { id -> id in 1 until Long.MAX_VALUE } }?.maxOrNull() ?: 0))
         initialized = true
         persist()
     }
@@ -158,7 +218,7 @@ internal object PrintQueueRuntime {
         }
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100), restoredMargins(json))
         check(plan.outputPageOrder.size == record.sheets)
         val file = File(directory, "source.bin")
         check(file.isFile && file.length() == json.getLong("sourceBytes") &&
@@ -168,11 +228,13 @@ internal object PrintQueueRuntime {
         // Only the immutable PDF and its recovery manifest are required for an
         // explicitly restored job. Never reuse an interrupted derived raster.
         directory.listFiles()?.filter { it.name.matches(Regex("page-[0-9]+\\.bin")) ||
-            it.name in setOf("resume.json", "resume.json.bak", "resume.json.new") }?.forEach {
+            it.name in setOf("resume.json", "resume.json.bak", "resume.json.new", "lookahead") }?.forEach {
             check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
         }
+        val batchLimit = restoredBatchLimit(json)
         return Work(null, plan, "", directory,
-            staged = plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex,
+            systemMetadata = if (record.isSystemPrint) mapOf("restoredSystemJob" to true) else null,
+            batchLimit = batchLimit, staged = plan.outputPageOrder.size > batchLimit || plan.manualDuplex,
             sourceDigest = digest, recoveredFrom = record.recoveredFromId)
     }
 
@@ -183,10 +245,10 @@ internal object PrintQueueRuntime {
         check(file.isFile)
         work.sourceDigest = work.sourceDigest ?: sourceDigest(work, cancelled)
         atomicWrite(manualFile(work), mapOf("schemaVersion" to 1, "jobId" to id,
-            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest,
+            "sourceBytes" to file.length(), "sourceSha256" to work.sourceDigest, "batchLimit" to work.batchLimit,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "layout" to work.plan.layout.name,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name }))
@@ -200,7 +262,7 @@ internal object PrintQueueRuntime {
             (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
                 "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY",
                 "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID",
-                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED")) ||
+                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED", "JOB_EDIT_FAILED")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
@@ -214,10 +276,80 @@ internal object PrintQueueRuntime {
         writeManualManifest(id, work) { false }
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         sources.filter { (other, item) -> manualFile(item).isFile &&
-            queue.snapshot().any { it.id == other && it.phase.terminal } }.keys
+            queue.snapshot().any { it.id == other && it.phase.terminal && it.confirmed < it.sheets } }.keys
             .sortedDescending().drop(4).forEach { cleanup(it) }
         main.post { listeners.forEach { it() } }
         return true
+    }
+
+    @Synchronized fun keepCompletedPdf(): Boolean = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getBoolean("keepCompletedPdf", false)
+    @Synchronized fun setKeepCompletedPdf(enabled: Boolean) {
+        check(app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit()
+            .putBoolean("keepCompletedPdf", enabled).commit())
+        if (!enabled) {
+            val retained = queue.snapshot().filter { it.historyRetained && it.phase == QueuePhase.COUNTER_CONFIRMED &&
+                !fileLeases.held(it.id) }
+            retained.forEach { queue.markHistoryRetained(it.id,false) }
+            persist()
+            retained.forEach { cleanup(it.id) }
+        }
+    }
+    @Synchronized private fun retainCompletedPdf(id: Long, work: Work): Boolean {
+        if (!keepCompletedPdf() || fileLeases.held(id)) return false
+        val row = queue.snapshot().firstOrNull { it.id == id } ?: return false
+        if (row.phase != QueuePhase.COUNTER_CONFIRMED || row.format != "PDF" ||
+            !File(work.directory, "source.bin").isFile || !manualFile(work).isFile) return false
+        work.directory.listFiles()?.filter { it.name !in setOf("source.bin", "manual-recovery.json") }?.forEach {
+            check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
+        }
+        work.prepared = null
+        allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        queue.markHistoryRetained(id, true)
+        persist()
+        queue.snapshot().filter { it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained }
+            .sortedByDescending { it.id }.drop(4).forEach {
+                queue.markHistoryRetained(it.id, false); persist(); cleanup(it.id)
+            }
+        return true
+    }
+    @Synchronized fun reprintPlan(id: Long): JobSpecification? =
+        if (keepCompletedPdf() && !fileLeases.held(id) && queue.snapshot().any { it.id == id && it.phase == QueuePhase.COUNTER_CONFIRMED && it.historyRetained })
+            sources[id]?.takeIf { manualFile(it).isFile && File(it.directory, "source.bin").isFile }?.plan
+        else null
+
+    /** User-confirmed new held job. Reuses bytes, never old USB state or counters. */
+    @Synchronized fun reprint(id: Long, expected: JobSpecification, deviceKey: String): Long {
+        check(!isPaused() && hasRoom() && reprintPlan(id) == expected) { "REPRINT_UNAVAILABLE" }
+        val original = sources.getValue(id)
+        val digest = requireNotNull(original.sourceDigest)
+        val nextId = ids.incrementAndGet()
+        val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
+        var published = false
+        try {
+            Os.link(File(original.directory, "source.bin").absolutePath, File(directory, "source.bin").absolutePath)
+            val limit = newBatchLimit()
+            val work = Work(null, expected, deviceKey, directory, batchLimit = limit,
+                staged = expected.outputPageOrder.size > limit || expected.manualDuplex, sourceDigest = digest)
+            rejectDuplicate(work)
+            writeManualManifest(nextId, work) { false }
+            val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            // Conservative accounting charges both logical owners despite shared inode.
+            check(orphanBytes + allocations.values.sum() + bytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+            queue.add(QueueRecord(nextId,"PDF",expected.outputPageOrder.size,ready=false,
+                documentName=queue.snapshot().single { it.id == id }.documentName,
+                manualDuplex=expected.manualDuplex, reprintOfId=id))
+            sources[nextId] = work; allocations[nextId] = bytes; published = true
+            persist()
+            return nextId
+        } catch (error: Throwable) {
+            if (published) {
+                queue.cancel(nextId)
+                runCatching { persist() }; cleanup(nextId)
+            } else if (!directory.deleteRecursively())
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            throw error
+        }
     }
 
     @Synchronized fun canRecover(id: Long): Boolean =
@@ -282,7 +414,7 @@ internal object PrintQueueRuntime {
             // the link while the manifest is written and fsynced outside the monitor.
             copied = source.linkForRecovery(directory)
             val newWork = Work(copied, plan, device, directory,
-                sourceDigest = work.sourceDigest, recoveredFrom = id)
+                batchLimit = work.batchLimit, sourceDigest = work.sourceDigest, recoveredFrom = id)
             writeManualManifest(nextId, newWork) { false }
             val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
@@ -350,11 +482,12 @@ internal object PrintQueueRuntime {
         } ?: emptyMap()
         val plan = JobSpecification.restorePrepared(indices, json.getInt("copies"),
             Orientation.valueOf(json.getString("orientation")), json.getInt("rotation"),
-            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0))
+            DocumentLayout.valueOf(json.getString("layout")), orientations, json.optInt("outputOffset", 0), json.optBoolean("collated", true), json.optBoolean("manualDuplex", false), json.optInt("pagesPerSheet", 1), json.optInt("scalePercent", 0), json.optBoolean("tonerSaver", false), json.optInt("contrastPercent", 100), restoredMargins(json))
         check(plan.outputPageOrder.size == record.sheets)
         val schema = json.getInt("schemaVersion")
         check(schema in 1..2)
         val staged = schema == 2 && json.getBoolean("staged")
+        val batchLimit = restoredBatchLimit(json)
         val sizes = json.getJSONObject("compressedBytes")
         val keys = sizes.keys().asSequence().map { key ->
             val page = key.toInt()
@@ -362,9 +495,9 @@ internal object PrintQueueRuntime {
             page
         }.toSet()
         val digest = if (staged) {
-            check(plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex)
-            check(keys.size <= DocumentContinuation.PDF_BATCH_SHEETS &&
-                keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true)))
+            check(plan.outputPageOrder.size > batchLimit || plan.manualDuplex)
+            check(keys.size <= batchLimit &&
+                keys.containsAll(DocumentContinuation.segment(plan, record.confirmed, true, batchLimit)))
             val source = File(directory, "source.bin")
             check(source.isFile && source.length() == json.getLong("sourceBytes") &&
                 source.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
@@ -373,9 +506,12 @@ internal object PrintQueueRuntime {
             check(keys == plan.outputPageOrder.toSet())
             null
         }
+        // Uncommitted speculative data is never part of a resume manifest.
+        check(File(directory, "lookahead").deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
         val prepared = keys.associateWith { StoredCaptPage.open(File(directory, "page-$it.bin"), sizes.getInt(it.toString())) }
-        val metadata = json.optJSONObject("systemPrint")?.let { mapOf("restoredPausedSystemJob" to true) }
-        return Work(null, plan, "", directory, metadata, prepared, staged, digest)
+        val metadata = if (record.isSystemPrint || json.optJSONObject("systemPrint") != null)
+            mapOf("restoredPausedSystemJob" to true) else null
+        return Work(null, plan, "", directory, metadata, prepared, batchLimit, staged, digest)
     }
     /** Hash the immutable private PDF only for an explicitly resumable paper pause. */
     private fun sourceDigest(work: Work, cancelled: () -> Boolean): String {
@@ -397,13 +533,13 @@ internal object PrintQueueRuntime {
 
     private fun writeWork(work: Work, confirmed: Int, resumeAllowed: Boolean) {
         atomicWrite(File(work.directory, "resume.json"), mapOf("schemaVersion" to if (work.staged) 2 else 1,
-            "staged" to work.staged,
+            "staged" to work.staged, "batchLimit" to work.batchLimit,
             "sourceBytes" to if (work.staged) File(work.directory, "source.bin").length() else null,
             "sourceSha256" to if (work.staged && resumeAllowed) requireNotNull(work.sourceDigest) else null,
             "resumeAllowed" to resumeAllowed, "confirmed" to confirmed,
             "pages" to work.plan.pageIndices, "copies" to work.plan.copies,
             "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
             "orientation" to work.plan.orientation.name, "rotation" to work.plan.contentRotationDegrees,
             "pageOrientations" to work.plan.pageOrientations.mapKeys { it.key.toString() }.mapValues { it.value.name },
             "layout" to work.plan.layout.name, "systemPrint" to work.systemMetadata,
@@ -422,6 +558,8 @@ internal object PrintQueueRuntime {
         // Queue history is bounded. An evicted terminal record must release its
         // private source and per-job report, unless a worker still holds a lease.
         val known = queue.snapshot().map { it.id }.toSet()
+        if (preserveUnknownSpool && !preservationMarker().exists())
+            atomicWrite(preservationMarker(), mapOf("schemaVersion" to 1, "preserveUnknownSpool" to true))
         atomicWrite(history(), mapOf("schemaVersion" to 2, "paused" to queue.paused,
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
@@ -430,7 +568,8 @@ internal object PrintQueueRuntime {
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
                 "submissionId" to r.submissionId, "documentName" to r.documentName,
                 "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
-                "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId) }))
+                "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId,
+                "historyRetained" to r.historyRetained, "reprintOfId" to r.reprintOfId) }))
         // Delete evicted files only AFTER the new history snapshot is durable.
         sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
             cleanup(id)
@@ -442,6 +581,8 @@ internal object PrintQueueRuntime {
     fun removeListener(listener: () -> Unit) { listeners.remove(listener) }
     @Synchronized fun snapshot() = queue.snapshot()
     @Synchronized fun isPaused() = queue.paused || maintenanceBusy || CaptPrinterStateStore.requiresClear(app)
+    @Synchronized fun canNotifyPaused() = canOfferPauseNotification(queue.snapshot(),
+        queue.paused && !maintenanceBusy && !CaptPrinterStateStore.requiresClear(app))
     @Synchronized fun hasRunnableWork() = !maintenanceBusy && !CaptPrinterStateStore.requiresClear(app) && queue.hasRunnableWork()
     @Synchronized fun hasWork() = queue.snapshot().any { !it.phase.terminal }
     @Synchronized fun hasRoom() = !maintenanceBusy && hasQueueAdmission(queue.snapshot().count { !it.phase.terminal }, intakes.size)
@@ -472,6 +613,8 @@ internal object PrintQueueRuntime {
         source.validatePlan(plan)
         val (id, directory, generation) = synchronized(this) {
             check(hasRoom()) { "Queue full" }
+            check(estimateStorage(source.overview.copiedBytes, source.overview.format.name == "PDF",
+                plan.outputPageOrder.size).minimumBytes <= availableSpoolBytes()) { "QUEUE_STORAGE_LIMIT" }
             check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
             val nextId = ids.incrementAndGet()
             val path = File(root(), nextId.toString()).apply { check(mkdir()) }
@@ -494,7 +637,7 @@ internal object PrintQueueRuntime {
                 }
             }
             checkIntake()
-            val work = Work(copied, plan, deviceKey, directory)
+            val work = Work(copied, plan, deviceKey, directory, batchLimit = newBatchLimit())
             work.sourceDigest = sourceDigest(work) { checkIntake(); false }
             if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkIntake(); false }
             val actualBytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -562,7 +705,7 @@ internal object PrintQueueRuntime {
             val metadata = request.diagnostic() + mapOf("receivedPdfPages" to source!!.overview.pageCount,
                 "rangeMapping" to request.selection(source!!.overview.pageCount).mode,
                 "spoolPageNumbers" to plan.pageIndices.map { it + 1 })
-            val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata)
+            val work = Work(source!!, plan, deviceKey, ownedDirectory, metadata, batchLimit = newBatchLimit())
             writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
             val actualBytes = ownedDirectory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
@@ -600,7 +743,7 @@ internal object PrintQueueRuntime {
         orphanBytes = 0
         root().listFiles()?.filter { it.name.toLongOrNull() !in owned }?.forEach { directory ->
             val id = directory.name.toLongOrNull()
-            if (!directory.deleteRecursively())
+            if (shouldPreserveUnknownSpool(preserveUnknownSpool, directory.isDirectory) || !directory.deleteRecursively())
                 orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             if (id != null) allocations.remove(id)
         }
@@ -640,6 +783,57 @@ internal object PrintQueueRuntime {
         if (queue.snapshot().firstOrNull { it.id == id }?.phase == QueuePhase.CANCELLED) cleanup(id)
         persist()
     }
+    @Synchronized fun editablePlan(id: Long): JobSpecification? =
+        if (!maintenanceBusy && !fileLeases.held(id) && queue.canReplaceWaiting(id))
+            sources[id]?.takeIf { it.plan.layout == DocumentLayout.APP_FIT && it.plan.outputOffset == 0 &&
+                queue.snapshot().any { row -> row.id == id && row.format == "PDF" } &&
+                manualFile(it).isFile && it.prepared.isNullOrEmpty() }?.plan
+        else null
+
+    /** New immutable manifest + hard link, then atomically replace queue position.
+     * Preserve both owners on uncertain history publication; never start the edit. */
+    @Synchronized fun editWaiting(id: Long, expected: JobSpecification, range: String, copies: Int, collated: Boolean): Long {
+        check(editablePlan(id) == expected) { "JOB_EDIT_STALE" }
+        val plan = expected.reviseWaiting(range, copies, collated)
+        if (plan == expected) return id
+        val work = sources.getValue(id)
+        val old = queue.snapshot().single { it.id == id }
+        val digest = requireNotNull(work.sourceDigest)
+        val live = queue.snapshot().filter { !it.phase.terminal && it.id != id }.map { it.id }.toSet()
+        check(sources.none { (otherId, other) -> otherId in live && samePrintIntent(digest, plan, other.sourceDigest, other.plan) }) {
+            "DUPLICATE_PRINT_INTENT"
+        }
+        val nextId = ids.incrementAndGet()
+        val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
+        var published = false
+        try {
+            Os.link(File(work.directory, "source.bin").absolutePath, File(directory, "source.bin").absolutePath)
+            val replacement = Work(null, plan, work.deviceKey, directory, batchLimit = work.batchLimit,
+                staged = plan.outputPageOrder.size > work.batchLimit || plan.manualDuplex, sourceDigest = digest, recoveredFrom = id)
+            writeManualManifest(nextId, replacement) { false }
+            val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            check(orphanBytes + allocations.values.sum() - allocations.getValue(id) + bytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+            queue.replaceWaiting(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
+                documentName = old.documentName, manualDuplex = plan.manualDuplex, recoveredFromId = id,
+                reprintOfId = old.reprintOfId))
+            sources[nextId] = replacement; allocations[nextId] = bytes; published = true
+            persist()
+            cleanup(id)
+            persist()
+            return nextId
+        } catch (error: Throwable) {
+            if (published) {
+                if (queue.snapshot().any { it.id == nextId && !it.phase.terminal })
+                    queue.update(nextId, QueuePhase.ERROR, failure = "JOB_EDIT_FAILED")
+                queue.pauseForPrinter()
+                runCatching { persist() }
+            } else if (!directory.deleteRecursively()) {
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }
+            throw error
+        }
+    }
+
     @Synchronized fun moveWaiting(id: Long, delta: Int) {
         check(!maintenanceBusy)
         if (queue.moveWaiting(id, delta)) persist()
@@ -648,10 +842,14 @@ internal object PrintQueueRuntime {
         check(!maintenanceBusy)
         queue.pauseForPrinter()
         persist()
+        if (canNotifyPaused()) main.post { runCatching {
+            if (canNotifyPaused()) QueueEventNotifications.paused(app)
+        } }
     }
     @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
         check(!maintenanceBusy && !CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
         queue.resumeAfterInspection(turned); persist()
+        main.post { runCatching { QueueEventNotifications.clearPause(app) } }
     }
     @Synchronized fun owns(id: Long) = sources.containsKey(id)
     @Synchronized fun maintenanceState(): String = when {
@@ -695,13 +893,22 @@ internal object PrintQueueRuntime {
         }
         persist()
     }
+    @Synchronized fun removeHistory(id: Long) {
+        check(!maintenanceBusy && !fileLeases.held(id))
+        queue.removeHistory(id)
+        // Persist removal before releasing the private source.
+        persist()
+        cleanup(id)
+        reportFile(id).delete()
+        QueueSessionJournal.remove(app,id)
+    }
     @Synchronized fun clearHistoryOnly() {
         check(!maintenanceBusy)
         val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
         val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) }.map { it.id }.toSet()
-        removable.forEach { cleanup(it.id); reportFile(it.id).delete() }
         queue.clearHistory(retain)
         persist()
+        removable.forEach { cleanup(it.id); reportFile(it.id).delete(); QueueSessionJournal.remove(app,it.id) }
     }
 
     /** Legacy combined operation retained for callers that explicitly request destructive clear. */
@@ -818,6 +1025,9 @@ internal object PrintQueueRuntime {
         if (paperTurn) queue.pauseForPrinter()
         val record = if (queue.paused) queue.parkSegment(id, confirmed, paperTurn) else queue.nextSegment(id, confirmed)
         persist()
+        if (record.phase == QueuePhase.QUEUED) main.post { runCatching {
+            if (canNotifyPaused()) QueueEventNotifications.paused(app)
+        } }
         return record
     }
 
@@ -836,12 +1046,21 @@ internal object PrintQueueRuntime {
     }
 
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
-        usbStarted: Boolean? = null, failure: String? = null) {
+        usbStarted: Boolean? = null, failure: String? = null, paperObserved: Boolean = false) {
+        val previous = queue.snapshot().single { it.id == id }.phase
         queue.update(id, phase, confirmed, usbStarted, failure)
         if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED",
             "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED"))
             queue.pauseForPrinter()
         persist()
+        if (previous != phase) {
+            val row = queue.snapshot().single { it.id == id }
+            main.post { runCatching {
+                QueueEventNotifications.completed(app,row)
+                QueueEventNotifications.paper(app,row,paperObserved)
+                if (phase == QueuePhase.TRANSMITTING) QueueEventNotifications.clearPaper(app)
+            } }
+        }
     }
     @Synchronized private fun cleanup(id: Long) {
         if (!fileLeases.requestDelete(id)) return
@@ -856,7 +1075,7 @@ internal object PrintQueueRuntime {
         // Explicit cancellation is not an unexpected service failure.
         if (!directOnly) cancelVersion++ // Also invalidate in-flight system pipes and pending intake.
         queue.snapshot().filter { !it.phase.terminal &&
-            (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
+            (!directOnly || !it.isSystemPrint) }.forEach {
             queue.cancel(it.id)
             if (it.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) cleanup(it.id)
         }
@@ -865,7 +1084,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun serviceFailure(directOnly: Boolean = false) {
         if (!directOnly) cancelVersion++
         queue.snapshot().filter { !it.phase.terminal &&
-            (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {
+            (!directOnly || !it.isSystemPrint) }.forEach {
             if (it.phase in setOf(QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER,
                     QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION)) {
                 // A worker still owns the file: request a bounded stop, not destructive cleanup.
@@ -882,6 +1101,7 @@ internal object PrintQueueRuntime {
         runCatching { persist() }
     }
     @Synchronized private fun serviceInterrupted(id: Long) = id in interrupted
+    @Synchronized fun localPlan(id: Long): JobSpecification? = sources[id]?.plan
     fun reportFile(id: Long) = File(app.noBackupFilesDir, "print-reports/$id.json")
     @Synchronized private fun take(): Pair<QueueRecord, Work>? {
         if (maintenanceBusy || CaptPrinterStateStore.requiresClear(app)) return null
@@ -926,15 +1146,110 @@ internal object PrintQueueRuntime {
             var usbStartedAt: Long? = null
             var priorUsbMillis = 0L
             val eta = QueueEta()
+            val tileRows = com.cryonum.captusbprint.document.RasterMemoryPolicy.pdfRows(lowMemoryMode(), Runtime.getRuntime().maxMemory())
+            var lookahead: java.util.concurrent.FutureTask<Map<Int, Pair<Int, Long>>>? = null
+            var lookaheadThread: Thread? = null
+            var lookaheadStop: java.util.concurrent.atomic.AtomicBoolean? = null
+            var lookaheadPromotedPages = 0
+            val speculativeDir = File(work.directory, "lookahead")
+            fun preparePage(page: Int, file: File, stop: () -> Boolean): StoredCaptPage =
+                StoredCaptPage.write(file, produce = { accept ->
+                    val source = requireNotNull(work.source)
+                    if (work.plan.pagesPerSheet > 1) source.forEachNUpBand(work.plan.sourceGroup(page),
+                        work.plan.pagesPerSheet, stop, accept, pdfTileRows = tileRows, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent, margins = work.plan.margins)
+                    else source.forEachPrintBand(page, work.plan.orientationForPage(page),
+                        work.plan.contentRotationDegrees, stop, accept,
+                        preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT,
+                        pdfTileRows = tileRows, scalePercent = work.plan.scalePercent, tonerSaver = work.plan.tonerSaver, contrastPercent = work.plan.contrastPercent, margins = work.plan.margins)
+                }, encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
+                    cancelled = stop, reserve = { synchronized(this) { reserve(id, it) } })
+            fun reconcileSpool() {
+                val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                synchronized(this) { allocations[id] = bytes }
+            }
+            fun startLookahead(base: Int) {
+                if (!work.staged || work.source == null || base >= record.sheets ||
+                    base == work.plan.paperTurnAt || isPaused()) return
+                val pages = DocumentContinuation.segment(work.plan, base, true, work.batchLimit).distinct()
+                if (!canPrefetch(pages.size)) return
+                check(lookahead == null)
+                if (!speculativeDir.deleteRecursively() || !speculativeDir.mkdir()) return
+                val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+                val task = java.util.concurrent.FutureTask<Map<Int, Pair<Int, Long>>> {
+                    val results = linkedMapOf<Int, Pair<Int, Long>>()
+                    val guard = { stop.get() || cancelled(id) || prefetchStopped() }
+                    for (page in pages) {
+                        if (guard()) throw CancellationException()
+                        val start = android.os.SystemClock.elapsedRealtime()
+                        val cached = preparePage(page, File(speculativeDir, "page-$page.bin"), guard)
+                        results[page] = cached.compressedBytes to (android.os.SystemClock.elapsedRealtime() - start)
+                    }
+                    results
+                }
+                val thread = Thread(task, "CAPT-PDF-lookahead")
+                lookahead = task; lookaheadThread = thread; lookaheadStop = stop
+                thread.start()
+            }
+            // Never abandon a writer: the queue lease covers both threads.
+            // Promote only after the previous reservation was fully acknowledged.
+            fun finishLookahead(promote: Boolean) {
+                val task = lookahead ?: return
+                val thread = requireNotNull(lookaheadThread)
+                if (!promote) lookaheadStop?.set(true)
+                var interruptedWhileJoining = false
+                while (thread.isAlive) {
+                    try { thread.join() } catch (_: InterruptedException) {
+                        interruptedWhileJoining = true
+                        lookaheadStop?.set(true)
+                    }
+                }
+                val moved = mutableListOf<File>()
+                try {
+                    if (promote && !interruptedWhileJoining && !cancelled(id) && !isPaused()) {
+                        val pages = runCatching { task.get() }.getOrNull()
+                        if (pages != null) {
+                            val promoted = linkedMapOf<Int, StoredCaptPage>()
+                            try {
+                                for ((page, info) in pages) {
+                                    val target = File(work.directory, "page-$page.bin")
+                                    check(!target.exists() && File(speculativeDir, target.name).renameTo(target))
+                                    moved.add(target)
+                                    promoted[page] = StoredCaptPage.open(target, info.first)
+                                }
+                                work.prepared = promoted
+                                pages.values.forEach { eta.raster(it.second) }
+                                lookaheadPromotedPages += promoted.size
+                            } catch (_: Exception) {
+                                moved.forEach { check(it.delete()) { "QUEUE_SPOOL_DELETE_FAILED" } }
+                                work.prepared = emptyMap()
+                            }
+                        }
+                    }
+                } finally {
+                    lookahead = null; lookaheadThread = null; lookaheadStop = null
+                    check(speculativeDir.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
+                    reconcileSpool()
+                    if (interruptedWhileJoining) Thread.currentThread().interrupt()
+                }
+            }
             var rasterLeft = 0
             var etaPreparation: Long? = null
             var etaTotal: Long? = null
+            var measuredBatchOverheadMillis = 0L
+            fun batchesRemaining(confirmed: Int): Int {
+                var base = confirmed; var count = 0
+                while (base < record.sheets) {
+                    base += DocumentContinuation.segment(work.plan, base, work.staged, work.batchLimit).size
+                    count++
+                }
+                return count
+            }
             fun updateEta(confirmed: Int) {
                 val nextPage = work.plan.outputPageOrder.getOrNull(confirmed)
                 synchronized(this) {
                     queue.position(id, nextPage?.plus(1), nextPage?.let { work.plan.copyForSheet(confirmed) })
                 }
-                val estimates = eta.estimate(rasterLeft, record.sheets - confirmed)
+                val estimates = eta.estimate(rasterLeft, record.sheets - confirmed, batchesRemaining(confirmed))
                 etaPreparation = estimates.first
                 etaTotal = estimates.second
                 progress(estimate(id, etaPreparation, etaTotal))
@@ -945,7 +1260,7 @@ internal object PrintQueueRuntime {
                 var offset = base
                 var count = 0
                 while (offset < record.sheets) {
-                    val batch = DocumentContinuation.segment(work.plan, offset, true)
+                    val batch = DocumentContinuation.segment(work.plan, offset, true, work.batchLimit)
                     count += batch.distinct().count { offset != base || it !in cached }
                     offset += batch.size
                 }
@@ -962,8 +1277,9 @@ internal object PrintQueueRuntime {
                     "format" to record.format, "sourcePageNumbers" to work.plan.pageIndices.map { it + 1 },
                     "copies" to work.plan.copies, "requestedSheets" to work.plan.outputPageOrder.size,
                     "outputOffset" to work.plan.outputOffset, "collated" to work.plan.collated,
-            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent,
+            "manualDuplex" to work.plan.manualDuplex, "pagesPerSheet" to work.plan.pagesPerSheet, "scalePercent" to work.plan.scalePercent, "tonerSaver" to work.plan.tonerSaver, "contrastPercent" to work.plan.contrastPercent, "margins" to work.plan.margins?.millimeters(),
                     "manualRecoveryFromJobId" to (record.recoveredFromId ?: work.recoveredFrom),
+                    "reprintOfJobId" to record.reprintOfId,
                     "outputPageNumbers" to work.plan.outputPageOrder.map { it + 1 },
                     "outputSourceGroups" to work.plan.outputPageOrder.map { key -> work.plan.sourceGroup(key).map { it + 1 } },
                     "segmentSourcePages" to work.plan.outputPageOrder.drop(segmentBase).take(segmentSheets).map { it + 1 },
@@ -980,13 +1296,15 @@ internal object PrintQueueRuntime {
                     "rasterElapsedMillis" to ((rasterElapsedMillis ?: 0L) +
                         (rasterStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "validationElapsedMillis" to validationElapsedMillis,
+                    "measuredBatchOverheadMillis" to measuredBatchOverheadMillis,
                     "usbElapsedMillis" to (priorUsbMillis +
                         (usbStartedAt?.let { android.os.SystemClock.elapsedRealtime() - it } ?: 0L)),
                     "usbAttemptStarted" to (attemptUsbStarted || phase == "USB_ATTEMPT_STARTED"),
                     "stagedPdf" to work.staged,
-                    "batchSheetLimit" to if (work.staged) DocumentContinuation.PDF_BATCH_SHEETS else record.sheets,
+                    "batchSheetLimit" to if (work.staged) work.batchLimit else record.sheets,
                     "segmentBase" to segmentBase, "segmentSheets" to segmentSheets,
                     "completedSegmentsThisAttempt" to completedSegments,
+                    "lookaheadPromotedPages" to lookaheadPromotedPages, "pdfTileRows" to tileRows,
                     "previousSegmentPrintBytes" to previousSegmentPrintBytes,
                     "result" to result?.let { mapOf(
                         "outcome" to it.outcome, "stage" to it.stage, "sentPrintDataBytes" to it.sentPrintDataBytes,
@@ -1009,9 +1327,11 @@ internal object PrintQueueRuntime {
                     work.source = DocumentSession(file, overview)
                 }
                 while (true) {
-                    val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged)
+                    val order = DocumentContinuation.segment(work.plan, segmentBase, work.staged, work.batchLimit)
                     segmentSheets = order.size
                     rasterLeft = remainingRasterTasks(segmentBase, work.prepared?.keys ?: emptySet())
+                    preparedPages = maxOf(preparedPages, DocumentContinuation.preparedCount(work.plan, segmentBase,
+                        work.prepared?.keys ?: emptySet()))
                     attemptStage = "PREPARATION_PREFLIGHT"
                     report("PREPARING")
                     progress(preparation(id, preparedPages, preparationTotal))
@@ -1020,32 +1340,28 @@ internal object PrintQueueRuntime {
                     // A read-only readiness probe prevents expensive rendering for a
                     // disconnected, paper-out, busy or non-responsive printer.
                     check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
+                    val admissionStart = android.os.SystemClock.elapsedRealtime()
                     val preflightDevice = currentDevice()
                     attemptStage = "CAPT_READ_ONLY_PREFLIGHT"
                     report("PREPARING")
                     CaptPrinterMaintenance.checkReady(app, preflightDevice) { cancelled(id) }
                     currentDevice()
+                    var batchOverhead = android.os.SystemClock.elapsedRealtime() - admissionStart
                     attemptStage = "RASTERIZING_AND_COMPRESSING"
                     val cache = HashMap(work.prepared ?: emptyMap())
                     val requiredPages = order.distinct()
+                    // Minimum legal spool size; the actual strip-by-strip reservation
+                    // remains authoritative for incompressible documents.
+                    check(QueueStorageEstimate(0, requiredPages.count { it !in cache }, availableSpoolBytes()).fitsMinimum) {
+                        "QUEUE_STORAGE_LIMIT"
+                    }
                     rasterStartedAt = android.os.SystemClock.elapsedRealtime()
                     for (page in requiredPages) {
                         if (cancelled(id)) throw CancellationException()
                         currentDevice()
                         if (cache.containsKey(page)) continue
                         val pageStarted = android.os.SystemClock.elapsedRealtime()
-                        cache[page] = StoredCaptPage.write(File(work.directory, "page-$page.bin"),
-                            produce = { accept ->
-                                val source = requireNotNull(work.source)
-                                if (work.plan.pagesPerSheet > 1) source.forEachNUpBand(work.plan.sourceGroup(page),
-                                    work.plan.pagesPerSheet, { cancelled(id) }, accept)
-                                else source.forEachPrintBand(page, work.plan.orientationForPage(page),
-                                    work.plan.contentRotationDegrees, { cancelled(id) }, accept,
-                                    preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT,
-                                    scalePercent = work.plan.scalePercent)
-                            },
-                            encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
-                            cancelled = { cancelled(id) }, reserve = { synchronized(this) { reserve(id, it) } })
+                        cache[page] = preparePage(page, File(work.directory, "page-$page.bin")) { cancelled(id) }
                         preparedPages = maxOf(preparedPages,
                             DocumentContinuation.preparedCount(work.plan, segmentBase, cache.keys))
                         eta.raster(android.os.SystemClock.elapsedRealtime() - pageStarted)
@@ -1068,8 +1384,9 @@ internal object PrintQueueRuntime {
                     report("PREPARING")
                     val validationStartedAt = android.os.SystemClock.elapsedRealtime()
                     cache.values.forEach { it.validate { cancelled(id) } }
-                    validationElapsedMillis = (validationElapsedMillis ?: 0L) +
-                        android.os.SystemClock.elapsedRealtime() - validationStartedAt
+                    val validationDuration = android.os.SystemClock.elapsedRealtime() - validationStartedAt
+                    validationElapsedMillis = (validationElapsedMillis ?: 0L) + validationDuration
+                    batchOverhead += validationDuration
                     attemptStage = "PERSISTING_SPOOL"
                     writeWork(work, segmentBase, false) // Invalidate any resume intent before USB.
                     if (cancelled(id)) throw CancellationException()
@@ -1083,6 +1400,7 @@ internal object PrintQueueRuntime {
                     attemptUsbStarted = true
                     usbStartedAt = android.os.SystemClock.elapsedRealtime()
                     attemptStage = "CAPT_PRINTING"
+                    startLookahead(segmentBase + segmentSheets)
                     var sheetStarted = android.os.SystemClock.elapsedRealtime()
                     result = CaptDocumentPrintEngine.run(app, deviceKey,
                         order.map { cache.getValue(it) }, { cancelled(id) },
@@ -1094,6 +1412,7 @@ internal object PrintQueueRuntime {
                             val count = DocumentContinuation.totalConfirmed(segmentBase, observed.printerConfirmedPages,
                                 segmentBase + segmentSheets)
                             result = observed.copy(printerConfirmedPages = count)
+                            runCatching { QueueSessionJournal.record(app,id,segmentBase,segmentSheets,observed) }
                             val now = android.os.SystemClock.elapsedRealtime()
                             eta.printed(now - sheetStarted)
                             sheetStarted = now
@@ -1102,6 +1421,7 @@ internal object PrintQueueRuntime {
                             report("USB_ATTEMPT_STARTED")
                         })
                     val local = requireNotNull(result)
+                    runCatching { QueueSessionJournal.record(app,id,segmentBase,segmentSheets,local) }
                     val confirmed = DocumentContinuation.totalConfirmed(segmentBase, local.printerConfirmedPages,
                         segmentBase + segmentSheets)
                     result = local.copy(printerConfirmedPages = confirmed)
@@ -1116,10 +1436,15 @@ internal object PrintQueueRuntime {
                         priorUsbMillis += android.os.SystemClock.elapsedRealtime() - requireNotNull(usbStartedAt)
                         usbStartedAt = null
                         completedSegments++
+                        // The tail after the last confirmed sheet includes END/RELEASE.
+                        batchOverhead += (android.os.SystemClock.elapsedRealtime() - sheetStarted).coerceAtLeast(0)
+                        measuredBatchOverheadMillis += batchOverhead
+                        eta.batchOverhead(batchOverhead)
                         if (confirmed < record.sheets) {
                             report("SEGMENT_CONFIRMED")
                             if (cancelled(id)) throw CancellationException()
                             discardBatch(id, work)
+                            finishLookahead(promote = true)
                             previousSegmentPrintBytes += local.sentPrintDataBytes
                             // Persist the next phase while keeping this job the sole owner.
                             val next = nextSegment(id, confirmed, work.plan.paperTurnAt == confirmed)
@@ -1156,6 +1481,7 @@ internal object PrintQueueRuntime {
                         local.trace.any { it.contains("Timed out") } -> "USB_TIMEOUT"
                         else -> "PRINTER_ERROR"
                     }
+                    finishLookahead(promote = false)
                     if (final == QueuePhase.WAITING_PAPER) {
                         check(confirmed < record.sheets)
                         if (work.staged) work.sourceDigest = sourceDigest(work) { cancelled(id) }
@@ -1163,7 +1489,12 @@ internal object PrintQueueRuntime {
                     }
                     etaPreparation = null; etaTotal = null
                     report(final.name)
-                    change(id, final, confirmed, failure = failure)
+                    val paperObserved = (local.protocolDiagnostics["events"] as? List<*>)?.any { entry ->
+                        val event = entry as? Map<*,*>
+                        event?.get("event") == "PAPER_OUT_OBSERVED" ||
+                            (event?.get("event") == "PRINT_STOPPED" && event["primaryFailureCode"] == "PAPER_OUT")
+                    } == true
+                    change(id, final, confirmed, failure = failure, paperObserved = paperObserved)
                     break
                 }
             } catch (error: Throwable) {
@@ -1176,12 +1507,16 @@ internal object PrintQueueRuntime {
                 runCatching { report(phase.name) }
                 runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
             } finally {
+                // In every outcome wait for the offline writer before releasing the file lease.
+                runCatching { finishLookahead(promote = false) }
                 synchronized(this) {
                     val deletionRequested = fileLeases.release(id)
                     val phase = queue.snapshot().firstOrNull { it.id == id }?.phase
                     if (phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
-                        val retained = runCatching { retainManualRecovery(id, work) }.getOrDefault(false)
-                        if (!retained) cleanup(id)
+                        val retained = runCatching {
+                            retainCompletedPdf(id, work) || retainManualRecovery(id, work)
+                        }.getOrDefault(false)
+                        if (!retained && queue.snapshot().none { it.id == id && it.historyRetained }) cleanup(id)
                     } else if (deletionRequested && phase == null) cleanup(id)
                     interrupted.remove(id)
                 }

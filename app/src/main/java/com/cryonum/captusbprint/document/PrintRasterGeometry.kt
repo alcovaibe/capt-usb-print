@@ -1,13 +1,14 @@
 package com.cryonum.captusbprint.document
 
 import com.cryonum.captusbprint.core.Orientation
+import com.cryonum.captusbprint.core.PrintMargins
 
 /** Affine source -> logical A4 -> physical portrait CAPT strip. No protocol change. */
 internal object PrintRasterGeometry {
-    fun matrix(width: Int, height: Int, orientation: Orientation, rotation: Int, stripY: Int, scalePercent: Int = 0): FloatArray {
+    fun matrix(width: Int, height: Int, orientation: Orientation, rotation: Int, stripY: Int, scalePercent: Int = 0, margins: PrintMargins? = null): FloatArray {
         require(stripY in 0 until A4PageGeometry.PORTRAIT_HEIGHT)
-        val p = (if (scalePercent == 0) A4PageGeometry.fit(width, height, orientation, rotation)
-            else A4PageGeometry.scaledPdf(width, height, orientation, rotation, scalePercent)).content
+        val p = (if (scalePercent == 0) A4PageGeometry.fit(width, height, orientation, rotation, margins)
+            else A4PageGeometry.scaledPdf(width, height, orientation, rotation, scalePercent, margins)).content
         val a: Double; val b: Double; val c: Double
         val d: Double; val e: Double; val f: Double
         if (rotation == 90) {

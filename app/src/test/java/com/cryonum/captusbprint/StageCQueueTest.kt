@@ -21,6 +21,313 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun pauseNotificationRequiresParkedOrWaitingJobsAndNoActiveOrPaperWait() {
+        assertTrue(canOfferPauseNotification(listOf(job(1)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1)),false))
+        assertFalse(canOfferPauseNotification(listOf(job(1).copy(ready=false)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1),job(2).copy(phase=QueuePhase.WAITING_PAPER)),true))
+        assertFalse(canOfferPauseNotification(listOf(job(1),job(2).copy(phase=QueuePhase.TRANSMITTING)),true))
+        assertFalse(canOfferPauseNotification(emptyList(),true))
+    }
+    @Test fun paperNotificationNeverTreatsUncertainBoundaryAsResumable() {
+        assertEquals(PaperEvent.WAITING,paperEvent(job(1).copy(phase=QueuePhase.WAITING_PAPER),false))
+        assertEquals(PaperEvent.UNCERTAIN,paperEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,
+            failure="PRINTER_CLEAR_REQUIRED"),true))
+        assertNull(paperEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,failure="USB_TIMEOUT"),false))
+        assertNull(paperEvent(job(1).copy(phase=QueuePhase.CANCELLED),true))
+    }
+    @Test fun completionNotificationRequiresConfirmedOutcomeNotJustFullCount() {
+        assertTrue(isCompletionEvent(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=10)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=9)))
+        assertFalse(isCompletionEvent(job(1).copy(phase=QueuePhase.WAITING_CONFIRMATION,confirmed=10)))
+    }
+    @Test fun statisticsCountsOnlyConfirmedSidesAndDistinguishesUncertainJobs() {
+        val rows=listOf(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10),
+            job(2).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=4),job(3),
+            job(4).copy(phase=QueuePhase.CANCELLED))
+        val stats=QueueHistoryStatistics.from(rows)
+        assertEquals(4,stats.jobs); assertEquals(1,stats.completed); assertEquals(1,stats.uncertain)
+        assertEquals(1,stats.cancelled); assertEquals(1,stats.live)
+        assertEquals(14L,stats.confirmedSides)
+        assertEquals(0L,QueueHistoryStatistics.from(emptyList()).confirmedSides)
+        val mixed=QueueHistoryStatistics.from(listOf(
+            QueueRecord(10,"SYSTEM_PDF",10,phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10),
+            job(11).copy(phase=QueuePhase.OUTCOME_UNKNOWN,confirmed=3,reprintOfId=8),
+            job(12)))
+        assertEquals(13L,mixed.confirmedSides)
+        assertEquals(1,mixed.systemJobs)
+        assertEquals(10L,mixed.systemConfirmedSides)
+        assertEquals(1,mixed.reprintJobs)
+        assertEquals(3L,mixed.uncertainConfirmedSides)
+    }
+    @Test fun historyFilterDoesNotMutateQueueOrMatchDocumentContents() {
+        val rows=listOf(job(1).copy(documentName="Report.pdf"),
+            job(2).copy(phase=QueuePhase.ERROR,failure="USB_TIMEOUT"),
+            job(3).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10))
+        assertEquals(listOf(1L),filterQueue(rows,QueueFilter.LIVE,"REPORT").map { it.id })
+        assertEquals(listOf(2L),filterQueue(rows,QueueFilter.FAILED,"timeout").map { it.id })
+        assertEquals(listOf(3L),filterQueue(rows,QueueFilter.COMPLETED,"").map { it.id })
+        assertEquals(3,rows.size)
+        assertEquals(listOf(3L),filterQueue(rows,QueueFilter.ALL,"COUNTER_CONFIRMED").map { it.id })
+        assertEquals(listOf(4L),filterQueue(listOf(job(4).copy(reprintOfId=98)),QueueFilter.ALL,"98").map { it.id })
+    }
+    @Test fun removeSingleHistoryNeverDeletesLiveJobs() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.cancel(1)
+        assertThrows(IllegalStateException::class.java) { q.removeHistory(2) }
+        q.removeHistory(1)
+        assertEquals(listOf(2L),q.snapshot().map { it.id })
+    }
+    @Test fun completedHistoryRetentionNeverMakesOldRecordRunnable() {
+        val q = DocumentQueue(); q.add(job(1)); q.next()
+        q.update(1,QueuePhase.WAITING_PRINTER); q.update(1,QueuePhase.TRANSMITTING,usbStarted=true)
+        q.update(1,QueuePhase.WAITING_CONFIRMATION,10); q.update(1,QueuePhase.COUNTER_CONFIRMED,10)
+        q.markHistoryRetained(1,true)
+        q.add(job(2).copy(ready=false,reprintOfId=1))
+        assertNull(q.next())
+        assertEquals(10,q.snapshot().first().confirmed)
+        assertEquals(0,q.snapshot().last().confirmed)
+        assertTrue(q.snapshot().first().historyRetained)
+    }
+    @Test fun disablingCompletedRetentionKeepsCountersAndLiveJobs() {
+        val q=DocumentQueue()
+        q.restore(listOf(job(1).copy(phase=QueuePhase.COUNTER_CONFIRMED,confirmed=10,historyRetained=true),job(2)),
+            publishedQueued=setOf(2L))
+        q.markHistoryRetained(1,false)
+        assertFalse(q.snapshot().first().historyRetained)
+        assertEquals(10,q.snapshot().first().confirmed)
+        assertEquals(QueuePhase.QUEUED,q.snapshot().last().phase)
+    }
+    @Test fun waitingEditRejectsStaleParentAndCannotReplaceSystemJob() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(QueueRecord(2,"SYSTEM_PDF",10))
+        q.pauseForPrinter()
+        assertFalse(q.canReplaceWaiting(2))
+        assertThrows(IllegalStateException::class.java) {
+            q.replaceWaiting(1,QueueRecord(3,"SYSTEM_PDF",10,recoveredFromId=1))
+        }
+        q.replaceWaiting(1,job(4).copy(recoveredFromId=1))
+        assertThrows(IllegalStateException::class.java) { q.replaceWaiting(1,job(5).copy(recoveredFromId=1)) }
+        assertEquals(listOf(4L,2L),q.snapshot().filter { !it.phase.terminal }.map { it.id })
+    }
+    @Test fun editingAnUnstartedPdfKeepsQueuePositionAndConsumesOldIntent() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
+        assertFalse(q.canReplaceWaiting(2))
+        q.pauseForPrinter()
+        q.replaceWaiting(2, job(4).copy(recoveredFromId=2))
+        assertEquals(listOf(1L,4L,3L),q.snapshot().filter { !it.phase.terminal }.map { it.id })
+        assertEquals(4L,q.snapshot().single { it.id==2L }.recoveryChildId)
+        val p = com.cryonum.captusbprint.core.JobSpecification.create(7,"2-7",1,reverse=true)
+        assertEquals(listOf(5,5,4,4,3,3),p.reviseWaiting("4-6",2,false).outputPageOrder)
+        assertThrows(IllegalArgumentException::class.java) { p.reviseWaiting("1",1,true) }
+    }
+    @Test fun layoutCombinationMatrixPreservesSelectionCopiesAndRecoveryOrRejectsInvalidMixes() {
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val parities = com.cryonum.captusbprint.core.PageParity.entries
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        var valid = 0
+        var invalid = 0
+        for (parity in parities) for (reverse in listOf(false,true))
+        for (copies in listOf(1,2)) for (collated in listOf(false,true))
+        for (duplex in listOf(false,true)) for (n in listOf(1,2,4,8))
+        for (orientation in listOf(o,l)) for (rotation in listOf(0,90))
+        for (scale in listOf(0,100)) for (auto in listOf(false,true)) {
+            val selected = (0..7).filter { parity.name == "ALL" ||
+                (parity.name == "ODD" && it%2==0) || (parity.name == "EVEN" && it%2==1) }
+                .let { if(reverse) it.reversed() else it }
+            val allowed = (!duplex || (copies==1 && parity.name=="ALL" && !reverse)) &&
+                (n==1 || (!duplex && orientation==o && rotation==0 && !auto)) &&
+                (scale==0 || n==1)
+            val build = {
+                com.cryonum.captusbprint.core.JobSpecification.create(8,"",copies,orientation,
+                    contentRotationDegrees=rotation,parity=parity,reverse=reverse,collated=collated,
+                    manualDuplex=duplex,pagesPerSheet=n,scalePercent=scale,tonerSaver=true,contrastPercent=125,
+                    margins=com.cryonum.captusbprint.core.PrintMargins(12,15,20,25),
+                    autoOrientations=if(auto) List(8){ if(it%2==0) o else l } else null)
+            }
+            if (!allowed) {
+                assertThrows(IllegalArgumentException::class.java) { build() }; invalid++; continue
+            }
+            val plan = build(); valid++
+            assertEquals(selected,plan.pageIndices)
+            assertEquals(selected,plan.sheetGroups.flatten())
+            val keys=selected.chunked(n).map { it.first() }
+            val expected=if(duplex) selected.filterIndexed { i,_ -> i%2==0 } +
+                selected.filterIndexed { i,_ -> i%2==1 }.reversed()
+                else if(collated) List(copies){keys}.flatten() else keys.flatMap { key -> List(copies){key} }
+            assertEquals(expected,plan.outputPageOrder)
+            val offset=plan.outputPageOrder.size/2
+            val remaining=plan.remainingAfterManualCheck(offset)
+            val restored=com.cryonum.captusbprint.core.JobSpecification.restorePrepared(
+                remaining.pageIndices,remaining.copies,remaining.orientation,remaining.contentRotationDegrees,
+                remaining.layout,remaining.pageOrientations,remaining.outputOffset,remaining.collated,
+                remaining.manualDuplex,remaining.pagesPerSheet,remaining.scalePercent,remaining.tonerSaver,
+                remaining.contrastPercent,remaining.margins)
+            assertEquals(remaining,restored)
+            assertEquals(expected.drop(offset),restored.outputPageOrder)
+            for (limit in listOf(1,4,8,16)) {
+                var base=0
+                val result=ArrayList<Int>()
+                while(base<expected.size) {
+                    val segment=c.segment(plan,base,true,limit)
+                    assertTrue(segment.size in 1..limit)
+                    plan.paperTurnAt?.let { turn -> if(base<turn) assertTrue(base+segment.size<=turn) }
+                    result.addAll(segment); base+=segment.size
+                }
+                assertEquals(expected,result)
+            }
+        }
+        assertTrue(valid>0 && invalid>0)
+    }
+    @Test fun autoOrientationUsesEachSelectedPageAndPersistsAcrossManualRecovery() {
+        val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
+        val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(4,"2-4",2,autoOrientations=listOf(o,l,o,l))
+        assertEquals(l, plan.orientation)
+        assertEquals(listOf(l,o,l,l,o,l), plan.outputPageOrder.map { plan.orientationForPage(it) })
+        assertEquals(o, plan.remainingAfterManualCheck(1).orientationForPage(2))
+        val restored = com.cryonum.captusbprint.core.JobSpecification.restorePrepared(plan.pageIndices, plan.copies,
+            plan.orientation, 0, plan.layout, plan.pageOrientations)
+        assertEquals(plan, restored)
+    }
+    @Test fun asymmetricMarginsRotateWithLogicalLandscapeAndSurviveRecovery() {
+        val margins = com.cryonum.captusbprint.core.PrintMargins(12,20,30,40)
+        val g = com.cryonum.captusbprint.document.A4PageGeometry
+        val o = com.cryonum.captusbprint.core.Orientation.LANDSCAPE
+        val logical = g.printableBox(o, margins)
+        val physical = g.physicalPrintableBox(o, margins)
+        assertEquals(g.PORTRAIT_WIDTH-logical.bottom, physical.left, 0.001)
+        assertEquals(logical.left, physical.top, 0.001)
+        val fit = g.fit(300,500,o,0,margins).content
+        assertTrue(fit.left >= logical.left && fit.right <= logical.right + 0.001)
+        assertTrue(fit.top >= logical.top && fit.bottom <= logical.bottom + 0.001)
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,margins=margins)
+        assertEquals(margins, plan.remainingAfterManualCheck(2).margins)
+        assertThrows(IllegalArgumentException::class.java) { com.cryonum.captusbprint.core.PrintMargins(0,11,11,11) }
+    }
+    @Test fun blankSelectionDoesNotReorderCopiesAndRejectsDuplexOrAllBlank() {
+        val p = com.cryonum.captusbprint.core.JobSpecification.create(7,"2-7",2,reverse=true)
+        val filtered = p.withoutBlankPages(setOf(5,2))
+        assertEquals(listOf(6,4,3,1,6,4,3,1), filtered.outputPageOrder)
+        assertThrows(IllegalArgumentException::class.java) { p.withoutBlankPages(p.pageIndices.toSet()) }
+        val duplex = com.cryonum.captusbprint.core.JobSpecification.create(6,"",1,manualDuplex=true)
+        assertThrows(IllegalArgumentException::class.java) { duplex.withoutBlankPages(setOf(0)) }
+    }
+    @Test fun contrastChangesIntermediateTonesButPreservesWhiteAndBlack() {
+        val m = com.cryonum.captusbprint.document.MonochromeBands
+        fun dots(color: Int, contrast: Int) = m.packArgb(IntArray(64) { color },16,0,4, contrastPercent = contrast)
+            .sumOf { Integer.bitCount(it.toInt() and 255) }
+        assertTrue(dots(0xff505050.toInt(), 200) > dots(0xff505050.toInt(), 100))
+        assertTrue(dots(0xffb0b0b0.toInt(), 200) < dots(0xffb0b0b0.toInt(), 100))
+        assertEquals(0, dots(-1, 50)); assertEquals(64, dots(0xff000000.toInt(), 50))
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,contrastPercent = 150)
+        assertEquals(150, plan.remainingAfterManualCheck(2).contrastPercent)
+    }
+    @Test fun tonerSaverReducesBlackDotsAndSurvivesContinuation() {
+        val m = com.cryonum.captusbprint.document.MonochromeBands
+        val pixels = IntArray(16*4) { 0xff000000.toInt() }
+        val normal = m.packArgb(pixels,16,0,4)
+        val saved = m.packArgb(pixels,16,0,4, tonerSaver = true)
+        fun dots(a: ByteArray) = a.sumOf { Integer.bitCount(it.toInt() and 255) }
+        assertEquals(64, dots(normal))
+        assertTrue(dots(saved) in 1..63)
+        assertTrue(m.packArgb(IntArray(64) { -1 },16,0,4, tonerSaver = true).all { it == 0.toByte() })
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,tonerSaver = true)
+        assertTrue(plan.remainingAfterManualCheck(2).tonerSaver)
+    }
+    @Test fun lowMemoryPolicyKeepsNativeStripSizeAndDoesNotLowerPdfResolution() {
+        val p = com.cryonum.captusbprint.document.RasterMemoryPolicy
+        assertEquals(64, p.pdfRows(true, 512L*1024*1024))
+        assertEquals(64, p.pdfRows(false, 32L*1024*1024))
+        assertEquals(256, p.pdfRows(false, 256L*1024*1024))
+    }
+    @Test fun etaIncludesMeasuredBatchOverheadWithoutInventingSamples() {
+        val eta = QueueEta()
+        eta.raster(1000); eta.raster(1000); eta.printed(2000); eta.printed(2000)
+        assertEquals(4L to 12L, eta.estimate(4,4,2))
+        eta.batchOverhead(3000); eta.batchOverhead(1000)
+        assertEquals(4L to 16L, eta.estimate(4,4,2))
+        assertEquals(0L to 0L, eta.estimate(0,0,0))
+    }
+    @Test fun exhaustedSpoolReservationDeletesIncompletePageAndNeverPublishesIt() {
+        val dir=java.nio.file.Files.createTempDirectory("capt-spool-quota").toFile()
+        try {
+            for (budget in listOf(0L,12L,30L,300L)) {
+                var reserved=0L
+                val file=java.io.File(dir,"page.bin")
+                val error=assertThrows(IllegalStateException::class.java) {
+                    com.cryonum.captusbprint.document.StoredCaptPage.write(file,
+                        produce={ accept ->
+                            var y=0
+                            while(y<com.cryonum.captusbprint.core.CaptTestPage.HEIGHT) {
+                                val lines=minOf(64,com.cryonum.captusbprint.core.CaptTestPage.HEIGHT-y)
+                                accept(y,ByteArray(620*lines)); y+=lines
+                            }
+                        },
+                        encode={ _,_,_,_ -> ByteArray(20){1} },
+                        cancelled={false},
+                        reserve={ bytes ->
+                            check(reserved+bytes<=budget) { "QUEUE_STORAGE_LIMIT" }
+                            reserved+=bytes
+                        })
+                }
+                assertEquals("QUEUE_STORAGE_LIMIT",error.message)
+                assertFalse(file.exists())
+                assertTrue(reserved<=budget)
+            }
+            val full=QueueStorageEstimate(0,1,0)
+            assertFalse(full.fitsMinimum)
+            assertFalse(com.cryonum.captusbprint.core.DocumentContinuation.canPrefetch(1,512L*1024*1024,0))
+        } finally { dir.deleteRecursively() }
+    }
+    @Test fun storageEstimateUsesBoundedSpoolRangeAndNeverGuessesCompression() {
+        val mib = 1024L * 1024
+        val e = QueueStorageEstimate(5*mib, 4, 30*mib)
+        assertTrue(e.fitsMinimum); assertFalse(e.fitsMaximum)
+        assertEquals(5*mib + 4*562, e.minimumBytes)
+        assertEquals(53*mib + 4*452, e.maximumBytes)
+        assertFalse(QueueStorageEstimate(5*mib, 1, 5*mib).fitsMinimum)
+        assertTrue(QueueStorageEstimate(0, 0, 0).fitsMaximum)
+    }
+    @Test fun speculativePreparationNeedsSeparateBoundedDiskAndMemoryBudget() {
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val mib = 1024L * 1024
+        assertTrue(c.canPrefetch(4, 256*mib, 64*mib))
+        assertFalse(c.canPrefetch(4, 64*mib, 64*mib))
+        assertFalse(c.canPrefetch(4, 256*mib, 48*mib))
+        assertFalse(c.canPrefetch(17, 512*mib, 512*mib))
+    }
+    @Test fun adaptiveBatchBoundariesAreStableAndRespectResourceCaps() {
+        val c = com.cryonum.captusbprint.core.DocumentContinuation
+        val mib = 1024L * 1024
+        assertEquals(1, c.chooseBatchLimit(0, 32*mib, 256*mib))
+        assertEquals(4, c.chooseBatchLimit(0, 96*mib, 256*mib))
+        assertEquals(16, c.chooseBatchLimit(0, 512*mib, 256*mib))
+        assertEquals(4, c.chooseBatchLimit(16, 512*mib, 60*mib))
+        assertEquals(1, c.chooseBatchLimit(1, 512*mib, 256*mib))
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 1)
+        for (limit in listOf(1,4,8,16)) {
+            var base = 0
+            val visited = mutableListOf<Int>()
+            while (base < 151) {
+                val group = c.segment(plan, base, true, limit)
+                assertTrue(group.size in 1..limit); visited.addAll(group); base += group.size
+            }
+            assertEquals((0..150).toList(), visited)
+        }
+        assertEquals(listOf(5,6,7), c.segment(plan, 5, true, 4))
+    }
+    @Test fun unknownSpoolIsNotDisposableAfterHistoryLoss() {
+        assertTrue(shouldPreserveUnknownSpool(true, true))
+        assertFalse(shouldPreserveUnknownSpool(false, true))
+        assertFalse(shouldPreserveUnknownSpool(true, false))
+    }
+    @Test fun systemOriginSurvivesQueueRestoreWithoutLiveFrameworkHandle() {
+        val q = DocumentQueue()
+        q.restore(listOf(QueueRecord(1, "SYSTEM_PDF", 6), job(2)), publishedQueued = setOf(1L, 2L))
+        assertTrue(q.snapshot().first().isSystemPrint)
+        assertFalse(q.snapshot().last().isSystemPrint)
+    }
     @Test fun optionalDocumentNameHintNeverNeedsProviderMetadataOrOpaqueId() {
         assertEquals("report.pdf", documentNameHint("primary:Download/report.pdf"))
         assertEquals("word.DOCX", documentNameHint("word.DOCX"))
@@ -356,6 +663,34 @@ class StageCQueueTest {
         assertNull(q.snapshot().first().totalEtaSeconds)
     }
 
+    @Test fun processDeathAtEveryActivePhaseNeverReplaysAndPreservesDurableCheckpoint() {
+        for (phase in listOf(QueuePhase.PREPARING,QueuePhase.WAITING_PRINTER,QueuePhase.TRANSMITTING,
+            QueuePhase.WAITING_CONFIRMATION)) {
+            for (started in listOf(false,true)) {
+                val boundary = if (started) 8 else 0
+                val persisted = QueueRecord(10,"PDF",151,phase=phase,confirmed=boundary,
+                    usbStarted=started,preparedPages=16,preparationTotal=151)
+                val restored = DocumentQueue()
+                restored.restore(listOf(persisted,job(11)),publishedQueued=setOf(11L))
+                val failed = restored.snapshot().single { it.id==10L }
+                assertEquals(if (started) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,failed.phase)
+                assertEquals(boundary,failed.confirmed)
+                assertEquals("PROCESS_INTERRUPTED",failed.failure)
+                assertNull(restored.next())
+                restored.resumeAfterInspection()
+                assertEquals(11L,restored.next()!!.id)
+            }
+        }
+        // A proven parked boundary, unlike an in-flight USB attempt, is resumable
+        // only after explicit inspection. A held intake is never published.
+        val q=DocumentQueue()
+        q.restore(listOf(QueueRecord(20,"PDF",151,confirmed=8,usbStarted=true),
+            job(21).copy(ready=false)),publishedQueued=setOf(20L,21L))
+        assertNull(q.next())
+        assertEquals(QueuePhase.ERROR,q.snapshot().last().phase)
+        q.resumeAfterInspection()
+        assertEquals(8,q.next()!!.confirmed)
+    }
     @Test fun interruptedPreparationRemainsExplicitlyRecoverableButNeverRunnable() {
         val q = DocumentQueue()
         q.restore(listOf(job(1).copy(phase = QueuePhase.PREPARING, confirmed = 0),

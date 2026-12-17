@@ -54,6 +54,10 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var collate: CheckBox
+    private lateinit var tonerSaver: CheckBox
+    private lateinit var contrast: Spinner
+    private val contrastChoices = listOf(50,75,100,125,150,175,200)
+    private fun selectedContrast() = contrastChoices[contrast.selectedItemPosition.coerceIn(0, contrastChoices.lastIndex)]
     private lateinit var print: Button
     private lateinit var cancel: Button
     private lateinit var retry: Button
@@ -152,6 +156,17 @@ internal abstract class OfficePreviewActivity : Activity() {
             isChecked = savedInstanceState?.getBoolean("collate", true) ?: true
         }
         body.addView(collate)
+        tonerSaver = CheckBox(this).apply {
+            setText(R.string.document_toner_saver)
+            isChecked = savedInstanceState?.getBoolean("tonerSaver") ?: false
+        }
+        body.addView(tonerSaver)
+        text(R.string.document_contrast)
+        contrast = Spinner(this).apply {
+            adapter = ArrayAdapter(this@OfficePreviewActivity, android.R.layout.simple_spinner_dropdown_item, contrastChoices.map { "$it%" })
+            setSelection((savedInstanceState?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
+        }
+        body.addView(contrast)
         text(R.string.office_compatibility)
         text(R.string.office_fonts)
         body.addView(Button(this).apply {
@@ -247,6 +262,21 @@ internal abstract class OfficePreviewActivity : Activity() {
             acknowledge.isChecked = false
             updateActions()
         }
+        tonerSaver.setOnCheckedChangeListener { _, _ ->
+            acknowledge.isChecked = false
+            render(page)
+            updateActions()
+        }
+        contrast.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (!muted && metadata != null) {
+                    acknowledge.isChecked = false
+                    render(page)
+                    updateActions()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         reverse.setOnCheckedChangeListener { _, _ ->
             if (!muted) {
                 acknowledge.isChecked = false
@@ -335,12 +365,12 @@ internal abstract class OfficePreviewActivity : Activity() {
             geometry.text = getString(R.string.office_page_geometry, if (meta.orientations[index] == Orientation.PORTRAIT)
                 getString(R.string.document_portrait) else getString(R.string.document_landscape))
             updateActions()
-        }, { code -> if (draw == renderToken) { showFailure(code); updateActions() } })
+        }, { code -> if (draw == renderToken) { showFailure(code); updateActions() } }, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast())
     }
     private fun plan(): JobSpecification {
         val meta = requireNotNull(metadata)
         return JobSpecification.preparedPdf(meta.orientations, range.text.toString(), copies.text.toString().trim().toInt(),
-            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked, collate.isChecked)
+            com.cryonum.captusbprint.core.PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse.isChecked, collate.isChecked, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast())
     }
     private fun updateActions() {
         if (!::print.isInitialized) return
@@ -350,7 +380,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         cancel.isEnabled = !enqueuing
         retry.visibility = if (!loading && metadata == null) View.VISIBLE else View.GONE
         fit.isEnabled = !enqueuing
-        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing
+        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; acknowledge.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing; tonerSaver.isEnabled = !enqueuing; contrast.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
     private fun checkQueueForPrint(): Boolean {
@@ -382,7 +412,9 @@ internal abstract class OfficePreviewActivity : Activity() {
         if (device == null || !manager.hasPermission(device)) { message.setText(R.string.document_no_printer); return }
         val version = token
         AlertDialog.Builder(this).setTitle(R.string.document_print)
-            .setMessage(getString(R.string.office_print_confirm,frozen.outputPageOrder.size,frozen.copies))
+            .setMessage(getString(R.string.office_print_confirm,frozen.outputPageOrder.size,frozen.copies) +
+                (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
+                (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else ""))
             .setNegativeButton(android.R.string.cancel,null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (!visible || version != token || !previewReady || !acknowledge.isChecked || runCatching { plan() }.getOrNull() != frozen) return@setPositiveButton
@@ -411,6 +443,8 @@ internal abstract class OfficePreviewActivity : Activity() {
         out.putInt("parity", parity.selectedItemPosition)
         out.putBoolean("reverse", reverse.isChecked)
         out.putBoolean("collate", collate.isChecked)
+        out.putBoolean("tonerSaver", tonerSaver.isChecked)
+        out.putInt("contrast", contrast.selectedItemPosition)
     }
     override fun onDestroy() {
         cancelPendingSheetPreparation()

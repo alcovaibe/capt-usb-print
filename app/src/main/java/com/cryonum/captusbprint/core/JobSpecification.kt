@@ -10,6 +10,18 @@ enum class Paper { A4 }
 enum class DocumentLayout { APP_FIT, ANDROID_PDF, PREPARED_PDF }
 enum class PageParity { ALL, ODD, EVEN }
 
+/** User-requested logical paper margins, conservatively no smaller than 11 mm. */
+data class PrintMargins(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+    init { require(listOf(left, top, right, bottom).all { it in 11..40 }) }
+    fun millimeters() = listOf(left, top, right, bottom)
+    companion object {
+        fun from(values: List<Int>): PrintMargins {
+            require(values.size == 4)
+            return PrintMargins(values[0],values[1],values[2],values[3])
+        }
+    }
+}
+
 @ConsistentCopyVisibility
 data class JobSpecification private constructor(
     val pageIndices: List<Int>,
@@ -24,8 +36,15 @@ data class JobSpecification private constructor(
     val manualDuplex: Boolean = false,
     val pagesPerSheet: Int = 1,
     /** 0 = FIT, otherwise nominal PDF points at 600 dpi scaled by this percent. */
-    val scalePercent: Int = 0
+    val scalePercent: Int = 0,
+    val tonerSaver: Boolean = false,
+    val contrastPercent: Int = 100,
+    val margins: PrintMargins? = null
 ) {
+    init {
+        require(contrastPercent in 50..200)
+        require(margins == null || layout == DocumentLayout.APP_FIT)
+    }
     /** Each group has a stable key (its first source page) for the disk spool. */
     val sheetGroups: List<List<Int>> = java.util.Collections.unmodifiableList(
         pageIndices.chunked(pagesPerSheet).map { java.util.Collections.unmodifiableList(it) })
@@ -56,9 +75,37 @@ data class JobSpecification private constructor(
         return copy(outputOffset = outputOffset + lastPrinted)
     }
 
+    /** Explicit pre-confirmation filtering. Never change pairing or a resumed job. */
+    internal fun withoutBlankPages(blank: Set<Int>): JobSpecification {
+        require(outputOffset == 0 && !manualDuplex && pagesPerSheet == 1 && blank.all { it in pageIndices })
+        val remaining = pageIndices.filterNot { it in blank }
+        require(remaining.isNotEmpty()) { "ALL_PAGES_BLANK" }
+        val orientations = pageOrientations.filterKeys { it in remaining }
+        return copy(pageIndices = java.util.Collections.unmodifiableList(remaining),
+            orientation = orientations[remaining.first()] ?: orientation,
+            pageOrientations = java.util.Collections.unmodifiableMap(orientations))
+    }
+    /** Modify only an unstarted direct job; keep the confirmed layout and original order.
+     * Blank range means keep the current page selection. */
+    internal fun reviseWaiting(range: String, newCopies: Int, newCollated: Boolean): JobSpecification {
+        require(outputOffset == 0 && layout == DocumentLayout.APP_FIT)
+        require(newCopies in 1..MAX_COPIES)
+        val selected = if (range.isBlank()) pageIndices else {
+            require(!manualDuplex && pagesPerSheet == 1)
+            val requested = create((pageIndices.maxOrNull() ?: error("No pages"))+1, range, 1).pageIndices.toSet()
+            require(requested.all { it in pageIndices })
+            pageIndices.filter { it in requested }
+        }
+        require(selected.isNotEmpty() && selected.size.toLong()*newCopies <= MAX_OUTPUT_PAGES)
+        require(!manualDuplex || newCopies == 1)
+        val mapped = pageOrientations.filterKeys { it in selected }
+        return copy(pageIndices = java.util.Collections.unmodifiableList(selected), copies = newCopies,
+            orientation = mapped[selected.first()] ?: orientation, pageOrientations = java.util.Collections.unmodifiableMap(mapped),
+            collated = newCollated)
+    }
     fun orientationForPage(index: Int): Orientation {
         require(index in pageIndices)
-        return if (layout == DocumentLayout.PREPARED_PDF) pageOrientations.getValue(index) else orientation
+        return pageOrientations[index] ?: orientation
     }
 
     companion object {
@@ -70,11 +117,16 @@ data class JobSpecification private constructor(
         internal fun restorePrepared(indices: List<Int>, copies: Int, orientation: Orientation,
                                      rotation: Int, layout: DocumentLayout,
                                      pageOrientations: Map<Int, Orientation> = emptyMap(),
-                                     outputOffset: Int = 0, collated: Boolean = true, manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0): JobSpecification {
+                                     outputOffset: Int = 0, collated: Boolean = true, manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0,
+                                     tonerSaver: Boolean = false, contrastPercent: Int = 100,
+                                     margins: PrintMargins? = null): JobSpecification {
             val validated = systemPdf(MAX_SOURCE_PAGES, indices, copies, orientation)
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
                 require(rotation == 0 && pageOrientations.keys == indices.toSet())
+                require(pageOrientations.getValue(indices.first()) == orientation)
+            } else if (layout == DocumentLayout.APP_FIT && pageOrientations.isNotEmpty()) {
+                require(pagesPerSheet == 1 && pageOrientations.keys == indices.toSet())
                 require(pageOrientations.getValue(indices.first()) == orientation)
             } else require(pageOrientations.isEmpty())
             require(!manualDuplex || (copies == 1 && indices.size >= 2 && indices.size % 2 == 0 &&
@@ -85,17 +137,18 @@ data class JobSpecification private constructor(
             require(scalePercent == 0 || (scalePercent in 25..200 && pagesPerSheet == 1 && layout == DocumentLayout.APP_FIT))
             require(outputOffset in 0 until ((indices.size + pagesPerSheet - 1) / pagesPerSheet) * copies)
             return JobSpecification(validated.pageIndices, copies, orientation, rotation, Paper.A4, layout,
-                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated, manualDuplex, pagesPerSheet, scalePercent)
+                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated, manualDuplex, pagesPerSheet, scalePercent, tonerSaver, contrastPercent, margins)
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
         fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int,
-                        parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true): JobSpecification {
+                        parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
+                        tonerSaver: Boolean = false, contrastPercent: Int = 100): JobSpecification {
             val validated = create(orientations.size, pages, copies, parity = parity, reverse = reverse, collated = collated)
             val selected = validated.pageIndices.associateWith { orientations[it] }
             return JobSpecification(validated.pageIndices, copies, selected.getValue(validated.pageIndices.first()),
                 0, Paper.A4, DocumentLayout.PREPARED_PDF,
-                java.util.Collections.unmodifiableMap(selected), collated = collated)
+                java.util.Collections.unmodifiableMap(selected), collated = collated, tonerSaver = tonerSaver, contrastPercent = contrastPercent)
         }
 
         /** System PDF already includes the originating application's layout and page selection. */
@@ -117,7 +170,9 @@ data class JobSpecification private constructor(
             paper: Paper = Paper.A4,
             contentRotationDegrees: Int = 0,
             parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
-            manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0
+            manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0,
+            tonerSaver: Boolean = false, contrastPercent: Int = 100, margins: PrintMargins? = null,
+            autoOrientations: List<Orientation>? = null
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -160,8 +215,13 @@ data class JobSpecification private constructor(
             require(pagesPerSheet == 1 || (!manualDuplex && orientation == Orientation.PORTRAIT &&
                 contentRotationDegrees == 0)) { "N_UP_REQUIRES_PORTRAIT_PDF" }
             require(scalePercent == 0 || (scalePercent in 25..200 && pagesPerSheet == 1)) { "INVALID_PDF_SCALE" }
-            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper,
-                collated = collated, manualDuplex = manualDuplex, pagesPerSheet = pagesPerSheet, scalePercent = scalePercent)
+            require(autoOrientations == null || (autoOrientations.size == sourcePageCount && pagesPerSheet == 1))
+            val perPage = autoOrientations?.let { values -> selected.associateWith { values[it] } } ?: emptyMap()
+            return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies,
+                perPage[selected.first()] ?: orientation, contentRotationDegrees, paper,
+                pageOrientations = java.util.Collections.unmodifiableMap(perPage),
+                collated = collated, manualDuplex = manualDuplex, pagesPerSheet = pagesPerSheet, scalePercent = scalePercent,
+                tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         }
     }
 }

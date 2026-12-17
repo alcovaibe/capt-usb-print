@@ -17,6 +17,57 @@ internal object QueueReportBundle {
     private const val MAX_PARTS_BYTES = 7 * 1024 * 1024
     const val MAX_BUNDLE_BYTES = 8L * 1024 * 1024
 
+    const val MAX_ZIP_BYTES = 28L * 1024 * 1024
+
+    /** Explicit export of sanitized reports only; no spool, provider URI or document data. */
+    fun createZip(context: Context): File {
+        val summary = create(context)
+        val target = File.createTempFile("capt-queue-archive-", ".zip", summary.parentFile)
+        try {
+            java.util.zip.ZipOutputStream(target.outputStream().buffered()).use { zip ->
+                var used = 0L
+                val omitted = JSONArray()
+                fun add(file: File, entry: String, limit: Long) {
+                    val bytes = runCatching {
+                        check(file.length() in 1..limit)
+                        file.inputStream().buffered().use { input ->
+                            val out = ByteArrayOutputStream()
+                            val block = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(block)
+                                if (n < 0) break
+                                check(out.size().toLong()+n <= limit)
+                                out.write(block,0,n)
+                            }
+                            out.toByteArray()
+                        }.also { JSONObject(String(it,Charsets.UTF_8)) }
+                    }.getOrNull()
+                    if (bytes == null || used + bytes.size > MAX_ZIP_BYTES - 64*1024) {
+                        omitted.put(entry); return
+                    }
+                    zip.putNextEntry(java.util.zip.ZipEntry(entry))
+                    zip.write(bytes); zip.closeEntry(); used += bytes.size
+                }
+                add(summary,"queue.json",MAX_BUNDLE_BYTES)
+                QueueSessionJournal.files(context).forEach { file ->
+                    add(file,"sessions/${file.name}",QueueSessionJournal.MAX_ENTRY_BYTES.toLong())
+                }
+                com.cryonum.captusbprint.LocalCrashJournal.files(context).forEach { file ->
+                    add(file,"crashes/${file.name}",64L*1024)
+                }
+                val manifest = JSONObject().put("schemaVersion",1).put("omittedEntries",omitted)
+                    .put("documentDataIncluded",false).toString().toByteArray(Charsets.UTF_8)
+                zip.putNextEntry(java.util.zip.ZipEntry("archive-manifest.json"))
+                zip.write(manifest); zip.closeEntry()
+            }
+            check(target.length() in 1..MAX_ZIP_BYTES)
+            target.parentFile?.listFiles()?.filter { it.name.startsWith("capt-queue-archive-") && it != target }
+                ?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
+            return target
+        } catch (error: Throwable) { target.delete(); throw error }
+        finally { summary.delete() }
+    }
+
     fun create(context: Context): File {
         val records = PrintQueueRuntime.snapshot().asReversed()
         val omissions = JSONArray()
@@ -111,5 +162,41 @@ internal object QueueReportBundle {
                 ?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
             return destination
         } catch (error: Throwable) { destination.delete(); throw error }
+    }
+}
+
+/** Bounded, private per-CAPT-print-session journal; checkpoints replace the
+ * same UUID's entry, so earlier completed reservations survive later batches.
+ * No document bytes, names, URI, source hash, or reusable USB state. */
+internal object QueueSessionJournal {
+    const val MAX_ENTRY_BYTES = 512 * 1024
+    private const val MAX_ENTRIES = 32
+    private fun directory(context: Context) = File(context.noBackupFilesDir,"capt-session-journal").apply { mkdirs() }
+    private val filename = Regex("[0-9]+-[0-9a-fA-F-]{36}\\.json")
+    @Synchronized fun files(context: Context): List<File> = directory(context).listFiles()
+        ?.filter { it.isFile && filename.matches(it.name) }
+        ?.sortedByDescending { it.lastModified() }?.take(MAX_ENTRIES) ?: emptyList()
+    @Synchronized fun record(context: Context, jobId: Long, base: Int, sheets: Int,
+        result: com.cryonum.captusbprint.usb.CaptTestPrintResult) {
+        val trace = result.protocolDiagnostics
+        val session = trace["sessionId"] as? String ?: return
+        require(jobId > 0 && base >= 0 && sheets > 0)
+        check(java.util.UUID.fromString(session).toString().equals(session,true))
+        val data = com.cryonum.captusbprint.core.DiagnosticJson.stringify(mapOf(
+            "schemaVersion" to 1, "jobId" to jobId, "sessionId" to session,
+            "segmentBase" to base,"segmentSheets" to sheets,"outcome" to result.outcome,
+            "failureClass" to result.failureCode,"confirmedInSession" to result.printerConfirmedPages,
+            "updatedAtMillis" to System.currentTimeMillis(),"protocolDiagnostics" to trace))
+            .toByteArray(Charsets.UTF_8)
+        check(data.size in 1..MAX_ENTRY_BYTES)
+        val atomic = android.util.AtomicFile(File(directory(context),"$jobId-$session.json"))
+        val stream = atomic.startWrite()
+        try { stream.write(data); atomic.finishWrite(stream) }
+        catch (error: Throwable) { atomic.failWrite(stream); throw error }
+        directory(context).listFiles()?.filter { it.isFile && filename.matches(it.name) }
+            ?.sortedByDescending { it.lastModified() }?.drop(MAX_ENTRIES)?.forEach { android.util.AtomicFile(it).delete() }
+    }
+    @Synchronized fun remove(context: Context, jobId: Long) {
+        files(context).filter { it.name.startsWith("$jobId-") }.forEach { android.util.AtomicFile(it).delete() }
     }
 }
