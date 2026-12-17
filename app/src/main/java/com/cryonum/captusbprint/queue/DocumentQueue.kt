@@ -13,7 +13,7 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val preparedPages: Int = 0, val preparationTotal: Int = 0,
     val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
     val nextSourcePage: Int? = null, val nextCopy: Int? = null,
-    val submissionId: String? = null)
+    val submissionId: String? = null, val documentName: String? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -199,3 +199,8 @@ internal class QueueEta {
         return prep to if (prep != null && print != null) prep + print else null
     }
 }
+
+/** Local-only display label; never part of report or submission identity. */
+internal fun safeDocumentName(name: String?): String? = name?.substringAfterLast('/')?.substringAfterLast('\\')
+    ?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
+    ?.trim()?.take(160)?.takeIf { it.isNotEmpty() }

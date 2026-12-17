@@ -52,6 +52,7 @@ class DocumentActivity : Activity() {
     private var session: DocumentSession? = null
     private var bitmap: Bitmap? = null
     private var sourceUri: Uri? = null
+    private var documentName: String? = null
     private var displayedPage = 0
     @Volatile private var generation = 0
     @Volatile private var previewGeneration = 0
@@ -220,6 +221,7 @@ class DocumentActivity : Activity() {
         if (copying) return
         saveRange()
         sourceUri = uri
+        documentName = null
         val request = ++generation
         ++previewGeneration
         previewReady = false
@@ -233,6 +235,10 @@ class DocumentActivity : Activity() {
             var officeSource: File? = null
             var officeKind: OfficeKind? = null
             var candidateSession: DocumentSession? = null
+            val name = runCatching {
+                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull()?.let { com.cryonum.captusbprint.queue.safeDocumentName(it) }
             val result = runCatching {
                 OfficeWorkerClient.importSource(applicationContext, uri,
                     cancelled = { request != generation }, allowStandard = true).use { imported ->
@@ -271,6 +277,7 @@ class DocumentActivity : Activity() {
                         runCatching {
                             startActivity(Intent(this, OfficeDocumentActivity::class.java)
                                 .putExtra("office-source", directory.name.removePrefix("intake-"))
+                                .putExtra("document-name", name)
                                 .putExtra("office-kind", requireNotNull(officeKind).name))
                         }.onSuccess {
                             // The Office screen owns the private snapshot; the provider-facing
@@ -284,6 +291,7 @@ class DocumentActivity : Activity() {
                     }
                     runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     session = source
+                    documentName = name
                     val meta = source.overview
                     message.text = getString(R.string.document_meta, meta.format.label,
                         meta.pageCount, meta.width, meta.height)
@@ -499,7 +507,7 @@ class DocumentActivity : Activity() {
                     .putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
                     .putBoolean("rotation", rotation.isChecked).apply()
                 worker.execute {
-                    val result = runCatching { PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName, submission) }
+                    val result = runCatching { PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName, submission, documentName) }
                     runOnUiThread {
                         copying = false
                         updatePrintActions()

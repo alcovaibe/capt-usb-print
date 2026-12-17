@@ -76,7 +76,8 @@ internal object PrintQueueRuntime {
                         QueuePhase.valueOf(o.getString("phase")), o.getInt("confirmed"),
                         o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"),
                         preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0),
-                        submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" })
+                        submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" },
+                        documentName = safeDocumentName(o.optString("documentName", "").takeUnless { it == "null" }))
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -246,7 +247,8 @@ internal object PrintQueueRuntime {
                 copied = source.copyForPrint(directory) { reserve(nextId, it) }
                 val newWork = Work(copied, plan, device, directory, recoveredFrom = id)
                 writeManualManifest(nextId, newWork) { false }
-                queue.addPriority(QueueRecord(nextId, "PDF", plan.outputPageOrder.size))
+                queue.addPriority(QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
+                    documentName = queue.snapshot().single { it.id == id }.documentName))
                 sources[nextId] = newWork
                 queue.resumeAfterInspection()
                 persist()
@@ -366,7 +368,7 @@ internal object PrintQueueRuntime {
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
                 "usbStarted" to r.usbStarted, "failure" to r.failure,
                 "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
-                "submissionId" to r.submissionId) }))
+                "submissionId" to r.submissionId, "documentName" to r.documentName) }))
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -380,12 +382,12 @@ internal object PrintQueueRuntime {
 
     /** Worker-thread only; caller retains its preview source and owns no queue files. */
     @Synchronized fun enqueue(context: Context, source: DocumentSession,
-        plan: JobSpecification, deviceKey: String, submissionId: String? = null): Long =
-        enqueueChecked(context, source, plan, deviceKey, submissionId) {}
+        plan: JobSpecification, deviceKey: String, submissionId: String? = null, documentName: String? = null): Long =
+        enqueueChecked(context, source, plan, deviceKey, submissionId, documentName) {}
 
     /** Optional Office resource/cancellation checkpoint. Other entry points keep their contracts. */
     @Synchronized fun enqueueChecked(context: Context, source: DocumentSession,
-        plan: JobSpecification, deviceKey: String, submissionId: String? = null, checkpoint: () -> Unit): Long {
+        plan: JobSpecification, deviceKey: String, submissionId: String? = null, documentName: String? = null, checkpoint: () -> Unit): Long {
         checkpoint()
         initialize(context)
         check(hasRoom()) { "Queue full" }
@@ -401,7 +403,7 @@ internal object PrintQueueRuntime {
             checkpoint()
             val work = Work(copied, plan, deviceKey, directory)
             if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkpoint(); false }
-            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId))
+            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName)))
             sources[id] = work
             persist()
             return id
@@ -416,7 +418,7 @@ internal object PrintQueueRuntime {
 
     /** Own the delivered PDF directly, sharing the same quota/FIFO; no content URI or second copy. */
     fun enqueueSystem(context: Context, descriptor: ParcelFileDescriptor, request: SystemPrintRequest,
-                      deviceKey: String, cancelled: () -> Boolean): Long {
+                      deviceKey: String, documentName: String? = null, cancelled: () -> Boolean): Long {
         var id: Long? = null
         var directory: File? = null
         var source: DocumentSession? = null
@@ -446,7 +448,7 @@ internal object PrintQueueRuntime {
             writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
             synchronized(this) {
                 if (cancelled() || generation != cancelVersion) throw CancellationException()
-                queue.add(QueueRecord(ownedId, "SYSTEM_PDF", plan.outputPageOrder.size, ready = false))
+                queue.add(QueueRecord(ownedId, "SYSTEM_PDF", plan.outputPageOrder.size, ready = false, documentName = safeDocumentName(documentName)))
                 sources[ownedId] = work
                 persist()
                 intakes.remove(ownedId)

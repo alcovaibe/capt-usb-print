@@ -41,6 +41,7 @@ internal abstract class OfficePreviewActivity : Activity() {
     protected open val allowQueue: Boolean get() = false
     protected open val sourceAvailable: Boolean get() = true
     protected open val sourceDescription: Int get() = R.string.office_internal_fixture
+    protected open val documentName: String? get() = null
     private lateinit var preparation: OfficePreviewPreparation
     private lateinit var preview: DocumentPreviewPanel
     private lateinit var message: TextView
@@ -353,7 +354,7 @@ internal abstract class OfficePreviewActivity : Activity() {
                         startActivity(Intent(this,PrintQueueActivity::class.java))
                     } catch (_: Exception) { PrintQueueRuntime.cancel(id); message.setText(R.string.queue_start_failed) }
                     updateActions()
-                }, { showFailure(it); enqueuing = false; updateActions() })
+                }, { showFailure(it); enqueuing = false; updateActions() }, documentName)
             }.show()
     }
     private fun showFailure(code: OfficeFailure) { lastFailure = code; message.setText(OfficePreviewMessages.resource(code)); preview.showError(message.text.toString()) }

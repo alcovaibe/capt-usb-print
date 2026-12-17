@@ -140,10 +140,11 @@ class CaptPrintService : PrintService() {
             handle.job.setStatus(getString(R.string.system_reading))
             val input = requireNotNull(descriptor)
             val deviceKey = device.deviceName
+            val documentName = handle.job.document.info.name
             intake.execute {
                 val outcome = runCatching {
                     PrintQueueRuntime.enqueueSystem(applicationContext, input, requireNotNull(handle.request),
-                        deviceKey) { handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() }
+                        deviceKey, documentName) { handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() }
                 }
                 main.post {
                     handle.importing = false

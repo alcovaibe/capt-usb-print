@@ -168,7 +168,7 @@ class PrintQueueActivity : Activity() {
             val detail = LinearLayout(c).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(c).apply {
-                    text = getString(R.string.ui_queue_job, record.id.toString().takeLast(6),
+                    text = (record.documentName?.let { "$it\n" } ?: "") + getString(R.string.ui_queue_job, record.id.toString().takeLast(6),
                         if (record.format == "SYSTEM_PDF") getString(R.string.system_pdf_format) else record.format)
                     textSize = 15f
                     setTypeface(typeface, android.graphics.Typeface.BOLD)
