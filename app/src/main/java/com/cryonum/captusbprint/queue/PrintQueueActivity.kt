@@ -56,6 +56,7 @@ class PrintQueueActivity : Activity() {
             "BUSY" -> R.string.queue_clear_busy
             "REQUIRED" -> R.string.queue_clear_required
             "TRANSPORT_INVALID" -> R.string.queue_transport_recovery
+            "MANUAL_RECOVERY_FAILED" -> R.string.queue_manual_recovery_failed
             "CLEARED" -> R.string.queue_clear_verified
             "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
             else -> null
@@ -184,6 +185,25 @@ class PrintQueueActivity : Activity() {
                     }
                 })
             }
+            if (PrintQueueRuntime.canRecover(record.id)) {
+                jobs.addView(TextView(this).apply { setText(R.string.queue_manual_recovery_help) })
+                jobs.addView(Button(this).apply {
+                    setText(R.string.queue_manual_recovery)
+                    isEnabled = !busy && !PrintQueueRuntime.hasWork()
+                    setOnClickListener { manualRecovery(record) }
+                })
+                jobs.addView(Button(this).apply {
+                    setText(R.string.queue_discard_recovery); isEnabled = !busy
+                    setOnClickListener {
+                        AlertDialog.Builder(this@PrintQueueActivity)
+                            .setMessage(R.string.queue_discard_recovery_confirm)
+                            .setNegativeButton(android.R.string.cancel, null)
+                            .setPositiveButton(android.R.string.ok) { _, _ ->
+                                runCatching { PrintQueueRuntime.discardRecovery(record.id) }
+                            }.show()
+                    }
+                })
+            }
             if (!record.phase.terminal) jobs.addView(Button(this).apply {
                 setText(if (record.cancelRequested) R.string.system_cancelling else R.string.queue_cancel)
                 isEnabled = !record.cancelRequested
@@ -202,6 +222,37 @@ class PrintQueueActivity : Activity() {
             setOnClickListener { shareAllReports() }
         })
     }
+    private fun manualRecovery(record: QueueRecord) {
+        val input = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = getString(R.string.queue_manual_last_printed)
+            setSingleLine(true)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.queue_manual_recovery)
+            .setMessage(getString(R.string.queue_manual_count, record.sheets, record.confirmed))
+            .setView(input)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val last = input.text.toString().trim().toIntOrNull()
+                if (last == null || last !in 0 until record.sheets) {
+                    input.error = getString(R.string.document_plan_invalid)
+                    return@setOnClickListener
+                }
+                dialog.dismiss()
+                AlertDialog.Builder(this)
+                    .setMessage(getString(R.string.queue_manual_confirm, last + 1, record.sheets, record.sheets - last))
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.queue_paper_continue_action) { _, _ ->
+                        runCatching { PrintQueueService.recoverManual(this, record.id, last) }
+                            .onFailure { Toast.makeText(this, R.string.queue_manual_recovery_failed, Toast.LENGTH_LONG).show() }
+                    }.show()
+            }
+        }
+        dialog.show()
+    }
+
     private fun shareAllReports() {
         if (exporting) return
         exporting = true; render()

@@ -124,6 +124,14 @@ class StageCQueueTest {
         assertEquals(1, resumed.copyForSheet(0))
         assertEquals(2, resumed.copyForSheet(105))
         assertEquals(1, resumed.remainingAfterManualCheck(106).outputPageOrder.first())
+        assertEquals(0, copies.remainingAfterManualCheck(151).outputPageOrder.first())
+        assertEquals(2, copies.remainingAfterManualCheck(151).copyForSheet(0))
+        assertThrows(IllegalArgumentException::class.java) { copies.remainingAfterManualCheck(604) }
+        assertThrows(IllegalArgumentException::class.java) { copies.remainingAfterManualCheck(-1) }
+        val restored = com.cryonum.captusbprint.core.JobSpecification.restorePrepared(
+            resumed.pageIndices, resumed.copies, resumed.orientation, resumed.contentRotationDegrees,
+            resumed.layout, resumed.pageOrientations, resumed.outputOffset)
+        assertEquals(resumed.outputPageOrder, restored.outputPageOrder)
     }
 
     @Test fun etaWaitsForSamplesAndSeparatesRasterFromPhysicalSheets() {

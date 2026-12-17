@@ -57,6 +57,14 @@
     <string name="document_start_page">Начать печать со страницы</string>
     <string name="document_start_page_help">Укажите начало или диапазон выше, но не оба одновременно. Число копий нового документа по умолчанию — 1.</string>
     <string name="queue_next_source_page">Следующая неподтверждённая страница PDF: %1$d · копия %2$d</string>
+    <string name="queue_manual_recovery">Продолжить вручную после сбоя</string>
+    <string name="queue_manual_recovery_help">Исходный PDF сохранён в приватном хранилище. Проверьте реально вышедшие листы. Для восстановления используйте эту кнопку, а не очистку всей очереди. Сначала будут проверены принтер и бумага; автоматического повтора нет.</string>
+    <string name="queue_manual_last_printed">Последний фактически вышедший лист (0, если ни одного)</string>
+    <string name="queue_manual_count">Всего листов: %1$d. Подтверждено CAPT: %2$d. Введите число последовательных полностью вышедших листов с учётом диапазона и копий, а не номер страницы PDF.</string>
+    <string name="queue_manual_confirm">Создать новое задание на листы %1$d–%2$d (%3$d листов)? Убедитесь, что все предыдущие листы вышли полностью, а следующие ещё не вышли. Старые подтверждения не изменятся.</string>
+    <string name="queue_manual_recovery_failed">Ручное восстановление не удалось. Проверьте USB, бумагу и свободное место. Сохранённый PDF можно использовать повторно, если он ещё доступен.</string>
+    <string name="queue_discard_recovery">Удалить сохранённый PDF</string>
+    <string name="queue_discard_recovery_confirm">Удалить приватную копию PDF для ручного восстановления? Диагностический отчёт останется.</string>
     <string name="queue_eta_preparation">Подготовка: примерно %1$s</string>
     <string name="queue_eta_total">До завершения: примерно %1$s</string>
     <string name="queue_eta_minutes">%1$d мин</string>

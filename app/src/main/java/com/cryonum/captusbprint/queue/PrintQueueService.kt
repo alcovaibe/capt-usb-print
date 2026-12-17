@@ -30,6 +30,8 @@ class PrintQueueService : Service() {
                         when (intent?.action) {
                             CLEAR -> PrintQueueRuntime.clearRequested()
                             CONTINUE -> PrintQueueRuntime.continuePaper(intent.getLongExtra("jobId", -1))
+                            RECOVER -> PrintQueueRuntime.recoverManual(intent.getLongExtra("jobId", -1),
+                                intent.getIntExtra("lastPrinted", -1))
                         }
                         PrintQueueRuntime.drain { record ->
                             runCatching {
@@ -56,7 +58,7 @@ class PrintQueueService : Service() {
             expectedStop.set(true)
             when (intent?.action) {
                 CLEAR -> PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
-                CONTINUE -> PrintQueueRuntime.maintenanceStartFailed()
+                CONTINUE, RECOVER -> PrintQueueRuntime.maintenanceStartFailed()
                 else -> PrintQueueRuntime.serviceFailure(directOnly = true)
             }
             stopSelf(startId)
@@ -83,6 +85,7 @@ class PrintQueueService : Service() {
         private const val CANCEL = "com.cryonum.captusbprint.CANCEL_QUEUE"
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
+        private const val RECOVER = "com.cryonum.captusbprint.RECOVER_MANUAL"
         fun clear(context: Context) {
             // Do not cancel jobs or change persistent recovery state without a usable USB grant.
             // A later detach is still handled conservatively by the maintenance worker.
@@ -101,15 +104,23 @@ class PrintQueueService : Service() {
                 throw it
             }
         }
+        fun recoverManual(context: Context, id: Long, lastPrinted: Int) {
+            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+            PrintQueueRuntime.requestManualRecovery(id, lastPrinted)
+            runCatching { start(context, RECOVER, id, lastPrinted) }.onFailure {
+                PrintQueueRuntime.maintenanceStartFailed()
+                throw it
+            }
+        }
         fun start(context: Context) = start(context, null)
-        private fun start(context: Context, action: String?, id: Long = -1) {
+        private fun start(context: Context, action: String?, id: Long = -1, lastPrinted: Int = -1) {
             val usb = context.getSystemService(Context.USB_SERVICE) as android.hardware.usb.UsbManager
             val device = usb.deviceList.values.filter {
                 com.cryonum.captusbprint.usb.UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
             }.singleOrNull()
             check(device != null && usb.hasPermission(device)) { "A granted Canon USB device is required" }
             // Only callers reached from a visible Activity may start this service.
-            context.startForegroundService(Intent(context, PrintQueueService::class.java).setAction(action).putExtra("jobId", id))
+            context.startForegroundService(Intent(context, PrintQueueService::class.java).setAction(action).putExtra("jobId", id).putExtra("lastPrinted", lastPrinted))
         }
     }
 }

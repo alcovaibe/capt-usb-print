@@ -204,9 +204,12 @@ class DocumentActivity : Activity() {
         if (runCatching { plan(source) }.isFailure) return
         val prefs = getPreferences(MODE_PRIVATE)
         val key = rangeKey(uri)
-        // Keep only the most recently opened document's selection; no raw URI or content.
-        val previous = prefs.getString("lastSelectionKey", "") ?: ""
-        prefs.edit().remove(previous).remove(previous + "-start")
+        // Bound stored selections to 20 document URI hashes; no raw URI or content.
+        val keys = (listOf(key) + (prefs.getString("selectionKeys", "") ?: "")
+            .split(",").filter { it.startsWith("selection-") && it != key }).distinct()
+        val editor = prefs.edit()
+        keys.drop(20).forEach { editor.remove(it).remove(it + "-start") }
+        editor.putString("selectionKeys", keys.take(20).joinToString(","))
             .putString("lastSelectionKey", key)
             .putString(key, pageRange.text.toString())
             .putString(key + "-start", startPage.text.toString())
@@ -287,7 +290,7 @@ class DocumentActivity : Activity() {
                     val saved = restoring; restoring = null
                     val prefs = getPreferences(MODE_PRIVATE)
                     val key = rangeKey(uri)
-                    val remembered = prefs.getString("lastSelectionKey", "") == key
+                    val remembered = prefs.contains(key)
                     pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
                     startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
                     copies.setText(saved?.getString("copies") ?: "1")
