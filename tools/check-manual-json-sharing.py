@@ -57,14 +57,26 @@ assert 'START_NOT_STICKY' in Path("app/src/main/java/com/cryonum/captusbprint/qu
 print("Queue durable-marker and no-automatic-replay guards passed.")
 
 queue_screen = Path("app/src/main/java/com/cryonum/captusbprint/queue/PrintQueueActivity.kt").read_text()
-assert queue_screen.count("shareAllReports()") == 2
-assert "setOnClickListener { shareAllReports() }" in queue_screen
+# Two explicit entry points (JSON and ZIP) and one implementation. Reject
+# any additional calls, including ones from lifecycle/progress callbacks.
+import re
+assert len(re.findall(r"\bshareAllReports\s*\(", queue_screen)) == 3
+assert queue_screen.count("setOnClickListener { shareAllReports() }") == 1
+assert queue_screen.count("setOnClickListener { shareAllReports(zip = true) }") == 1
 assert "shareJobReport(" not in queue_screen and "shareSystemReport()" not in queue_screen
-assert "Intent.ACTION_SEND" not in queue_screen[:queue_screen.index("    private fun shareAllReports()")]
+assert "Intent.ACTION_SEND" not in queue_screen[:queue_screen.index("    private fun shareAllReports(")]
+assert queue_screen.count("Intent.ACTION_SEND") == 1
+assert len(re.findall(r"\bshareReportFile\s*\(", queue_screen)) == 2
+assert "result.fold({ shareReportFile(it) }" in queue_screen
+assert queue_screen.count("Intent.createChooser(") == 1
 bundle = Path("app/src/main/java/com/cryonum/captusbprint/queue/QueueReportBundle.kt").read_text()
 assert "Intent.ACTION_SEND" not in bundle and "Intent.createChooser(" not in bundle
-assert "source.bin" not in bundle and "spool" not in bundle.split("internal object")[1]
-print("One footer export is explicit-only; bundle does not read document/spool sources.")
+assert "source.bin" not in bundle and "page-$" not in bundle
+assert "PrintQueueRuntime.reportFile(record.id)" in bundle
+assert "QueueSessionJournal.files(context)" in bundle
+assert "LocalCrashJournal.files(context)" in bundle
+assert "documentDataIncluded" in bundle
+print("JSON and ZIP footer exports are explicit-only; bundle reads diagnostic artifacts only.")
 
 # System routing/intake never opens sharing or sends its source through PrintManager.
 for path in Path("app/src/main/java/com/cryonum/captusbprint/printservice").glob("*.kt"):

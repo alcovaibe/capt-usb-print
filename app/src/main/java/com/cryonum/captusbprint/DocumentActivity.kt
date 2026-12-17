@@ -772,7 +772,7 @@ class DocumentActivity : Activity() {
             .setPositiveButton(R.string.document_test_action) { _, _ ->
                 if (source !== session || request != generation || page != displayedPage ||
                     !visible || !previewReady || copying || PrintQueueRuntime.hasWork() ||
-                    skipBlank.isChecked != skipping || runCatching { plan(source) }.getOrNull() != raw) return@setPositiveButton
+                    skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
                 copying = true; testRunning = true; testCancelled.set(false)
                 pick.isEnabled = false; pageRange.isEnabled = false; startPage.isEnabled = false; copies.isEnabled = false
                 rotation.isEnabled = false
@@ -905,7 +905,8 @@ class DocumentActivity : Activity() {
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
-                    runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                    !visible || skipBlank.isChecked != skipping ||
+                    runCatching { plan(source) }.getOrNull() != raw) return@setPositiveButton
                 if (!checkQueueForPrint()) return@setPositiveButton
                 // Notification denial does not remove the OS foreground-service requirement.
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
