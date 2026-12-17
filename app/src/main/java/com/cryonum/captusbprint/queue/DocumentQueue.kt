@@ -227,3 +227,8 @@ internal class QueueEta {
 internal fun safeDocumentName(name: String?): String? = name?.substringAfterLast('/')?.substringAfterLast('\\')
     ?.filterNot { it.isISOControl() || it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }
     ?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+
+/** Compare immutable print intent, never a document name or approximate page count. */
+internal fun samePrintIntent(digest: String, plan: com.cryonum.captusbprint.core.JobSpecification,
+    otherDigest: String?, otherPlan: com.cryonum.captusbprint.core.JobSpecification): Boolean =
+    digest == otherDigest && plan == otherPlan

@@ -384,6 +384,15 @@ internal object PrintQueueRuntime {
     @Synchronized fun hasRoom() = !maintenanceBusy && queue.snapshot().count { !it.phase.terminal } + intakes.size < 4
     @Synchronized fun cancelGeneration() = cancelVersion
 
+    /** Same source bytes and exact immutable plan, only while the older job is live.
+     * A completed job can be deliberately printed again. Never merge copy counts. */
+    private fun rejectDuplicate(work: Work) {
+        val digest = requireNotNull(work.sourceDigest)
+        val live = queue.snapshot().filter { !it.phase.terminal }.map { it.id }.toSet()
+        check(sources.none { (id, other) -> id in live &&
+            samePrintIntent(digest, work.plan, other.sourceDigest, other.plan) }) { "DUPLICATE_PRINT_INTENT" }
+    }
+
     /** Worker-thread only; caller retains its preview source and owns no queue files. */
     @Synchronized fun enqueue(context: Context, source: DocumentSession,
         plan: JobSpecification, deviceKey: String, submissionId: String? = null, documentName: String? = null): Long =
@@ -406,6 +415,8 @@ internal object PrintQueueRuntime {
             copied = source.copyForPrint(directory) { checkpoint(); reserve(id, it) }
             checkpoint()
             val work = Work(copied, plan, deviceKey, directory)
+            work.sourceDigest = sourceDigest(work) { checkpoint(); false }
+            rejectDuplicate(work)
             if (source.overview.format.name == "PDF") writeManualManifest(id, work) { checkpoint(); false }
             queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId, documentName = safeDocumentName(documentName), manualDuplex = plan.manualDuplex))
             sources[id] = work
@@ -452,6 +463,7 @@ internal object PrintQueueRuntime {
             writeManualManifest(ownedId, work) { cancelled() || cancelGeneration() != generation }
             synchronized(this) {
                 if (cancelled() || generation != cancelVersion) throw CancellationException()
+                rejectDuplicate(work)
                 queue.add(QueueRecord(ownedId, "SYSTEM_PDF", plan.outputPageOrder.size, ready = false, documentName = safeDocumentName(documentName)))
                 sources[ownedId] = work
                 persist()

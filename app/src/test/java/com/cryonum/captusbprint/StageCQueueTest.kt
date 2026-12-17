@@ -31,6 +31,15 @@ class StageCQueueTest {
         assertEquals(listOf(151, 151, 151, 151), q.snapshot().map { it.sheets })
         assertEquals(1L, q.next()!!.id)
     }
+    @Test fun identicalBytesAndPrintParametersAreRequiredForContentDuplicate() {
+        val a = com.cryonum.captusbprint.core.JobSpecification.create(151, "", 1)
+        val b = com.cryonum.captusbprint.core.JobSpecification.create(151, "1-151", 1)
+        assertTrue(samePrintIntent("hash", a, "hash", b))
+        assertFalse(samePrintIntent("hash", a, "other", b))
+        assertFalse(samePrintIntent("hash", a, "hash",
+            com.cryonum.captusbprint.core.JobSpecification.create(151, "", 2)))
+        assertFalse(samePrintIntent("hash", a, "hash", b.remainingAfterManualCheck(30)))
+    }
     @Test fun repeatedSubmissionIsRejectedButFourIndependentJobsStaySeparate() {
         val q = DocumentQueue()
         for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, submissionId = "request-$i"))
