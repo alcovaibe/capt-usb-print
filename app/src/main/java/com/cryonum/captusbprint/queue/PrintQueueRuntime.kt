@@ -853,7 +853,7 @@ internal object PrintQueueRuntime {
         }
     }
     @Synchronized fun stopServiceJobs(directOnly: Boolean = false) {
-        if (directOnly) { serviceFailure(directOnly = true); return }
+        // Explicit cancellation is not an unexpected service failure.
         if (!directOnly) cancelVersion++ // Also invalidate in-flight system pipes and pending intake.
         queue.snapshot().filter { !it.phase.terminal &&
             (!directOnly || sources[it.id]?.systemMetadata == null) }.forEach {

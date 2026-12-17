@@ -155,7 +155,12 @@ class StageCRasterSmoke : Instrumentation() {
         DocumentInspector.openSession(context, uri).use { source ->
             val plan = JobSpecification.create(1, "1", 1)
             val first = PrintQueueRuntime.enqueue(context, source, plan, "offline-smoke-no-usb")
-            val second = PrintQueueRuntime.enqueue(context, source, plan, "offline-smoke-no-usb")
+            val duplicate = runCatching {
+                PrintQueueRuntime.enqueue(context, source, plan, "offline-smoke-no-usb")
+            }.exceptionOrNull()
+            check(duplicate?.message == "DUPLICATE_PRINT_INTENT") { "Identical live print intent was not rejected" }
+            val second = PrintQueueRuntime.enqueue(context, source, JobSpecification.create(1, "1", 2),
+                "offline-smoke-no-usb")
             PrintQueueRuntime.activate(first); PrintQueueRuntime.activate(second)
             val done = java.util.concurrent.CountDownLatch(1)
             val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()

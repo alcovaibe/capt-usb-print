@@ -78,7 +78,7 @@ class PrintQueueService : Service() {
             .build()
     }
     override fun onDestroy() {
-        if (!expectedStop.get()) runCatching { PrintQueueRuntime.stopServiceJobs(directOnly = true) }
+        if (!expectedStop.get()) runCatching { PrintQueueRuntime.serviceFailure(directOnly = true) }
         super.onDestroy()
     }
     companion object {
