@@ -85,6 +85,24 @@ data class JobSpecification private constructor(
             orientation = orientations[remaining.first()] ?: orientation,
             pageOrientations = java.util.Collections.unmodifiableMap(orientations))
     }
+    /** Modify only an unstarted direct job; keep the confirmed layout and original order.
+     * Blank range means keep the current page selection. */
+    internal fun reviseWaiting(range: String, newCopies: Int, newCollated: Boolean): JobSpecification {
+        require(outputOffset == 0 && layout == DocumentLayout.APP_FIT)
+        require(newCopies in 1..MAX_COPIES)
+        val selected = if (range.isBlank()) pageIndices else {
+            require(!manualDuplex && pagesPerSheet == 1)
+            val requested = create((pageIndices.maxOrNull() ?: error("No pages"))+1, range, 1).pageIndices.toSet()
+            require(requested.all { it in pageIndices })
+            pageIndices.filter { it in requested }
+        }
+        require(selected.isNotEmpty() && selected.size.toLong()*newCopies <= MAX_OUTPUT_PAGES)
+        require(!manualDuplex || newCopies == 1)
+        val mapped = pageOrientations.filterKeys { it in selected }
+        return copy(pageIndices = java.util.Collections.unmodifiableList(selected), copies = newCopies,
+            orientation = mapped[selected.first()] ?: orientation, pageOrientations = java.util.Collections.unmodifiableMap(mapped),
+            collated = newCollated)
+    }
     fun orientationForPage(index: Int): Orientation {
         require(index in pageIndices)
         return pageOrientations[index] ?: orientation

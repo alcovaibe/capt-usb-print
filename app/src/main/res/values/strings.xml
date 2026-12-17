@@ -125,6 +125,11 @@
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
     <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_edit_waiting">Редактировать ожидающий PDF</string>
+    <string name="queue_edit_range">Поддиапазон исходного выбора (пусто — без изменений)</string>
+    <string name="queue_edit_help">Очередь на паузе. Текущие параметры: копий %1$d, сторон %2$d. Можно уменьшить выбор страниц или изменить копии; макет сохранится. Для дуплекса и N-up диапазон не меняется.</string>
+    <string name="queue_edit_confirm">Заменить ожидающее задание? Сторон: %1$d, копий: %2$d. Печать не запустится автоматически.</string>
+    <string name="queue_edit_failed">Не удалось безопасно заменить ожидающее задание. Проверьте очередь, диапазон и место.</string>
     <string name="queue_low_memory">Экономия памяти: плитки 64 строки, малые новые партии, без фоновой подготовки</string>
     <string name="queue_batch_setting">Лимит партии новых заданий: %1$s</string>
     <string name="queue_batch_title">Максимум листов в новой партии (может уменьшаться при нехватке ресурсов)</string>

@@ -236,6 +236,11 @@ class PrintQueueActivity : Activity() {
                     }, LinearLayout.LayoutParams(0, -2, 1f))
                 })
             }
+            val editable = PrintQueueRuntime.editablePlan(record.id)
+            if (editable != null) jobs.addView(Button(this).apply {
+                setText(R.string.queue_edit_waiting)
+                setOnClickListener { editWaiting(record, editable) }
+            })
             if (record.phase == QueuePhase.WAITING_PAPER) {
                 jobs.addView(TextView(this).apply {
                     setText(if (record.failure == "PRINTER_CLEAR_REQUIRED")
@@ -293,6 +298,46 @@ class PrintQueueActivity : Activity() {
             setOnClickListener { shareAllReports() }
         })
     }
+    private fun editWaiting(record: QueueRecord, plan: com.cryonum.captusbprint.core.JobSpecification) {
+        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(24,0,24,0) }
+        val range = EditText(this).apply {
+            hint = getString(R.string.queue_edit_range); setSingleLine(true)
+            isEnabled = !plan.manualDuplex && plan.pagesPerSheet == 1; panel.addView(this)
+        }
+        val copies = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
+            setText(plan.copies.toString()); isEnabled = !plan.manualDuplex; panel.addView(this)
+        }
+        val collate = CheckBox(this).apply {
+            setText(R.string.document_collate); isChecked = plan.collated; panel.addView(this)
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(R.string.queue_edit_waiting).setView(panel)
+            .setMessage(getString(R.string.queue_edit_help, plan.copies, plan.outputPageOrder.size))
+            .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok,null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val selection = range.text.toString(); val count = copies.text.toString().trim().toIntOrNull()
+                val ordered = collate.isChecked
+                val revised = runCatching { plan.reviseWaiting(selection, requireNotNull(count), ordered) }.getOrNull()
+                if (revised == null || count == null) { range.error = getString(R.string.document_plan_invalid); return@setOnClickListener }
+                dialog.dismiss()
+                AlertDialog.Builder(this).setMessage(getString(R.string.queue_edit_confirm, revised.outputPageOrder.size, revised.copies))
+                    .setNegativeButton(android.R.string.cancel,null).setPositiveButton(android.R.string.ok) { _, _ ->
+                        exportWorker.execute {
+                            val result = runCatching { PrintQueueRuntime.editWaiting(record.id, plan, selection, count, ordered) }
+                            runOnUiThread {
+                                if (!isDestroyed && !isFinishing) {
+                                    if (result.isFailure) Toast.makeText(this, R.string.queue_edit_failed, Toast.LENGTH_LONG).show()
+                                    render()
+                                }
+                            }
+                        }
+                    }.show()
+            }
+        }
+        dialog.show()
+    }
+
     private fun manualRecovery(record: QueueRecord) {
         val input = EditText(this).apply {
             inputType = android.text.InputType.TYPE_CLASS_NUMBER

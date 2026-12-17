@@ -21,6 +21,17 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun editingAnUnstartedPdfKeepsQueuePositionAndConsumesOldIntent() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
+        assertFalse(q.canReplaceWaiting(2))
+        q.pauseForPrinter()
+        q.replaceWaiting(2, job(4).copy(recoveredFromId=2))
+        assertEquals(listOf(1L,4L,3L),q.snapshot().filter { !it.phase.terminal }.map { it.id })
+        assertEquals(4L,q.snapshot().single { it.id==2L }.recoveryChildId)
+        val p = com.cryonum.captusbprint.core.JobSpecification.create(7,"2-7",1,reverse=true)
+        assertEquals(listOf(5,5,4,4,3,3),p.reviseWaiting("4-6",2,false).outputPageOrder)
+        assertThrows(IllegalArgumentException::class.java) { p.reviseWaiting("1",1,true) }
+    }
     @Test fun autoOrientationUsesEachSelectedPageAndPersistsAcrossManualRecovery() {
         val o = com.cryonum.captusbprint.core.Orientation.PORTRAIT
         val l = com.cryonum.captusbprint.core.Orientation.LANDSCAPE

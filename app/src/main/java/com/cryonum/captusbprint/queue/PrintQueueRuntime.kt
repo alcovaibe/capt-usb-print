@@ -695,6 +695,56 @@ internal object PrintQueueRuntime {
         if (queue.snapshot().firstOrNull { it.id == id }?.phase == QueuePhase.CANCELLED) cleanup(id)
         persist()
     }
+    @Synchronized fun editablePlan(id: Long): JobSpecification? =
+        if (!maintenanceBusy && !fileLeases.held(id) && queue.canReplaceWaiting(id))
+            sources[id]?.takeIf { it.plan.layout == DocumentLayout.APP_FIT && it.plan.outputOffset == 0 &&
+                queue.snapshot().any { row -> row.id == id && row.format == "PDF" } &&
+                manualFile(it).isFile && it.prepared.isNullOrEmpty() }?.plan
+        else null
+
+    /** New immutable manifest + hard link, then atomically replace queue position.
+     * Preserve both owners on uncertain history publication; never start the edit. */
+    @Synchronized fun editWaiting(id: Long, expected: JobSpecification, range: String, copies: Int, collated: Boolean): Long {
+        check(editablePlan(id) == expected) { "JOB_EDIT_STALE" }
+        val plan = expected.reviseWaiting(range, copies, collated)
+        if (plan == expected) return id
+        val work = sources.getValue(id)
+        val old = queue.snapshot().single { it.id == id }
+        val digest = requireNotNull(work.sourceDigest)
+        val live = queue.snapshot().filter { !it.phase.terminal && it.id != id }.map { it.id }.toSet()
+        check(sources.none { (otherId, other) -> otherId in live && samePrintIntent(digest, plan, other.sourceDigest, other.plan) }) {
+            "DUPLICATE_PRINT_INTENT"
+        }
+        val nextId = ids.incrementAndGet()
+        val directory = File(root(), nextId.toString()).apply { check(mkdir()) }
+        var published = false
+        try {
+            Os.link(File(work.directory, "source.bin").absolutePath, File(directory, "source.bin").absolutePath)
+            val replacement = Work(null, plan, work.deviceKey, directory, batchLimit = work.batchLimit,
+                staged = plan.outputPageOrder.size > work.batchLimit || plan.manualDuplex, sourceDigest = digest, recoveredFrom = id)
+            writeManualManifest(nextId, replacement) { false }
+            val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            check(orphanBytes + allocations.values.sum() - allocations.getValue(id) + bytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
+            queue.replaceWaiting(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
+                documentName = old.documentName, manualDuplex = plan.manualDuplex, recoveredFromId = id))
+            sources[nextId] = replacement; allocations[nextId] = bytes; published = true
+            persist()
+            cleanup(id)
+            persist()
+            return nextId
+        } catch (error: Throwable) {
+            if (published) {
+                if (queue.snapshot().any { it.id == nextId && !it.phase.terminal })
+                    queue.update(nextId, QueuePhase.ERROR, failure = "JOB_EDIT_FAILED")
+                queue.pauseForPrinter()
+                runCatching { persist() }
+            } else if (!directory.deleteRecursively()) {
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }
+            throw error
+        }
+    }
+
     @Synchronized fun moveWaiting(id: Long, delta: Int) {
         check(!maintenanceBusy)
         if (queue.moveWaiting(id, delta)) persist()

@@ -50,6 +50,20 @@ internal class DocumentQueue {
         check(at >= 0)
         records[at] = records[at].copy(recoveryChildId = child.id)
     }
+    @Synchronized fun canReplaceWaiting(id: Long): Boolean = paused && active == null &&
+        records.any { it.id == id && it.phase == QueuePhase.QUEUED && it.ready &&
+            !it.usbStarted && it.confirmed == 0 && !it.isSystemPrint && !it.duplexAwaitingTurn }
+    @Synchronized fun replaceWaiting(id: Long, child: QueueRecord) {
+        check(canReplaceWaiting(id))
+        require(child.id > 0 && child.sheets in 1..2000 && child.recoveredFromId == id &&
+            child.phase == QueuePhase.QUEUED && child.ready && !child.usbStarted && child.confirmed == 0)
+        check(records.none { it.id == child.id })
+        val at = records.indexOfFirst { it.id == id }
+        val parent = records[at]
+        records[at] = child
+        records.add(parent.copy(phase = QueuePhase.CANCELLED, failure = "JOB_EDITED", recoveryChildId = child.id))
+        while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal && it.id != id })
+    }
     @Synchronized fun addPriority(record: QueueRecord) {
         check(active == null)
         add(record)
