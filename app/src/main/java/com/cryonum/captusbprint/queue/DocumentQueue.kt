@@ -276,6 +276,7 @@ internal class QueueFileLeases {
     private val pending = HashSet<Long>()
     fun acquire(id: Long) { check(owned.add(id)) }
     fun held(id: Long) = id in owned
+    fun ids(): Set<Long> = owned.toSet()
     fun requestDelete(id: Long): Boolean {
         if (id !in owned) return true
         pending.add(id)

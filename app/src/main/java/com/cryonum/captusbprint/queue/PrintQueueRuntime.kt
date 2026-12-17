@@ -131,9 +131,7 @@ internal object PrintQueueRuntime {
         // Only an explicitly paused paper-out segment with a proven boundary may survive.
         // An unacknowledged release still requires explicit verified printer maintenance.
         // It remains paused until the user presses Continue; CRC is checked before USB.
-        root().listFiles()?.filter { it.name.toLongOrNull() !in sources.keys }?.forEach { it.deleteRecursively() }
-        orphanBytes = root().listFiles()?.filter { it.name.toLongOrNull() !in sources.keys }
-            ?.sumOf { d -> d.walkTopDown().filter { it.isFile }.sumOf { it.length() } } ?: 0
+        sweepOrphans()
         ids.set(maxOf(ids.get(), queue.snapshot().maxOfOrNull { it.id } ?: 0))
         initialized = true
         persist()
@@ -167,6 +165,12 @@ internal object PrintQueueRuntime {
             file.length() in 1..DocumentInspector.MAX_SOURCE_BYTES)
         val digest = json.getString("sourceSha256")
         check(digest.matches(Regex("[0-9A-F]{64}")))
+        // Only the immutable PDF and its recovery manifest are required for an
+        // explicitly restored job. Never reuse an interrupted derived raster.
+        directory.listFiles()?.filter { it.name.matches(Regex("page-[0-9]+\\.bin")) ||
+            it.name in setOf("resume.json", "resume.json.bak", "resume.json.new") }?.forEach {
+            check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
+        }
         return Work(null, plan, "", directory,
             staged = plan.outputPageOrder.size > DocumentContinuation.PDF_BATCH_SHEETS || plan.manualDuplex,
             sourceDigest = digest, recoveredFrom = record.recoveredFromId)
@@ -298,7 +302,9 @@ internal object PrintQueueRuntime {
                             queue.update(value, QueuePhase.ERROR, failure = "MANUAL_RECOVERY_FAILED")
                         sources.remove(value)
                         copied?.close()
-                        if (newDirectory?.deleteRecursively() == true) allocations.remove(value)
+                        if (newDirectory?.deleteRecursively() != true)
+                            orphanBytes += newDirectory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
+                        allocations.remove(value)
                     }
                     queue.pauseForPrinter()
                 }
@@ -395,6 +401,13 @@ internal object PrintQueueRuntime {
         } catch (error: Throwable) { atomic.failWrite(stream); throw error }
     }
     private fun persist() {
+        // Queue history is bounded. An evicted terminal record must release its
+        // private source and per-job report, unless a worker still holds a lease.
+        val known = queue.snapshot().map { it.id }.toSet()
+        sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
+            cleanup(id)
+            if (!fileLeases.held(id)) reportFile(id).delete()
+        }
         atomicWrite(history(), mapOf("schemaVersion" to 2, "paused" to queue.paused,
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
@@ -456,7 +469,9 @@ internal object PrintQueueRuntime {
         } catch (error: Throwable) {
             copied?.close()
             sources.remove(id)
-            if (directory.deleteRecursively()) allocations.remove(id)
+            if (!directory.deleteRecursively())
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            allocations.remove(id)
             if (queue.snapshot().any { it.id == id && !it.phase.terminal }) queue.update(id, QueuePhase.ERROR)
             throw error
         }
@@ -507,7 +522,9 @@ internal object PrintQueueRuntime {
                 id?.let { value ->
                     intakes.remove(value)
                     sources.remove(value)
-                    if (directory?.deleteRecursively() == true) allocations.remove(value)
+                    if (directory?.deleteRecursively() != true)
+                        orphanBytes += directory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
+                    allocations.remove(value)
                     if (queue.snapshot().any { it.id == value && !it.phase.terminal }) {
                         queue.update(value, QueuePhase.ERROR, failure = "SYSTEM_INTAKE_FAILED")
                         runCatching { persist() }
@@ -517,11 +534,23 @@ internal object PrintQueueRuntime {
             throw error
         } finally { runCatching { descriptor.close() } }
     }
+    /** Reconcile only unowned paths. Live intake/worker paths cannot be scavenged. */
+    private fun sweepOrphans() {
+        val owned = sources.keys + intakes + fileLeases.ids()
+        orphanBytes = 0
+        root().listFiles()?.filter { it.name.toLongOrNull() !in owned }?.forEach { directory ->
+            val id = directory.name.toLongOrNull()
+            if (!directory.deleteRecursively())
+                orphanBytes += directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            if (id != null) allocations.remove(id)
+        }
+    }
     private fun reserve(id: Long, extra: Long) {
         require(extra in 0..MAX_DISK_BYTES)
+        if (orphanBytes + allocations.values.sum() + extra > MAX_DISK_BYTES) sweepOrphans()
         val used = orphanBytes + allocations.values.sum()
         check(used + extra <= MAX_DISK_BYTES && root().usableSpace >= extra + HEADROOM) {
-            "Private queue storage limit or insufficient disk space"
+            "QUEUE_STORAGE_LIMIT"
         }
         allocations[id] = allocations.getValue(id) + extra
     }
@@ -756,8 +785,10 @@ internal object PrintQueueRuntime {
     @Synchronized private fun cleanup(id: Long) {
         if (!fileLeases.requestDelete(id)) return
         sources.remove(id)?.let {
-            it.source?.close()
-            if (it.directory.deleteRecursively()) allocations.remove(id)
+            runCatching { it.source?.close() }
+            if (!it.directory.deleteRecursively())
+                orphanBytes += it.directory.walkTopDown().filter { file -> file.isFile }.sumOf { file -> file.length() }
+            allocations.remove(id)
         }
     }
     @Synchronized fun stopServiceJobs(directOnly: Boolean = false) {
@@ -961,6 +992,11 @@ internal object PrintQueueRuntime {
                         android.os.SystemClock.elapsedRealtime() - requireNotNull(rasterStartedAt)
                     rasterStartedAt = null
                     work.prepared = cache
+                    // Account for actual files rather than accumulate old reservations
+                    // from rewritten spool pages or small durable manifests.
+                    synchronized(this) {
+                        allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    }
                     attemptStage = "VALIDATING_SPOOL"
                     report("PREPARING")
                     val validationStartedAt = android.os.SystemClock.elapsedRealtime()

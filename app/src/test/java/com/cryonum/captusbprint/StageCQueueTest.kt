@@ -127,6 +127,7 @@ class StageCQueueTest {
         val leases = QueueFileLeases()
         leases.acquire(1)
         assertTrue(leases.held(1))
+        assertEquals(setOf(1L), leases.ids())
         assertFalse(leases.requestDelete(1))
         assertFalse(leases.requestDelete(1))
         assertTrue(leases.requestDelete(2))
