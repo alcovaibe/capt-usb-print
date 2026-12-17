@@ -142,7 +142,9 @@ class PrintQueueActivity : Activity() {
                     setTextIsSelectable(true)
                 })
                 addView(TextView(c).apply {
-                    text = phase(record.phase) +
+                    text = (if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
+                        getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
+                    else phase(record.phase)) +
                         (record.failure?.let { "\n" + getString(R.string.queue_failure, failure(it)) } ?: "")
                     textSize = 13f
                     setTextColor(CaptUi.color(c, R.color.ui_muted))
