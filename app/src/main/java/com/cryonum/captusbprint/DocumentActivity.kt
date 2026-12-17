@@ -304,7 +304,12 @@ class DocumentActivity : Activity() {
                     held.forEach { PrintQueueRuntime.cancel(it) }; return@runOnUiThread
                 }
                 fun unlock() { copying = false; pick.isEnabled = true; updatePrintActions() }
-                if (outcome.isFailure) { unlock(); message.setText(R.string.document_multiple_failed); return@runOnUiThread }
+                if (outcome.isFailure) {
+                    unlock()
+                    message.setText(if (outcome.exceptionOrNull()?.message == "DUPLICATE_PRINT_INTENT")
+                        R.string.document_multiple_duplicate else R.string.document_multiple_failed)
+                    return@runOnUiThread
+                }
                 var submitted = false
                 val dialog = AlertDialog.Builder(this).setTitle(R.string.document_pick_multiple)
                     .setMessage(getString(R.string.document_multiple_confirm, held.size, labels.joinToString("\n")))
@@ -693,7 +698,13 @@ class DocumentActivity : Activity() {
                             } catch (_: Exception) {
                                 runCatching { PrintQueueRuntime.cancel(id) }; status.setText(R.string.queue_start_failed)
                             }
-                        }, { status.text = getString(R.string.document_enqueue_failed, it.javaClass.simpleName) })
+                        }, { error ->
+                            status.text = when (error.message) {
+                                "DUPLICATE_PRINT_INTENT", "DUPLICATE_SUBMISSION" -> getString(R.string.queue_duplicate_intent)
+                                "QUEUE_STORAGE_LIMIT" -> getString(R.string.queue_storage_limit)
+                                else -> getString(R.string.document_enqueue_failed, error.javaClass.simpleName)
+                            }
+                        })
                     }
                 }
             }.show()

@@ -306,17 +306,26 @@ internal object PrintQueueRuntime {
                 maintenanceFailure = "MANUAL_RECOVERY_FAILED"
                 if (!committed) {
                     newId?.let { value ->
-                        if (queue.snapshot().any { it.id == value && !it.phase.terminal })
-                            queue.update(value, QueuePhase.ERROR, failure = "MANUAL_RECOVERY_FAILED")
-                        sources.remove(value)
-                        copied?.close()
-                        if (newDirectory?.deleteRecursively() != true)
-                            orphanBytes += newDirectory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
-                        allocations.remove(value)
-                        intakes.remove(value)
+                        val published = queue.snapshot().any { it.id == value && it.recoveredFromId == id }
+                        if (published) {
+                            // Atomic history publication may have failed AFTER the
+                            // in-memory parent was consumed. Preserve both links;
+                            // the child is explicitly recoverable, never runnable.
+                            if (queue.snapshot().any { it.id == value && !it.phase.terminal })
+                                queue.update(value, QueuePhase.ERROR, failure = "MANUAL_RECOVERY_FAILED")
+                            allocations[value] = newDirectory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
+                            intakes.remove(value)
+                        } else {
+                            sources.remove(value)
+                            copied?.close()
+                            if (newDirectory?.deleteRecursively() != true)
+                                orphanBytes += newDirectory?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length() } ?: 0
+                            allocations.remove(value)
+                            intakes.remove(value)
+                        }
                     }
-                    queue.pauseForPrinter()
                 }
+                queue.pauseForPrinter()
                 runCatching { persist() }
             }
         } finally { finishMaintenance() }
@@ -413,10 +422,6 @@ internal object PrintQueueRuntime {
         // Queue history is bounded. An evicted terminal record must release its
         // private source and per-job report, unless a worker still holds a lease.
         val known = queue.snapshot().map { it.id }.toSet()
-        sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
-            cleanup(id)
-            if (!fileLeases.held(id)) reportFile(id).delete()
-        }
         atomicWrite(history(), mapOf("schemaVersion" to 2, "paused" to queue.paused,
             "maintenancePending" to maintenanceBusy,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
@@ -426,6 +431,11 @@ internal object PrintQueueRuntime {
                 "submissionId" to r.submissionId, "documentName" to r.documentName,
                 "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
                 "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId) }))
+        // Delete evicted files only AFTER the new history snapshot is durable.
+        sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
+            cleanup(id)
+            if (!fileLeases.held(id)) reportFile(id).delete()
+        }
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
