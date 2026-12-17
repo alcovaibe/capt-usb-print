@@ -259,7 +259,7 @@ internal object PrintQueueRuntime {
             (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
                 "PRINTER_DISCONNECTED", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY",
                 "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID",
-                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED")) ||
+                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED", "JOB_EDIT_FAILED")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
@@ -801,7 +801,8 @@ internal object PrintQueueRuntime {
             val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             check(orphanBytes + allocations.values.sum() - allocations.getValue(id) + bytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
             queue.replaceWaiting(id, QueueRecord(nextId, "PDF", plan.outputPageOrder.size,
-                documentName = old.documentName, manualDuplex = plan.manualDuplex, recoveredFromId = id))
+                documentName = old.documentName, manualDuplex = plan.manualDuplex, recoveredFromId = id,
+                reprintOfId = old.reprintOfId))
             sources[nextId] = replacement; allocations[nextId] = bytes; published = true
             persist()
             cleanup(id)

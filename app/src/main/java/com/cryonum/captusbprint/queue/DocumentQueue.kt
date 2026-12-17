@@ -59,6 +59,8 @@ internal class DocumentQueue {
         require(child.id > 0 && child.sheets in 1..2000 && child.recoveredFromId == id &&
             child.phase == QueuePhase.QUEUED && child.ready && !child.usbStarted && child.confirmed == 0)
         check(records.none { it.id == child.id })
+        check(child.format == records.single { it.id == id }.format && !child.isSystemPrint)
+        check(child.recoveryChildId == null && !child.historyRetained)
         val at = records.indexOfFirst { it.id == id }
         val parent = records[at]
         records[at] = child

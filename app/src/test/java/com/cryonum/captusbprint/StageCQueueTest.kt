@@ -57,6 +57,17 @@ class StageCQueueTest {
         assertEquals(0,q.snapshot().last().confirmed)
         assertTrue(q.snapshot().first().historyRetained)
     }
+    @Test fun waitingEditRejectsStaleParentAndCannotReplaceSystemJob() {
+        val q = DocumentQueue(); q.add(job(1)); q.add(QueueRecord(2,"SYSTEM_PDF",10))
+        q.pauseForPrinter()
+        assertFalse(q.canReplaceWaiting(2))
+        assertThrows(IllegalStateException::class.java) {
+            q.replaceWaiting(1,QueueRecord(3,"SYSTEM_PDF",10,recoveredFromId=1))
+        }
+        q.replaceWaiting(1,job(4).copy(recoveredFromId=1))
+        assertThrows(IllegalStateException::class.java) { q.replaceWaiting(1,job(5).copy(recoveredFromId=1)) }
+        assertEquals(listOf(4L,2L),q.snapshot().filter { !it.phase.terminal }.map { it.id })
+    }
     @Test fun editingAnUnstartedPdfKeepsQueuePositionAndConsumesOldIntent() {
         val q = DocumentQueue(); q.add(job(1)); q.add(job(2)); q.add(job(3))
         assertFalse(q.canReplaceWaiting(2))
