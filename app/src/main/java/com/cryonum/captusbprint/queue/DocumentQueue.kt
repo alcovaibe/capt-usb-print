@@ -9,7 +9,8 @@ internal enum class QueuePhase {
 internal data class QueueRecord(val id: Long, val format: String, val sheets: Int,
     val phase: QueuePhase = QueuePhase.QUEUED, val confirmed: Int = 0,
     val usbStarted: Boolean = false, val cancelRequested: Boolean = false,
-    val failure: String? = null, val ready: Boolean = true)
+    val failure: String? = null, val ready: Boolean = true,
+    val preparedPages: Int = 0, val preparationTotal: Int = 0)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -64,6 +65,17 @@ internal class DocumentQueue {
                 (next.usbStarted && phase !in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED))) paused = true
         }
         return next
+    }
+    /** Preparation counts distinct source pages, never physically confirmed sheets. */
+    @Synchronized fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
+        val at = records.indexOfFirst { it.id == id }
+        check(at >= 0)
+        val old = records[at]
+        check(old.phase == QueuePhase.PREPARING)
+        require(total in 1..old.sheets && prepared in 0..total)
+        require(old.preparationTotal == 0 || old.preparationTotal == total)
+        require(prepared >= old.preparedPages)
+        return old.copy(preparedPages = prepared, preparationTotal = total).also { records[at] = it }
     }
     @Synchronized fun cancel(id: Long) {
         val at = records.indexOfFirst { it.id == id }
