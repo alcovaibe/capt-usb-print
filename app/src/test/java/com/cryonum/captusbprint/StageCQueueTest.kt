@@ -21,6 +21,16 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun contrastChangesIntermediateTonesButPreservesWhiteAndBlack() {
+        val m = com.cryonum.captusbprint.document.MonochromeBands
+        fun dots(color: Int, contrast: Int) = m.packArgb(IntArray(64) { color },16,0,4, contrastPercent = contrast)
+            .sumOf { Integer.bitCount(it.toInt() and 255) }
+        assertTrue(dots(0xff505050.toInt(), 200) > dots(0xff505050.toInt(), 100))
+        assertTrue(dots(0xffb0b0b0.toInt(), 200) < dots(0xffb0b0b0.toInt(), 100))
+        assertEquals(0, dots(-1, 50)); assertEquals(64, dots(0xff000000.toInt(), 50))
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,contrastPercent = 150)
+        assertEquals(150, plan.remainingAfterManualCheck(2).contrastPercent)
+    }
     @Test fun tonerSaverReducesBlackDotsAndSurvivesContinuation() {
         val m = com.cryonum.captusbprint.document.MonochromeBands
         val pixels = IntArray(16*4) { 0xff000000.toInt() }

@@ -44,6 +44,10 @@ class DocumentActivity : Activity() {
     private lateinit var collate: CheckBox
     private lateinit var tonerSaver: CheckBox
     private var reviewedTonerSaver = false
+    private lateinit var contrast: Spinner
+    private val contrastChoices = listOf(50,75,100,125,150,175,200)
+    private var reviewedContrast = 100
+    private fun selectedContrast() = contrastChoices[contrast.selectedItemPosition.coerceIn(0, contrastChoices.lastIndex)]
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
     private lateinit var scaleMode: Spinner
@@ -160,6 +164,12 @@ class DocumentActivity : Activity() {
         layout.addView(collate)
         tonerSaver = CheckBox(this).apply { setText(R.string.document_toner_saver) }
         layout.addView(tonerSaver)
+        label(R.string.document_contrast)
+        contrast = Spinner(this).apply {
+            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item, contrastChoices.map { "$it%" })
+            setSelection(2)
+        }
+        layout.addView(contrast)
         manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
         layout.addView(manualDuplex)
         label(R.string.document_nup)
@@ -208,6 +218,12 @@ class DocumentActivity : Activity() {
         orientation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         tonerSaver.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        contrast.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (session != null) requestPreview(displayedPage)
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
         status = TextView(this).apply { setTextIsSelectable(true) }
         layout.addView(status)
         print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); setOnClickListener { confirmPrint() } }
@@ -464,6 +480,7 @@ class DocumentActivity : Activity() {
                     copies.setText(saved?.getString("copies") ?: "1")
                     collate.isChecked = saved?.getBoolean("collate", true) ?: true
                     tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
+                    contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
                     manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
                     nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
@@ -511,10 +528,11 @@ class DocumentActivity : Activity() {
         val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
         val scale = currentPlan?.scalePercent ?: 0
         val toner = tonerSaver.isChecked
+        val contrastValue = selectedContrast()
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -523,7 +541,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -550,7 +568,7 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked, contrastPercent = selectedContrast())
     }
 
     private fun updatePrintActions() {
@@ -586,7 +604,7 @@ class DocumentActivity : Activity() {
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver) {
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100) {
             status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
@@ -659,7 +677,7 @@ class DocumentActivity : Activity() {
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -688,6 +706,7 @@ class DocumentActivity : Activity() {
                 (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
                 (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
+                (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
                 "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
@@ -762,6 +781,7 @@ class DocumentActivity : Activity() {
         outState.putBoolean("reverse", reverse.isChecked)
         outState.putBoolean("collate", collate.isChecked)
         outState.putBoolean("tonerSaver", tonerSaver.isChecked)
+        outState.putInt("contrast", contrast.selectedItemPosition)
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)
