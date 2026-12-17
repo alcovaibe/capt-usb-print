@@ -75,7 +75,8 @@ internal object PrintQueueRuntime {
                     QueueRecord(o.getLong("id"), o.getString("format"), o.getInt("sheets"),
                         QueuePhase.valueOf(o.getString("phase")), o.getInt("confirmed"),
                         o.getBoolean("usbStarted"), failure = if (o.isNull("failure")) null else o.getString("failure"),
-                        preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0))
+                        preparedPages = o.optInt("preparedPages", 0), preparationTotal = o.optInt("preparationTotal", 0),
+                        submissionId = o.optString("submissionId", "").takeIf { it.isNotEmpty() && it != "null" })
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -349,7 +350,8 @@ internal object PrintQueueRuntime {
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
                 "usbStarted" to r.usbStarted, "failure" to r.failure,
-                "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal) }))
+                "preparedPages" to r.preparedPages, "preparationTotal" to r.preparationTotal,
+                "submissionId" to r.submissionId) }))
         main.post { listeners.forEach { it() } }
     }
     fun addListener(listener: () -> Unit) { listeners.add(listener) }
@@ -363,15 +365,16 @@ internal object PrintQueueRuntime {
 
     /** Worker-thread only; caller retains its preview source and owns no queue files. */
     @Synchronized fun enqueue(context: Context, source: DocumentSession,
-        plan: JobSpecification, deviceKey: String): Long =
-        enqueueChecked(context, source, plan, deviceKey) {}
+        plan: JobSpecification, deviceKey: String, submissionId: String? = null): Long =
+        enqueueChecked(context, source, plan, deviceKey, submissionId) {}
 
     /** Optional Office resource/cancellation checkpoint. Other entry points keep their contracts. */
     @Synchronized fun enqueueChecked(context: Context, source: DocumentSession,
-        plan: JobSpecification, deviceKey: String, checkpoint: () -> Unit): Long {
+        plan: JobSpecification, deviceKey: String, submissionId: String? = null, checkpoint: () -> Unit): Long {
         checkpoint()
         initialize(context)
         check(hasRoom()) { "Queue full" }
+        check(submissionId == null || queue.snapshot().none { it.submissionId == submissionId }) { "DUPLICATE_SUBMISSION" }
         require(plan.pageIndices.all { it in 0 until source.overview.pageCount })
         source.validatePlan(plan)
         val id = ids.incrementAndGet()
@@ -381,7 +384,7 @@ internal object PrintQueueRuntime {
         try {
             copied = source.copyForPrint(directory) { checkpoint(); reserve(id, it) }
             checkpoint()
-            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false))
+            queue.add(QueueRecord(id, source.overview.format.name, plan.outputPageOrder.size, ready = false, submissionId = submissionId))
             sources[id] = Work(copied, plan, deviceKey, directory)
             persist()
             return id

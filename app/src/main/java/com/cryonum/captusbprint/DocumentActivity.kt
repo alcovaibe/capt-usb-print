@@ -473,6 +473,7 @@ class DocumentActivity : Activity() {
         }.singleOrNull()
         if (device == null || !usb.hasPermission(device)) { status.setText(R.string.document_no_printer); return }
         val request = generation
+        val submission = UUID.randomUUID().toString()
         AlertDialog.Builder(this).setTitle(R.string.document_print)
             .setMessage(getString(R.string.document_print_confirm, frozen.outputPageOrder.size,
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
@@ -497,7 +498,7 @@ class DocumentActivity : Activity() {
                     .putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
                     .putBoolean("rotation", rotation.isChecked).apply()
                 worker.execute {
-                    val result = runCatching { PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName) }
+                    val result = runCatching { PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName, submission) }
                     runOnUiThread {
                         copying = false
                         updatePrintActions()

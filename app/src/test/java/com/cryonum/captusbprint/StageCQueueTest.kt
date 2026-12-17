@@ -21,6 +21,18 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun repeatedSubmissionIsRejectedButFourIndependentJobsStaySeparate() {
+        val q = DocumentQueue()
+        for (i in 1L..4L) q.add(QueueRecord(i, "PDF", 151, submissionId = "request-$i"))
+        assertEquals(listOf(151, 151, 151, 151), q.snapshot().map { it.sheets })
+        assertEquals(4, q.snapshot().map { it.id }.distinct().size)
+        val duplicate = DocumentQueue()
+        duplicate.add(QueueRecord(1, "PDF", 151, submissionId = "same"))
+        assertThrows(IllegalStateException::class.java) {
+            duplicate.add(QueueRecord(2, "PDF", 151, submissionId = "same"))
+        }
+        assertEquals(1, duplicate.snapshot().size)
+    }
     @Test fun fifoAndSingleOwnerIncludePendingCancellation() {
         val q = DocumentQueue()
         q.add(job(1)); q.add(job(2)); q.add(job(3))

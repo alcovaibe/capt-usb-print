@@ -12,7 +12,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val failure: String? = null, val ready: Boolean = true,
     val preparedPages: Int = 0, val preparationTotal: Int = 0,
     val preparationEtaSeconds: Long? = null, val totalEtaSeconds: Long? = null,
-    val nextSourcePage: Int? = null, val nextCopy: Int? = null)
+    val nextSourcePage: Int? = null, val nextCopy: Int? = null,
+    val submissionId: String? = null)
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
 internal class DocumentQueue {
@@ -24,6 +25,9 @@ internal class DocumentQueue {
     @Synchronized fun add(record: QueueRecord) {
         require(record.id > 0 && record.sheets in 1..2000)
         check(records.none { it.id == record.id })
+        check(record.submissionId == null || records.none { it.submissionId == record.submissionId }) {
+            "DUPLICATE_SUBMISSION"
+        }
         check(records.count { !it.phase.terminal } < 4) { "Queue full" }
         records.add(record)
         while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal }.also { check(it >= 0) })
