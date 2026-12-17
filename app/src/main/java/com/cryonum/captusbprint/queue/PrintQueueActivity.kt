@@ -369,6 +369,11 @@ class PrintQueueActivity : Activity() {
             isEnabled = !exporting
             setOnClickListener { shareAllReports() }
         })
+        jobs.addView(Button(this).apply {
+            setText(R.string.queue_share_zip)
+            isEnabled = !exporting
+            setOnClickListener { shareAllReports(zip = true) }
+        })
     }
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -491,12 +496,14 @@ class PrintQueueActivity : Activity() {
         dialog.show()
     }
 
-    private fun shareAllReports() {
+    private fun shareAllReports(zip: Boolean = false) {
         if (exporting) return
         exporting = true; render()
         com.cryonum.captusbprint.printservice.SystemPrintDiagnostics.record(this, "MANUAL_SNAPSHOT")
         exportWorker.execute {
-            val result = runCatching { QueueReportBundle.create(applicationContext) }
+            val result = runCatching {
+                if (zip) QueueReportBundle.createZip(applicationContext) else QueueReportBundle.create(applicationContext)
+            }
             runOnUiThread {
                 exporting = false
                 if (isDestroyed || isFinishing) { result.getOrNull()?.delete(); return@runOnUiThread }
@@ -509,10 +516,11 @@ class PrintQueueActivity : Activity() {
     }
     private fun shareReportFile(copy: File) {
         runCatching {
-            check(copy.length() in 1..QueueReportBundle.MAX_BUNDLE_BYTES)
+            val zipped = copy.extension == "zip"
+            check(copy.length() in 1..(if (zipped) QueueReportBundle.MAX_ZIP_BYTES else QueueReportBundle.MAX_BUNDLE_BYTES))
             val uri = FileProvider.getUriForFile(this,"${BuildConfig.APPLICATION_ID}.reportprovider",copy)
             val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"; putExtra(Intent.EXTRA_STREAM,uri)
+                type = if (zipped) "application/zip" else "application/json"; putExtra(Intent.EXTRA_STREAM,uri)
                 clipData = ClipData.newUri(contentResolver,copy.name,uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }

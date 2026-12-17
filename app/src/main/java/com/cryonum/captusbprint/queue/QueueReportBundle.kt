@@ -17,6 +17,54 @@ internal object QueueReportBundle {
     private const val MAX_PARTS_BYTES = 7 * 1024 * 1024
     const val MAX_BUNDLE_BYTES = 8L * 1024 * 1024
 
+    const val MAX_ZIP_BYTES = 28L * 1024 * 1024
+
+    /** Explicit export of sanitized reports only; no spool, provider URI or document data. */
+    fun createZip(context: Context): File {
+        val summary = create(context)
+        val target = File.createTempFile("capt-queue-archive-", ".zip", summary.parentFile)
+        try {
+            java.util.zip.ZipOutputStream(target.outputStream().buffered()).use { zip ->
+                var used = 0L
+                val omitted = JSONArray()
+                fun add(file: File, entry: String, limit: Long) {
+                    val bytes = runCatching {
+                        check(file.length() in 1..limit)
+                        file.inputStream().buffered().use { input ->
+                            val out = ByteArrayOutputStream()
+                            val block = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(block)
+                                if (n < 0) break
+                                check(out.size().toLong()+n <= limit)
+                                out.write(block,0,n)
+                            }
+                            out.toByteArray()
+                        }.also { JSONObject(String(it,Charsets.UTF_8)) }
+                    }.getOrNull()
+                    if (bytes == null || used + bytes.size > MAX_ZIP_BYTES - 64*1024) {
+                        omitted.put(entry); return
+                    }
+                    zip.putNextEntry(java.util.zip.ZipEntry(entry))
+                    zip.write(bytes); zip.closeEntry(); used += bytes.size
+                }
+                add(summary,"queue.json",MAX_BUNDLE_BYTES)
+                QueueSessionJournal.files(context).forEach { file ->
+                    add(file,"sessions/${file.name}",QueueSessionJournal.MAX_ENTRY_BYTES.toLong())
+                }
+                val manifest = JSONObject().put("schemaVersion",1).put("omittedEntries",omitted)
+                    .put("documentDataIncluded",false).toString().toByteArray(Charsets.UTF_8)
+                zip.putNextEntry(java.util.zip.ZipEntry("archive-manifest.json"))
+                zip.write(manifest); zip.closeEntry()
+            }
+            check(target.length() in 1..MAX_ZIP_BYTES)
+            target.parentFile?.listFiles()?.filter { it.name.startsWith("capt-queue-archive-") && it != target }
+                ?.sortedByDescending { it.lastModified() }?.drop(2)?.forEach { it.delete() }
+            return target
+        } catch (error: Throwable) { target.delete(); throw error }
+        finally { summary.delete() }
+    }
+
     fun create(context: Context): File {
         val records = PrintQueueRuntime.snapshot().asReversed()
         val omissions = JSONArray()

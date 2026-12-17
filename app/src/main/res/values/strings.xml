@@ -191,6 +191,7 @@
     <string name="document_test_preparing">Подготовка одной PDF-страницы перед тестовой печатью…</string>
     <string name="document_test_queue_busy">Сначала заверши или отмени ожидающие задания очереди. Тестовая PDF-печать запускается отдельно.</string>
     <string name="document_test_failed">Тестовая попытка прервана. Проверь принтер и последний JSON перед повтором.</string>
+    <string name="queue_share_zip">Экспорт отчётов и CAPT-сеансов в ZIP</string>
     <string name="queue_share_reports">Экспорт JSON-отчёта</string>
     <string name="document_print_confirm">Напечатать %1$d листов A4, копий: %2$d, исходные страницы: %3$s?
 Ориентация: %4$s. Поворот содержимого: %5$d°. Каждое задание отправляется один раз.</string>
