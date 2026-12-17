@@ -21,6 +21,18 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun tonerSaverReducesBlackDotsAndSurvivesContinuation() {
+        val m = com.cryonum.captusbprint.document.MonochromeBands
+        val pixels = IntArray(16*4) { 0xff000000.toInt() }
+        val normal = m.packArgb(pixels,16,0,4)
+        val saved = m.packArgb(pixels,16,0,4, tonerSaver = true)
+        fun dots(a: ByteArray) = a.sumOf { Integer.bitCount(it.toInt() and 255) }
+        assertEquals(64, dots(normal))
+        assertTrue(dots(saved) in 1..63)
+        assertTrue(m.packArgb(IntArray(64) { -1 },16,0,4, tonerSaver = true).all { it == 0.toByte() })
+        val plan = com.cryonum.captusbprint.core.JobSpecification.create(7,"",1,tonerSaver = true)
+        assertTrue(plan.remainingAfterManualCheck(2).tonerSaver)
+    }
     @Test fun lowMemoryPolicyKeepsNativeStripSizeAndDoesNotLowerPdfResolution() {
         val p = com.cryonum.captusbprint.document.RasterMemoryPolicy
         assertEquals(64, p.pdfRows(true, 512L*1024*1024))

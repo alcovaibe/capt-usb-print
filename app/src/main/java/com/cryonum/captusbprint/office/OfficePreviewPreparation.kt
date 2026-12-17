@@ -102,12 +102,12 @@ internal class OfficePreviewPreparation(
     val version get() = core.version()
     fun cancel() = core.cancel()
     fun render(version: Long, page: Int, cancelled: () -> Boolean,
-               success: (Bitmap) -> Unit, failure: (OfficeFailure) -> Unit): Boolean =
+               success: (Bitmap) -> Unit, failure: (OfficeFailure) -> Unit, tonerSaver: Boolean = false): Boolean =
         core.read(version, { ready, stale ->
             val resources = OfficeResourceMonitor(app)
             val stopped = { stale.asBoolean || cancelled() }
             resources.before(0, stopped)
-            val bitmap = requireNotNull(ready.document).session.renderPreparedPrintPreview(page) {
+            val bitmap = requireNotNull(ready.document).session.renderPreparedPrintPreview(page, tonerSaver) {
                 resources.check(0, stopped); stopped()
             }
             try { resources.check(0, stopped, force = true); bitmap }

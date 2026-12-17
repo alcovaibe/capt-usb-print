@@ -278,7 +278,7 @@ class DocumentSession internal constructor(
         cancelled: () -> Boolean, consumer: (Int, ByteArray) -> Unit,
         preservePdfLayout: Boolean,
         pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
-        scalePercent: Int = 0) {
+        scalePercent: Int = 0, tonerSaver: Boolean = false) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
@@ -314,7 +314,7 @@ class DocumentSession internal constructor(
                         val lines = minOf(64, tileLines - offset)
                         bitmap.getPixels(pixels, 0, 4960, 0, offset, 4960, lines)
                         consumer(y + offset, MonochromeBands.packArgb(
-                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines))
+                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines, tonerSaver = tonerSaver))
                         offset += lines
                     }
                     y += tileLines
@@ -362,7 +362,8 @@ class DocumentSession internal constructor(
      * No full ARGB sheet or intermediate PDF is allocated. */
     fun forEachNUpBand(group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean,
                       consumer: (Int, ByteArray) -> Unit,
-                      pdfTileRows: Int = RasterMemoryPolicy.pdfRows(false, Runtime.getRuntime().maxMemory())) {
+                      pdfTileRows: Int = RasterMemoryPolicy.pdfRows(false, Runtime.getRuntime().maxMemory()),
+                      tonerSaver: Boolean = false) {
         check(!closed && overview.format == DocumentFormat.PDF && preparedPdfLayout == null)
         require(pagesPerSheet in setOf(2, 4, 8) && group.size in 1..pagesPerSheet &&
             group.distinct().size == group.size && group.all { it in 0 until overview.pageCount })
@@ -411,7 +412,7 @@ class DocumentSession internal constructor(
                         tile.getPixels(pixels, 0, width, 0, offset, width, bandLines)
                         consumer(y+offset, MonochromeBands.packArgb(
                             if (bandLines == 64) pixels else pixels.copyOf(width*bandLines),
-                            width, y+offset, bandLines))
+                            width, y+offset, bandLines, tonerSaver = tonerSaver))
                     }
                 }
             } finally { tile.recycle() }
@@ -425,13 +426,13 @@ class DocumentSession internal constructor(
 
     fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         group: List<Int>, pagesPerSheet: Int, scalePercent: Int,
-        lowMemory: Boolean = false, cancelled: () -> Boolean): Bitmap {
+        lowMemory: Boolean = false, tonerSaver: Boolean = false, cancelled: () -> Boolean): Bitmap {
         val tileRows = RasterMemoryPolicy.pdfRows(lowMemory, Runtime.getRuntime().maxMemory())
         val raw = ByteArray(620 * 7016)
         val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
-        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows)
+        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows, tonerSaver = tonerSaver)
         else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
-            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent)
+            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent, tonerSaver = tonerSaver)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016
@@ -461,7 +462,10 @@ class DocumentSession internal constructor(
     }
 
     fun renderPreparedPrintPreview(pageIndex: Int, cancelled: () -> Boolean): Bitmap =
-        renderPrintPreview(pageIndex, requireNotNull(preparedPdfLayout).orientations[pageIndex], 0, cancelled)
+        renderPreparedPrintPreview(pageIndex, false, cancelled)
+    fun renderPreparedPrintPreview(pageIndex: Int, tonerSaver: Boolean, cancelled: () -> Boolean): Bitmap =
+        renderLayoutPreview(pageIndex, requireNotNull(preparedPdfLayout).orientations[pageIndex], 0,
+            listOf(pageIndex), 1, 0, tonerSaver = tonerSaver, cancelled = cancelled)
 
     /** Affine source-to-A4 mapping, identical for PDF and decoded image content.
      * 90 degrees clockwise: (x,y) -> (H-y,x), then FIT into target.

@@ -42,6 +42,8 @@ class DocumentActivity : Activity() {
     private lateinit var reverse: CheckBox
     private lateinit var copies: EditText
     private lateinit var collate: CheckBox
+    private lateinit var tonerSaver: CheckBox
+    private var reviewedTonerSaver = false
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
     private lateinit var scaleMode: Spinner
@@ -156,6 +158,8 @@ class DocumentActivity : Activity() {
         layout.addView(copies)
         collate = CheckBox(this).apply { setText(R.string.document_collate); isChecked = true }
         layout.addView(collate)
+        tonerSaver = CheckBox(this).apply { setText(R.string.document_toner_saver) }
+        layout.addView(tonerSaver)
         manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
         layout.addView(manualDuplex)
         label(R.string.document_nup)
@@ -203,6 +207,7 @@ class DocumentActivity : Activity() {
         }
         orientation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        tonerSaver.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
         status = TextView(this).apply { setTextIsSelectable(true) }
         layout.addView(status)
         print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); setOnClickListener { confirmPrint() } }
@@ -458,6 +463,7 @@ class DocumentActivity : Activity() {
                     reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
                     copies.setText(saved?.getString("copies") ?: "1")
                     collate.isChecked = saved?.getBoolean("collate", true) ?: true
+                    tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
                     manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
                     manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
                     nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
@@ -504,10 +510,11 @@ class DocumentActivity : Activity() {
         val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
         val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
         val scale = currentPlan?.scalePercent ?: 0
+        val toner = tonerSaver.isChecked
         previewReady = false; preview.setLoading()
         updatePrintActions()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode()) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
@@ -516,7 +523,7 @@ class DocumentActivity : Activity() {
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
-                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale
+                    reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner
                     preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
                     status.setText(R.string.document_preview_ready)
                 }, { preview.showError(getString(R.string.document_open_failed)) })
@@ -543,7 +550,7 @@ class DocumentActivity : Activity() {
         return JobSpecification.create(source.overview.pageCount,
             selection, copies.text.toString().trim().toInt(), selectedOrientation(),
             contentRotationDegrees = if (rotation.isChecked) 90 else 0,
-            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale)
+            parity = PageParity.entries[parity.selectedItemPosition.coerceIn(0, 2)], reverse = reverse.isChecked, collated = collate.isChecked, manualDuplex = manualDuplex.isChecked, pagesPerSheet = n, scalePercent = scale, tonerSaver = tonerSaver.isChecked)
     }
 
     private fun updatePrintActions() {
@@ -579,7 +586,7 @@ class DocumentActivity : Activity() {
         val frozen = runCatching { plan(source) }.getOrElse {
             status.setText(R.string.document_plan_invalid); return
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0) {
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver) {
             status.setText(R.string.document_test_default_layout); return
         }
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
@@ -652,7 +659,7 @@ class DocumentActivity : Activity() {
         if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
         val frozen = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent) {
+        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver) {
             requestPreview(frozen.outputPageOrder.first())
             status.setText(R.string.document_preview_first)
             return
@@ -680,6 +687,7 @@ class DocumentActivity : Activity() {
                 (if (frozen.manualDuplex) "\n\n" + getString(R.string.document_duplex_confirm, frozen.outputPageOrder.size / 2) else "") +
                 (if (frozen.pagesPerSheet > 1) "\n" + getString(R.string.document_nup_confirm, frozen.pagesPerSheet) else "") +
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
+                (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
                 "\n\n" + storageText)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.document_print_action) { _, _ ->
@@ -753,6 +761,7 @@ class DocumentActivity : Activity() {
         outState.putInt("parity", parity.selectedItemPosition)
         outState.putBoolean("reverse", reverse.isChecked)
         outState.putBoolean("collate", collate.isChecked)
+        outState.putBoolean("tonerSaver", tonerSaver.isChecked)
         outState.putBoolean("manualDuplex", manualDuplex.isChecked)
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)

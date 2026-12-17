@@ -24,7 +24,8 @@ data class JobSpecification private constructor(
     val manualDuplex: Boolean = false,
     val pagesPerSheet: Int = 1,
     /** 0 = FIT, otherwise nominal PDF points at 600 dpi scaled by this percent. */
-    val scalePercent: Int = 0
+    val scalePercent: Int = 0,
+    val tonerSaver: Boolean = false
 ) {
     /** Each group has a stable key (its first source page) for the disk spool. */
     val sheetGroups: List<List<Int>> = java.util.Collections.unmodifiableList(
@@ -70,7 +71,8 @@ data class JobSpecification private constructor(
         internal fun restorePrepared(indices: List<Int>, copies: Int, orientation: Orientation,
                                      rotation: Int, layout: DocumentLayout,
                                      pageOrientations: Map<Int, Orientation> = emptyMap(),
-                                     outputOffset: Int = 0, collated: Boolean = true, manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0): JobSpecification {
+                                     outputOffset: Int = 0, collated: Boolean = true, manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0,
+                                     tonerSaver: Boolean = false): JobSpecification {
             val validated = systemPdf(MAX_SOURCE_PAGES, indices, copies, orientation)
             require(rotation == 0 || rotation == 90)
             if (layout == DocumentLayout.PREPARED_PDF) {
@@ -85,17 +87,18 @@ data class JobSpecification private constructor(
             require(scalePercent == 0 || (scalePercent in 25..200 && pagesPerSheet == 1 && layout == DocumentLayout.APP_FIT))
             require(outputOffset in 0 until ((indices.size + pagesPerSheet - 1) / pagesPerSheet) * copies)
             return JobSpecification(validated.pageIndices, copies, orientation, rotation, Paper.A4, layout,
-                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated, manualDuplex, pagesPerSheet, scalePercent)
+                java.util.Collections.unmodifiableMap(pageOrientations.toMap()), outputOffset, collated, manualDuplex, pagesPerSheet, scalePercent, tonerSaver)
         }
 
         /** Page selection/copies of one final PDF. Original per-page orientations are immutable. */
         fun preparedPdf(orientations: List<Orientation>, pages: String, copies: Int,
-                        parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true): JobSpecification {
+                        parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
+                        tonerSaver: Boolean = false): JobSpecification {
             val validated = create(orientations.size, pages, copies, parity = parity, reverse = reverse, collated = collated)
             val selected = validated.pageIndices.associateWith { orientations[it] }
             return JobSpecification(validated.pageIndices, copies, selected.getValue(validated.pageIndices.first()),
                 0, Paper.A4, DocumentLayout.PREPARED_PDF,
-                java.util.Collections.unmodifiableMap(selected), collated = collated)
+                java.util.Collections.unmodifiableMap(selected), collated = collated, tonerSaver = tonerSaver)
         }
 
         /** System PDF already includes the originating application's layout and page selection. */
@@ -117,7 +120,8 @@ data class JobSpecification private constructor(
             paper: Paper = Paper.A4,
             contentRotationDegrees: Int = 0,
             parity: PageParity = PageParity.ALL, reverse: Boolean = false, collated: Boolean = true,
-            manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0
+            manualDuplex: Boolean = false, pagesPerSheet: Int = 1, scalePercent: Int = 0,
+            tonerSaver: Boolean = false
         ): JobSpecification {
             require(sourcePageCount in 1..MAX_SOURCE_PAGES) { "Invalid document page count" }
             require(copies in 1..MAX_COPIES)
@@ -161,7 +165,8 @@ data class JobSpecification private constructor(
                 contentRotationDegrees == 0)) { "N_UP_REQUIRES_PORTRAIT_PDF" }
             require(scalePercent == 0 || (scalePercent in 25..200 && pagesPerSheet == 1)) { "INVALID_PDF_SCALE" }
             return JobSpecification(java.util.Collections.unmodifiableList(selected.toList()), copies, orientation, contentRotationDegrees, paper,
-                collated = collated, manualDuplex = manualDuplex, pagesPerSheet = pagesPerSheet, scalePercent = scalePercent)
+                collated = collated, manualDuplex = manualDuplex, pagesPerSheet = pagesPerSheet, scalePercent = scalePercent,
+                tonerSaver = tonerSaver)
         }
     }
 }

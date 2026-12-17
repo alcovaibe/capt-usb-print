@@ -18,7 +18,7 @@ object MonochromeBands {
 
     fun packArgb(
         pixels: IntArray, width: Int, startY: Int, lines: Int,
-        paperHeight: Int = CaptTestPage.HEIGHT
+        paperHeight: Int = CaptTestPage.HEIGHT, tonerSaver: Boolean = false
     ): ByteArray {
         require(width in 8..CaptTestPage.WIDTH && width % 8 == 0)
         require(paperHeight in 1..CaptTestPage.HEIGHT)
@@ -38,7 +38,10 @@ object MonochromeBands {
                 val luma = (299 * r + 587 * g + 114 * b + 500) / 1000
                 val onWhite = (luma * alpha + 255 * (255 - alpha) + 127) / 255
                 val threshold = BAYER4[((startY + line) and 3) * 4 + (x and 3)] * 16 + 8
-                if (onWhite < threshold) {
+                // Deterministic lighter halftone; white remains white. The 20%
+                // luminance lift is not a measured physical toner saving.
+                val tone = if (tonerSaver) onWhite + (255 - onWhite) / 5 else onWhite
+                if (tone < threshold) {
                     val index = line * lineBytes + (x ushr 3)
                     output[index] = (output[index].toInt() or
                         (0x80 ushr (x and 7))).toByte()
