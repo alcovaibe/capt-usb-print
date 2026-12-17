@@ -21,6 +21,12 @@ class StageCQueueTest {
         assertThrows(IllegalStateException::class.java) { cancelled.activate(2) }
     }
 
+    @Test fun lowMemoryPolicyKeepsNativeStripSizeAndDoesNotLowerPdfResolution() {
+        val p = com.cryonum.captusbprint.document.RasterMemoryPolicy
+        assertEquals(64, p.pdfRows(true, 512L*1024*1024))
+        assertEquals(64, p.pdfRows(false, 32L*1024*1024))
+        assertEquals(256, p.pdfRows(false, 256L*1024*1024))
+    }
     @Test fun etaIncludesMeasuredBatchOverheadWithoutInventingSamples() {
         val eta = QueueEta()
         eta.raster(1000); eta.raster(1000); eta.printed(2000); eta.printed(2000)

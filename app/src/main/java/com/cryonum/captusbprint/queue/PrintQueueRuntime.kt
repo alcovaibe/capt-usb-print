@@ -66,20 +66,26 @@ internal object PrintQueueRuntime {
         require(limit == 0 || limit in DocumentContinuation.batchChoices)
         app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putInt("batchLimit", limit).apply()
     }
+    @Synchronized fun lowMemoryMode(): Boolean = app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE)
+        .getBoolean("lowMemory", false)
+    @Synchronized fun setLowMemoryMode(enabled: Boolean) {
+        app.getSharedPreferences("print-queue-options", Context.MODE_PRIVATE).edit().putBoolean("lowMemory", enabled).apply()
+    }
     @Synchronized private fun newBatchLimit(): Int = DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
-        Runtime.getRuntime().maxMemory(), minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(),
+        if (lowMemoryMode()) 32L * 1024 * 1024 else Runtime.getRuntime().maxMemory(), minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(),
             root().usableSpace - HEADROOM).coerceAtLeast(0))
     @Synchronized private fun availableSpoolBytes(): Long =
         minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM).coerceAtLeast(0)
     @Synchronized fun estimateStorage(sourceBytes: Long, pdf: Boolean, outputSheets: Int): QueueStorageEstimate {
         val available = availableSpoolBytes()
-        val limit = if (pdf) DocumentContinuation.chooseBatchLimit(requestedBatchLimit(), Runtime.getRuntime().maxMemory(),
+        val limit = if (pdf) DocumentContinuation.chooseBatchLimit(requestedBatchLimit(),
+            if (lowMemoryMode()) 32L * 1024 * 1024 else Runtime.getRuntime().maxMemory(),
             (available - sourceBytes).coerceAtLeast(0)) else 1
         return QueueStorageEstimate(sourceBytes, minOf(outputSheets, limit), available)
     }
     @Synchronized private fun prefetchStopped(): Boolean = queue.paused || maintenanceBusy
     @Synchronized private fun canPrefetch(pages: Int): Boolean =
-        DocumentContinuation.canPrefetch(pages, Runtime.getRuntime().maxMemory(),
+        !lowMemoryMode() && DocumentContinuation.canPrefetch(pages, Runtime.getRuntime().maxMemory(),
             minOf(MAX_DISK_BYTES - orphanBytes - allocations.values.sum(), root().usableSpace - HEADROOM))
     private fun restoredBatchLimit(json: JSONObject): Int =
         json.optInt("batchLimit", DocumentContinuation.PDF_BATCH_SHEETS).also { check(it in DocumentContinuation.batchChoices) }
@@ -970,6 +976,7 @@ internal object PrintQueueRuntime {
             var usbStartedAt: Long? = null
             var priorUsbMillis = 0L
             val eta = QueueEta()
+            val tileRows = com.cryonum.captusbprint.document.RasterMemoryPolicy.pdfRows(lowMemoryMode(), Runtime.getRuntime().maxMemory())
             var lookahead: java.util.concurrent.FutureTask<Map<Int, Pair<Int, Long>>>? = null
             var lookaheadThread: Thread? = null
             var lookaheadStop: java.util.concurrent.atomic.AtomicBoolean? = null
@@ -979,11 +986,11 @@ internal object PrintQueueRuntime {
                 StoredCaptPage.write(file, produce = { accept ->
                     val source = requireNotNull(work.source)
                     if (work.plan.pagesPerSheet > 1) source.forEachNUpBand(work.plan.sourceGroup(page),
-                        work.plan.pagesPerSheet, stop, accept)
+                        work.plan.pagesPerSheet, stop, accept, pdfTileRows = tileRows)
                     else source.forEachPrintBand(page, work.plan.orientationForPage(page),
                         work.plan.contentRotationDegrees, stop, accept,
                         preservePdfLayout = work.plan.layout != DocumentLayout.APP_FIT,
-                        scalePercent = work.plan.scalePercent)
+                        pdfTileRows = tileRows, scalePercent = work.plan.scalePercent)
                 }, encode = { pixels, stride, lines, last -> HiscoaNative.encodeBand(pixels, stride, lines, last) },
                     cancelled = stop, reserve = { synchronized(this) { reserve(id, it) } })
             fun reconcileSpool() {
@@ -1126,7 +1133,7 @@ internal object PrintQueueRuntime {
                     "batchSheetLimit" to if (work.staged) work.batchLimit else record.sheets,
                     "segmentBase" to segmentBase, "segmentSheets" to segmentSheets,
                     "completedSegmentsThisAttempt" to completedSegments,
-                    "lookaheadPromotedPages" to lookaheadPromotedPages,
+                    "lookaheadPromotedPages" to lookaheadPromotedPages, "pdfTileRows" to tileRows,
                     "previousSegmentPrintBytes" to previousSegmentPrintBytes,
                     "result" to result?.let { mapOf(
                         "outcome" to it.outcome, "stage" to it.stage, "sentPrintDataBytes" to it.sentPrintDataBytes,

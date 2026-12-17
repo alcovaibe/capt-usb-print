@@ -361,13 +361,15 @@ class DocumentSession internal constructor(
      * Each source page stays within its own cell; the incomplete last group is blank.
      * No full ARGB sheet or intermediate PDF is allocated. */
     fun forEachNUpBand(group: List<Int>, pagesPerSheet: Int, cancelled: () -> Boolean,
-                      consumer: (Int, ByteArray) -> Unit) {
+                      consumer: (Int, ByteArray) -> Unit,
+                      pdfTileRows: Int = RasterMemoryPolicy.pdfRows(false, Runtime.getRuntime().maxMemory())) {
         check(!closed && overview.format == DocumentFormat.PDF && preparedPdfLayout == null)
         require(pagesPerSheet in setOf(2, 4, 8) && group.size in 1..pagesPerSheet &&
             group.distinct().size == group.size && group.all { it in 0 until overview.pageCount })
         val columns = if (pagesPerSheet == 2) 1 else 2
         val rows = pagesPerSheet / columns
-        val tileRows = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64
+        require(pdfTileRows in setOf(64, 256))
+        val tileRows = pdfTileRows
         val inset = A4PageGeometry.PROVISIONAL_INSET_PX
         val width = CaptTestPage.WIDTH
         val height = CaptTestPage.HEIGHT
@@ -419,15 +421,17 @@ class DocumentSession internal constructor(
     /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean): Bitmap =
-        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled)
+        renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled = cancelled)
 
     fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
-        group: List<Int>, pagesPerSheet: Int, scalePercent: Int, cancelled: () -> Boolean): Bitmap {
+        group: List<Int>, pagesPerSheet: Int, scalePercent: Int,
+        lowMemory: Boolean = false, cancelled: () -> Boolean): Bitmap {
+        val tileRows = RasterMemoryPolicy.pdfRows(lowMemory, Runtime.getRuntime().maxMemory())
         val raw = ByteArray(620 * 7016)
         val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
-        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept)
+        if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows)
         else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
-            preservePdfLayout = preparedPdfLayout != null, scalePercent = scalePercent)
+            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent)
         val landscape = orientation == Orientation.LANDSCAPE
         val logicalWidth = if (landscape) 7016 else 4960
         val logicalHeight = if (landscape) 4960 else 7016
@@ -512,3 +516,8 @@ class DocumentSession internal constructor(
     }
 }
 
+
+/** Lower tile height preserves 600 dpi and bit ordering. */
+internal object RasterMemoryPolicy {
+    fun pdfRows(forceLow: Boolean, heapBytes: Long): Int = if (forceLow || heapBytes < 64L * 1024 * 1024) 64 else 256
+}

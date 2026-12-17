@@ -62,6 +62,10 @@ class PrintQueueActivity : Activity() {
                     }.setNegativeButton(android.R.string.cancel, null).show()
             }
         })
+        jobs.addView(CheckBox(this).apply {
+            setText(R.string.queue_low_memory); isChecked = PrintQueueRuntime.lowMemoryMode()
+            setOnCheckedChangeListener { _, checked -> PrintQueueRuntime.setLowMemoryMode(checked) }
+        })
         val records = PrintQueueRuntime.snapshot()
         val preserved = PrintQueueRuntime.preservedUnknownBytes()
         if (preserved > 0) jobs.addView(TextView(this).apply {

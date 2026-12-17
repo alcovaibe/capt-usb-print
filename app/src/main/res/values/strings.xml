@@ -104,6 +104,7 @@
     <string name="document_parity_odd">Только нечётные</string>
     <string name="document_parity_even">Только чётные</string>
     <string name="queue_usb_changed">USB-принтер изменился или был переподключён. Проверьте уже напечатанные листы и продолжите вручную.</string>
+    <string name="queue_low_memory">Экономия памяти: плитки 64 строки, малые новые партии, без фоновой подготовки</string>
     <string name="queue_batch_setting">Лимит партии новых заданий: %1$s</string>
     <string name="queue_batch_title">Максимум листов в новой партии (может уменьшаться при нехватке ресурсов)</string>
     <string name="queue_batch_auto">Автоматически</string>
