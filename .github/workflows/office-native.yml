@@ -25,6 +25,9 @@ on:
       - 'app/src/main/cpp/CMakeLists.txt'
       - 'app/src/main/res/values/office_strings.xml'
       - 'app/build.gradle.kts'
+      - 'tools/check-emulator-sdk.sh'
+      - 'tools/pin-sdk-tools.sh'
+      - 'tools/prepare-emulator.sh'
       - 'tools/run-office-engine-smoke.sh'
       - 'tools/run-office-worker-smoke.sh'
       - 'tools/run-office-uri-owner-death.sh'
@@ -59,11 +62,11 @@ jobs:
     name: LibreOffice synthetic conversion API ${{ matrix.api }}
     needs: engine
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: ${{ matrix.api == '37.2' && 50 || 35 }}
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 36]
+        api: [29, 36, '37.2']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -81,9 +84,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
+          cmdline-tools-version: '15859902'
           packages: 'platform-tools'
+      - name: Pin canonical emulator SDK tools
+        run: bash tools/pin-sdk-tools.sh "$ANDROID_HOME"
       - name: Install synthetic PDF text verifier
         run: |
           if ! command -v pdftotext >/dev/null; then
@@ -111,6 +117,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           target: default
+          ram-size: ${{ matrix.api == '37.2' && '4096M' || '2048M' }}
           arch: x86_64
           profile: pixel_6
           disk-size: 2048M
@@ -118,7 +125,7 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -partition-size 2048
           disable-animations: true
           script: |
-            adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -x '${{ matrix.api }}'
+            bash tools/check-emulator-sdk.sh '${{ matrix.api }}' office-emulator-sdk.txt
             adb install app/build/outputs/apk/debug/app-debug.apk
             bash tools/run-office-engine-smoke.sh
             bash tools/run-office-worker-smoke.sh resources
@@ -133,6 +140,7 @@ jobs:
         with:
           name: office-conversion-probe-api-${{ matrix.api }}
           path: |
+            office-emulator-sdk.txt
             office-engine-smoke.txt
             office-probe-results.json
             office-probe-stage.txt

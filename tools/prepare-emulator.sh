@@ -30,7 +30,7 @@ if [[ "${CAPT_SKIP_DISK_CHECK:-0}" != "1" ]]; then
   available_kib="$(df -Pk "$avd_dir" | awk 'NR == 2 { print $4 }')"
   required_kib="$((9 * 1024 * 1024))"
   if (( available_kib < required_kib )); then
-    echo "::error::Insufficient host disk for Android 16 emulator: ${available_kib} KiB free, ${required_kib} KiB required including headroom." >&2
+    echo "::error::Insufficient host disk for Android emulator: ${available_kib} KiB free, ${required_kib} KiB required including headroom." >&2
     exit 1
   fi
   echo "Emulator host disk check passed: ${available_kib} KiB free."
