@@ -125,12 +125,25 @@ def verify():
     print("Verified signed R8 APKs:", ", ".join(VARIANTS))
 
 
+def require_emulator_upgrades(output):
+    """Do not publish if either Android runtime or its upgrade evidence is missing."""
+    reports = []
+    for api in ("36", "37.2"):
+        sdk = output / f"emulator-sdk-{api}.txt"
+        report = output / f"upgrade-check-api-{api}.txt"
+        if not sdk.is_file() or sdk.read_text().strip() != api:
+            raise RuntimeError(f"Exact emulator SDK {api} not verified")
+        if not report.is_file() or not report.read_text().startswith(f"PASS: API {api} "):
+            raise RuntimeError(f"Emulator upgrade check missing for API {api}")
+        reports.append(report.read_text())
+    (output / "upgrade-check.txt").write_text("PASS: verified Android API 36 and 37.2.\n" + "".join(reports))
+
+
 def publish():
     build = int(os.environ["GITHUB_RUN_NUMBER"])
     version = configured_version(ROOT, build)
     tag = release_tag(build, version)
-    if not (OUTPUT / "upgrade-check.txt").read_text().startswith("PASS:"):
-        raise RuntimeError("Emulator upgrade check missing")
+    require_emulator_upgrades(OUTPUT)
     expected = expected_certificate()
     sums = dict(line.split("  ", 1)[::-1] for line in (OUTPUT / "SHA256SUMS.txt").read_text().splitlines())
     apks = [OUTPUT / asset_name(build, variant, version) for variant in VARIANTS]

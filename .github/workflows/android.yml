@@ -55,7 +55,8 @@ jobs:
           python3 -m unittest discover -s tools -p test_release_apks.py
           python3 -m unittest discover -s tools -p test_office_packaging.py
           python3 tools/check-update-ui-runner.py
-          bash -n tools/prepare-emulator.sh tools/free-runner-disk.sh
+          python3 -m unittest discover -s tools -p test_emulator_ci.py
+          for script in tools/prepare-emulator.sh tools/free-runner-disk.sh tools/check-emulator-sdk.sh tools/pin-sdk-tools.sh tools/emulator-upgrade-check.sh; do bash -n "$script"; done
           # Reproduce duplicate partition-size entries from a device profile.
           fixture="$(mktemp -d)"
           mkdir -p "$fixture/test.avd"
@@ -182,11 +183,11 @@ jobs:
     needs: android
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: ${{ matrix.api == '37.2' && 40 || 25 }}
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 36]
+        api: [29, 36, '37.2']
     permissions:
       contents: read
     steps:
@@ -207,9 +208,12 @@ jobs:
         with:
           name: capt-r8-release-smoke
           path: r8-release-apk
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
+          cmdline-tools-version: '15859902'
           packages: 'platform-tools'
+      - name: Pin canonical emulator SDK tools
+        run: bash tools/pin-sdk-tools.sh "$ANDROID_HOME"
       - name: Free unrelated GitHub runner toolchains
         run: bash tools/free-runner-disk.sh
       - name: Enable Android emulator acceleration
@@ -222,6 +226,7 @@ jobs:
         with:
           api-level: ${{ matrix.api }}
           target: default
+          ram-size: ${{ matrix.api == '37.2' && '4096M' || '2048M' }}
           arch: x86_64
           profile: pixel_6
           disk-size: 2048M
@@ -230,7 +235,7 @@ jobs:
           disable-animations: true
           script: |
             adb shell getprop sys.boot_completed | tr -d '\r' | grep -x '1'
-            adb shell getprop ro.build.version.sdk | tr -d '\r' | grep -x '${{ matrix.api }}'
+            bash tools/check-emulator-sdk.sh '${{ matrix.api }}' office-emulator-sdk.txt
             bash tools/check-office-upgrade.sh upgrade-base/base-main-debug.apk pr-apk/app-debug.apk office-upgrade-evidence.txt
             adb install uri-fixture-apk/office-uri-fixture-debug.apk
             adb shell am start -W -n com.cryonum.captusbprint.debug/com.cryonum.captusbprint.MainActivity
@@ -308,7 +313,7 @@ jobs:
     needs: [android, signing-availability, sources]
     if: needs.signing-availability.outputs.enabled == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     permissions:
       contents: write
     env:
@@ -321,9 +326,12 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
+          cmdline-tools-version: '15859902'
           packages: 'platform-tools'
+      - name: Pin canonical emulator SDK tools
+        run: bash tools/pin-sdk-tools.sh "$ANDROID_HOME"
       - name: Install SDK 36
         run: sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools" "ndk;27.2.12479018" "cmake;3.22.1"
       - name: Allocate monotonically increasing signed versionCode
@@ -389,8 +397,25 @@ jobs:
           pre-emulator-launch-script: bash tools/prepare-emulator.sh
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -partition-size 2048
           disable-animations: true
-          script: bash tools/emulator-upgrade-check.sh
-      - name: Publish verified signed APK only after emulator success
+          script: bash tools/emulator-upgrade-check.sh 36
+      - name: Release disk space from the completed Android 16 AVD
+        run: |
+          sdkmanager --uninstall 'system-images;android-36;default;x86_64'
+          df -h "$HOME" "$RUNNER_TEMP"
+      - name: Verify initial install or in-place upgrade on Android 17 QPR2
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: '37.2'
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 4096M
+          disk-size: 2048M
+          pre-emulator-launch-script: bash tools/prepare-emulator.sh
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -partition-size 2048
+          disable-animations: true
+          script: bash tools/emulator-upgrade-check.sh 37.2
+      - name: Publish verified signed APK only after both emulator checks succeed
         run: python3 tools/signed-release.py publish
       - name: Upload nonsecret release and upgrade evidence
         if: always()
