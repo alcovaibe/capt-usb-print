@@ -74,6 +74,9 @@ class PrintQueueService : Service() {
             when (intent?.action) {
                 CLEAR -> PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
                 CONTINUE, RECOVER, PRINTER_CLEAR -> PrintQueueRuntime.maintenanceStartFailed()
+                // Losing the USB grant can prevent foreground entry. Cancellation
+                // still has to invalidate an outstanding recovery ticket.
+                CANCEL -> runCatching { PrintQueueRuntime.stopServiceJobs() }
                 else -> PrintQueueRuntime.serviceFailure(directOnly = true)
             }
             stopSelf(startId)

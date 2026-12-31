@@ -120,7 +120,8 @@ internal class DocumentQueue {
         }
         check(phase in allowed) { "Invalid queue transition" }
         if (phase == QueuePhase.WAITING_PAPER && old.phase == QueuePhase.PREPARING) {
-            check(failure == PAPER_PREFLIGHT && old.confirmed < old.sheets && !old.cancelRequested)
+            check(failure == PAPER_PREFLIGHT && old.confirmed < old.sheets && !old.cancelRequested &&
+                (confirmed == null || confirmed == old.confirmed) && usbStarted != true)
         }
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)

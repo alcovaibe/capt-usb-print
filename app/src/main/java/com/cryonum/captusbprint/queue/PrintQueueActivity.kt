@@ -390,6 +390,7 @@ class PrintQueueActivity : Activity() {
                         .setNegativeButton(android.R.string.cancel,null)
                         .setPositiveButton(R.string.queue_reprint) { _, _ ->
                             val attempt = PrintAttempts.begin(this@PrintQueueActivity, "REPRINT")
+                            val epoch = UsbAttachmentEpoch.current()
                             val device = CanonUsbAvailability.grantedDevice(this@PrintQueueActivity)
                             if (device == null) {
                                 PrintAttempts.record(this@PrintQueueActivity, attempt, "REJECTED", "USB_NOT_READY")
@@ -397,7 +398,7 @@ class PrintQueueActivity : Activity() {
                                 return@setPositiveButton
                             }
                             exportWorker.execute {
-                                val result = runCatching { PrintQueueRuntime.reprint(record.id, reprint, device.deviceName) }
+                                val result = runCatching { PrintQueueRuntime.reprint(record.id, reprint, device.deviceName, epoch) }
                                 runOnUiThread {
                                     if (isDestroyed || isFinishing) {
                                         result.getOrNull()?.let { PrintQueueRuntime.cancel(it) }

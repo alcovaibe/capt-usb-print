@@ -108,7 +108,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun initialize(context: Context) {
         if (initialized) return
         app = context.applicationContext
-        UsbAttachmentEpoch.register(app)
+        UsbAttachmentEpoch.register(app) { main.post { listeners.forEach { it() } } }
         val f = history()
         preserveUnknownSpool = preservationMarker().exists()
         try {
@@ -352,7 +352,8 @@ internal object PrintQueueRuntime {
         else null
 
     /** User-confirmed new held job. Reuses bytes, never old USB state or counters. */
-    @Synchronized fun reprint(id: Long, expected: JobSpecification, deviceKey: String): Long {
+    @Synchronized fun reprint(id: Long, expected: JobSpecification, deviceKey: String,
+                              approvedEpoch: Long = UsbAttachmentEpoch.current()): Long {
         check(!isPaused() && hasRoom() && reprintPlan(id) == expected) { "REPRINT_UNAVAILABLE" }
         val original = sources.getValue(id)
         val digest = requireNotNull(original.sourceDigest)
@@ -363,7 +364,8 @@ internal object PrintQueueRuntime {
             Os.link(File(original.directory, "source.bin").absolutePath, File(directory, "source.bin").absolutePath)
             val limit = newBatchLimit()
             val work = Work(null, expected, deviceKey, directory, batchLimit = limit,
-                staged = expected.outputPageOrder.size > limit || expected.manualDuplex, sourceDigest = digest)
+                staged = expected.outputPageOrder.size > limit || expected.manualDuplex, sourceDigest = digest,
+                attachmentEpoch = approvedEpoch)
             rejectDuplicate(work)
             writeManualManifest(nextId, work) { false }
             val bytes = directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -935,7 +937,7 @@ internal object PrintQueueRuntime {
         }
         val waiting = queue.snapshot().filter { it.phase == QueuePhase.QUEUED }
         if (expected != null) {
-            check(expected == waiting.map { it.id }.toSet() && waiting.all { it.ready } &&
+            check(queue.paused && expected == waiting.map { it.id }.toSet() && waiting.all { it.ready } &&
                 intakes.isEmpty() && queue.unreviewed() == reviewed) { "QUEUE_CHANGED" }
             checkNotNull(approvedDevice)
             QueueConnectionGuard(approvedDevice, epoch).observe(CaptPrinterMaintenance.deviceKey(app), UsbAttachmentEpoch.current())
@@ -1103,6 +1105,7 @@ internal object PrintQueueRuntime {
                     work.attachmentEpoch = UsbAttachmentEpoch.current()
                     checkedMaintenanceDevice()
                     queue.resumePaper(id)
+                    if (queue.unreviewed().isNotEmpty()) queue.pauseForPrinter()
                     persist()
                     maintenanceLog("QUEUE_ACCEPTED", job = id)
                 }
@@ -1133,6 +1136,7 @@ internal object PrintQueueRuntime {
                     work.attachmentEpoch = UsbAttachmentEpoch.current()
                     work.deviceKey = checkedMaintenanceDevice()
                     queue.resumePaper(id)
+                    if (queue.unreviewed().isNotEmpty()) queue.pauseForPrinter()
                     persist()
                     maintenanceLog("QUEUE_ACCEPTED", job = id)
                 } else maintenanceLog("REJECTED", maintenanceFailure ?: "CANCELLED", id)
@@ -1259,7 +1263,15 @@ internal object PrintQueueRuntime {
     @Synchronized fun localPlan(id: Long): JobSpecification? = sources[id]?.plan
     fun reportFile(id: Long) = File(app.noBackupFilesDir, "print-reports/$id.json")
     @Synchronized private fun take(): Pair<QueueRecord, Work>? {
-        if (maintenanceBusy || CaptPrinterStateStore.requiresClear(app)) return null
+        if (maintenanceBusy || queue.paused || CaptPrinterStateStore.requiresClear(app)) return null
+        // Continuing one paper wait or a manual suffix does not approve any
+        // other restored device binding. Keep later work available for review.
+        val head = queue.snapshot().firstOrNull { it.phase == QueuePhase.QUEUED && it.ready }
+        if (head != null && sources[head.id]?.deviceKey == "") {
+            queue.pauseForPrinter()
+            persist()
+            return null
+        }
         val record = queue.next() ?: return null
         val work = sources[record.id] ?: error("No owned document source")
         fileLeases.acquire(record.id)

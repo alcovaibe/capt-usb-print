@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal object UsbAttachmentEpoch {
     private val counter = AtomicLong()
     private var registered = false
+    private var changed: (() -> Unit)? = null
     fun current(): Long = counter.get()
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -21,13 +22,16 @@ internal object UsbAttachmentEpoch {
                 intent.action != UsbManager.ACTION_USB_DEVICE_DETACHED) return
             @Suppress("DEPRECATION")
             val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
-            if (device == null || UsbDeviceProfiles.identify(device.vendorId, device.productId)?.modelName == "Canon LBP2900")
+            if (device == null || UsbDeviceProfiles.identify(device.vendorId, device.productId)?.modelName == "Canon LBP2900") {
                 counter.incrementAndGet()
+                changed?.invoke()
+            }
         }
     }
 
-    @Synchronized fun register(context: Context) {
+    @Synchronized fun register(context: Context, onChanged: () -> Unit) {
         if (registered) return
+        changed = onChanged
         val filter = IntentFilter(UsbManager.ACTION_USB_DEVICE_ATTACHED).apply {
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
