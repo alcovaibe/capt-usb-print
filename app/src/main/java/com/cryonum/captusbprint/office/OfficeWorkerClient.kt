@@ -40,25 +40,36 @@ internal object OfficeWorkerClient {
         192L * 1024 * 1024, 8L * 1024 * 1024, 8192)
     private val slot = Semaphore(1)
     private val stopUncertain = AtomicBoolean(false)
-    @Volatile private var startupClean = false
+    private val startup = OfficeStartupGate()
+    val startupReady get() = startup.ready
 
-    /** Called once by the main Application, before any preview can own these roots. */
+    /** Initial best effort, before any preview can own these roots. */
     fun cleanupAtStartup(context: Context) {
         check(Application.getProcessName() == context.packageName)
-        startupClean = false
-        // Never remove files from under a surviving worker after an owner crash.
-        val children = context.getSystemService(ActivityManager::class.java).runningAppProcesses
-        if (children == null || children.any {
-                it.uid == Process.myUid() && it.processName == "${context.packageName}:office"
-            }) return
-        startupClean = OfficePrivateFiles.deleteTree(File(context.noBackupFilesDir, "office-work")) &&
-            OfficePrivateFiles.deleteTree(File(context.noBackupFilesDir, "office-ui"))
+        checkStartup(context)
     }
 
-    private fun requireCleanStartup() {
+    private fun checkStartup(context: Context): OfficeFailure? = startup.check(
+        workerRunning = {
+            runCatching {
+                val processes = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+                // An absent/incomplete process list does not prove that the old owner exited.
+                processes?.takeIf { list -> list.any { it.pid == Process.myPid() } }?.any {
+                    it.uid == Process.myUid() && it.processName == "${context.packageName}:office"
+                }
+            }.getOrNull()
+        },
+        cleanup = {
+            OfficePrivateFiles.deleteTree(File(context.noBackupFilesDir, "office-work")) &&
+                OfficePrivateFiles.deleteTree(File(context.noBackupFilesDir, "office-ui"))
+        }
+    )
+
+    /** Same one-way barrier before import, conversion and local preview creation.
+     * An uncertain stop after admission remains terminal for this process. */
+    fun requireCleanStartup(context: Context) {
         if (stopUncertain.get()) throw OfficeConversionFailure(OfficeFailure.WORKER_STOP_FAILED)
-        if (!startupClean) throw OfficeConversionFailure(OfficeFailure.RESOURCE_OBSERVATION,
-            observation = OfficeObservation.STARTUP)
+        checkStartup(context)?.let { throw OfficeConversionFailure(it, observation = OfficeObservation.STARTUP) }
     }
     val IMPORT_BUDGET = OfficeWorkBudget(30_000, 256L * 1024 * 1024,
         PrivateDocumentImport.MAX_BYTES + 4096, PrivateDocumentImport.HEADROOM_BYTES, 8)
@@ -69,7 +80,7 @@ internal object OfficeWorkerClient {
                      budget: OfficeWorkBudget = IMPORT_BUDGET,
                      onWorkerStarted: (Int) -> Unit = {}, allowStandard: Boolean = false): OfficeWorkerOutput {
         check(Looper.myLooper() != Looper.getMainLooper())
-        requireCleanStartup()
+        requireCleanStartup(context)
         if (uri.scheme != "content" || uri.authority.isNullOrEmpty() || uri.toString().length > 8192)
             throw OfficeConversionFailure(OfficeFailure.BAD_INPUT)
         if (!slot.tryAcquire()) throw OfficeConversionFailure(OfficeFailure.BUSY)
@@ -131,7 +142,7 @@ internal object OfficeWorkerClient {
                               onWorkerStarted: (Int) -> Unit, serviceClass: Class<out OfficeWorkerService>,
                               sheetsOnly: Boolean, resourceMonitor: OfficeResourceMonitor): OfficeWorkerOutput {
         check(Looper.myLooper() != Looper.getMainLooper())
-        requireCleanStartup()
+        requireCleanStartup(context)
         if (!slot.tryAcquire()) throw OfficeConversionFailure(OfficeFailure.BUSY)
         try { return Attempt(context.applicationContext, privateSource, options, cancelled, budget,
             onWorkerStarted, serviceClass, sheetsOnly = sheetsOnly, resources = resourceMonitor).execute() }

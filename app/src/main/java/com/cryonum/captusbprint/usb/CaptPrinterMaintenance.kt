@@ -14,28 +14,28 @@ internal object CaptPrinterMaintenance {
     fun file(context: Context) = File(context.noBackupFilesDir, "capt-printer-maintenance.json")
     fun deviceKey(context: Context): String {
         val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = usb.deviceList.values.filter {
+        val devices = usb.deviceList.values.filter {
             UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
-        }.singleOrNull() ?: error("PRINTER_DISCONNECTED")
+        }
+        check(devices.size <= 1) { "PRINTER_MULTIPLE" }
+        val device = devices.singleOrNull() ?: error("PRINTER_DISCONNECTED")
         check(usb.hasPermission(device)) { "USB_PERMISSION" }
         return device.deviceName
     }
     /** Read-only CAPT admission BEFORE rasterization. No reservation, clear, online,
      * job-start or page commands. The actual engine repeats its own preflight. */
-    fun checkReady(context: Context, key: String, cancelled: () -> Boolean) {
+    fun checkReady(context: Context, key: String, capture: (Map<String, Any?>) -> Unit,
+                   cancelled: () -> Boolean) {
         check(!CaptPrinterStateStore.requiresClear(context)) { "PRINTER_CLEAR_REQUIRED" }
         check(!CaptUsbOwnership.isOccupied()) { "USB_BUSY" }
-        val trace = CaptProtocolTrace(now = { SystemClock.elapsedRealtime() })
+        val trace = CaptProtocolTrace(phase = { "CAPT_READ_ONLY_PREFLIGHT" }, now = { SystemClock.elapsedRealtime() })
         try {
             CaptUsbSession.open(context, key, { Thread.currentThread().isInterrupted },
                 trace, "QUEUE_PREPARATION_PREFLIGHT").use { usb ->
-                CaptDocumentPreflight.awaitReady(query = { command ->
-                    check(command in setOf(CaptJobProtocol.GET_EXTENDED_STATUS, CaptJobProtocol.GET_INPUT_STATUS))
-                    usb.query(command)
-                }, guard = {
+                ReadOnlyPreflight.checkPrinter(trace, { usb.query(it) }, guard = {
                     if (cancelled() || Thread.currentThread().isInterrupted)
                         throw java.util.concurrent.CancellationException()
-                }, now = { SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) }, note = {})
+                }, now = { SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) })
             }
         } catch (error: CaptPaperOut) {
             throw IllegalStateException("PAPER_OUT", error)
@@ -54,6 +54,10 @@ internal object CaptPrinterMaintenance {
             }
             if (error is java.util.concurrent.CancellationException) throw error
             throw IllegalStateException(code, error)
+        } finally {
+            // Save both success and failure after releasing the read-only USB lease.
+            // No print operation is inferred from this exchange.
+            capture(trace.snapshot())
         }
     }
 

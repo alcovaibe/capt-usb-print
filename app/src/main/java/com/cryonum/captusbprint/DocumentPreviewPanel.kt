@@ -124,7 +124,7 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         next.isEnabled = false
     }
 
-    fun showBitmap(bitmap: Bitmap, position: Int, total: Int) {
+    fun showBitmap(bitmap: Bitmap, position: Int, total: Int, sheetLabel: String? = null) {
         displayed = bitmap
         resizePreview()
         expand.visibility = View.VISIBLE
@@ -132,8 +132,10 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         image.visibility = View.VISIBLE
         spinner.visibility = View.GONE
         state.visibility = View.GONE
-        navigation.visibility = if (total > 1) View.VISIBLE else View.GONE
-        page.text = context.getString(R.string.preview_page, position + 1, total)
+        navigation.visibility = if (total > 1 || sheetLabel != null) View.VISIBLE else View.GONE
+        page.text = sheetLabel ?: context.getString(R.string.preview_page, position + 1, total)
+        previous.contentDescription = context.getString(if (sheetLabel == null) R.string.preview_previous else R.string.document_preview_sheet_previous)
+        next.contentDescription = context.getString(if (sheetLabel == null) R.string.preview_next else R.string.document_preview_sheet_next)
         previous.isEnabled = position > 0
         next.isEnabled = position < total - 1
     }

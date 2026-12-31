@@ -11,7 +11,6 @@ import com.cryonum.captusbprint.core.CaptDiagnosticResult
 import com.cryonum.captusbprint.queue.PrintQueueRuntime
 import com.cryonum.captusbprint.printservice.CaptPrintService
 import com.cryonum.captusbprint.usb.CaptStatusProbe
-import com.cryonum.captusbprint.usb.CaptUsbOwnership
 import com.cryonum.captusbprint.usb.UsbRow
 import java.time.Instant
 import java.util.UUID
@@ -35,7 +34,7 @@ internal object PrinterDiagnostics {
             { Instant.now().toString() }, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) },
             cancelled, facts, progress)
         return session.collect { block ->
-            val lease = try { CaptUsbOwnership.acquire() } catch (_: IllegalStateException) {
+            val lease = try { PrintQueueRuntime.acquireAuxiliaryUsb() } catch (_: IllegalStateException) {
                 throw CaptDiagnosticException("USB занят другой операцией. Повтори диагностику после её завершения.",
                     stage = "ownership")
             }

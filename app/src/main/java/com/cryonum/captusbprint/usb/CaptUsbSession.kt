@@ -95,7 +95,13 @@ internal class CaptUsbSession private constructor(
                 "pid" to android.os.Process.myPid(),
                 "threadId" to Thread.currentThread().id))
             protocol.event("USB_LEASE_REQUESTED")
-            val ownership = try { CaptUsbOwnership.acquire() } catch (error: Exception) {
+            val ownership = try {
+                when (owner) {
+                    "DOCUMENT_QUEUE" -> CaptUsbOwnership.acquire(documentSession = protocol.snapshot()["sessionId"] as String)
+                    "EXPLICIT_PRINTER_CLEAR", "QUEUE_PREPARATION_PREFLIGHT" -> CaptUsbOwnership.acquire()
+                    else -> com.cryonum.captusbprint.queue.PrintQueueRuntime.acquireAuxiliaryUsb(testPage = true)
+                }
+            } catch (error: Exception) {
                 protocol.event("USB_LEASE_REJECTED", mapOf("type" to error.javaClass.simpleName))
                 throw error
             }

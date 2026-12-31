@@ -53,6 +53,7 @@ internal class OfficePreviewPreparation(
         { check(OfficePrivateFiles.deleteTree(sourceDirectory)) }
     )
     private fun prepareDocument(request: OfficePreviewRequest, cancelled: () -> Boolean): OfficePreviewResult {
+        OfficeWorkerClient.requireCleanStartup(app)
         val options = request.options
         check(options.kind == kind)
         if (!input.exists()) {
@@ -126,8 +127,12 @@ internal class OfficePreviewPreparation(
             if (stale.asBoolean) throw CancellationException()
             val resources = OfficeResourceMonitor(app)
             resources.before(session.overview.copiedBytes + 256L * 1024 * 1024) { stale.asBoolean }
-            val id = PrintQueueRuntime.enqueueChecked(app, session, plan, device, documentName = documentName) {
-                resources.check(0, { stale.asBoolean })
+            val id = try {
+                PrintQueueRuntime.enqueueChecked(app, session, plan, device, documentName = documentName) {
+                    resources.check(0, { stale.asBoolean })
+                }
+            } catch (error: Throwable) {
+                throw OfficeConversionFailure(queueFailure(error))
             }
             try {
                 resources.check(0, { stale.asBoolean }, force = true)

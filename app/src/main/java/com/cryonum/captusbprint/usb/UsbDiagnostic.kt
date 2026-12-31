@@ -43,10 +43,14 @@ object UsbDiagnostic {
     private fun direction(endpoint: UsbEndpoint): String =
         if (endpoint.direction == UsbConstants.USB_DIR_IN) "IN" else "OUT"
 
-    fun scan(context: Context): UsbSnapshot =
-        CaptUsbOwnership.withExclusive { scanExclusive(context) }
+    fun scan(context: Context): UsbSnapshot {
+        // Keep listing devices and permission state while printing, without claiming USB.
+        val lease = try { com.cryonum.captusbprint.queue.PrintQueueRuntime.acquireAuxiliaryUsb() }
+            catch (_: IllegalStateException) { null }
+        return lease.use { scanExclusive(context, it != null) }
+    }
 
-    private fun scanExclusive(context: Context): UsbSnapshot {
+    private fun scanExclusive(context: Context, probeAllowed: Boolean): UsbSnapshot {
         val manager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val report = StringBuilder(4096)
         report.appendLine("CAPT USB Print — read-only USB scan")
@@ -134,6 +138,10 @@ object UsbDiagnostic {
                 LinkSelection.Ambiguous -> "ambiguous (no claim)"
             })
 
+            if (!probeAllowed) {
+                report.appendLine("  open/claim=deferred (document, maintenance or another USB operation)")
+                return@forEachIndexed
+            }
             if (!allowed) {
                 report.appendLine("  open/claim=not attempted (no USB permission)")
                 return@forEachIndexed

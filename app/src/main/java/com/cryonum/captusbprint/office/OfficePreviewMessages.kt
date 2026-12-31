@@ -25,5 +25,12 @@ internal object OfficePreviewMessages {
         OfficeFailure.EXTERNAL_RESOURCE -> R.string.office_error_external
         OfficeFailure.SOURCE_ACCESS -> R.string.office_error_source_access
         OfficeFailure.SOURCE_FAILED -> R.string.office_error_source_failed
+        OfficeFailure.STARTUP_UNKNOWN -> R.string.document_startup_unknown
+        OfficeFailure.STARTUP_WORKER_ACTIVE -> R.string.document_startup_worker_active
+        OfficeFailure.STARTUP_CLEANUP_FAILED -> R.string.document_startup_cleanup_failed
+        OfficeFailure.QUEUE_FULL -> R.string.document_queue_full
+        OfficeFailure.QUEUE_DUPLICATE -> R.string.queue_duplicate_intent
+        OfficeFailure.QUEUE_STORAGE_LIMIT -> R.string.queue_storage_limit
+        OfficeFailure.QUEUE_FAILED -> R.string.document_queue_failed
     }
 }

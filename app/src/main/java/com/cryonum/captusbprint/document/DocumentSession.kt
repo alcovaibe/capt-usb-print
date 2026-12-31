@@ -302,7 +302,8 @@ class DocumentSession internal constructor(
         preservePdfLayout: Boolean,
         pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
         scalePercent: Int = 0, tonerSaver: Boolean = false, contrastPercent: Int = 100,
-        margins: com.cryonum.captusbprint.core.PrintMargins? = null) {
+        margins: com.cryonum.captusbprint.core.PrintMargins? = null,
+        includeNominalForBlankCheck: Boolean = false) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
@@ -338,7 +339,9 @@ class DocumentSession internal constructor(
                         val lines = minOf(64, tileLines - offset)
                         bitmap.getPixels(pixels, 0, 4960, 0, offset, 4960, lines)
                         consumer(y + offset, MonochromeBands.packArgb(
-                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines, tonerSaver = tonerSaver, contrastPercent = contrastPercent))
+                            if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y + offset, lines,
+                            tonerSaver = tonerSaver, contrastPercent = contrastPercent,
+                            includeNominalForBlankCheck = includeNominalForBlankCheck))
                         offset += lines
                     }
                     y += tileLines
@@ -381,8 +384,8 @@ class DocumentSession internal constructor(
         }
     }
 
-    /** Only an entirely white nominal print raster is considered blank.
-     * Stop on the first marked band. Tone saving must not hide faint content. */
+    /** Stop on the first mark in either the selected or nominal raster.
+     * The two checks share one PDF render, including its clip and margins. */
     internal fun isBlankPrintPage(pageIndex: Int, plan: JobSpecification, cancelled: () -> Boolean): Boolean {
         require(overview.format == DocumentFormat.PDF && plan.pagesPerSheet == 1 && !plan.manualDuplex)
         class NonBlank : RuntimeException()
@@ -390,7 +393,9 @@ class DocumentSession internal constructor(
             forEachPrintBand(pageIndex, plan.orientationForPage(pageIndex), plan.contentRotationDegrees,
                 cancelled, { _, band -> if (band.any { it != 0.toByte() }) throw NonBlank() },
                 preservePdfLayout = plan.layout != com.cryonum.captusbprint.core.DocumentLayout.APP_FIT,
-                pdfTileRows = 64, scalePercent = plan.scalePercent, margins = plan.margins)
+                pdfTileRows = 64, scalePercent = plan.scalePercent, margins = plan.margins,
+                tonerSaver = plan.tonerSaver, contrastPercent = plan.contrastPercent,
+                includeNominalForBlankCheck = true)
             true
         } catch (_: NonBlank) { false }
     }

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
 import com.cryonum.captusbprint.R
+import com.cryonum.captusbprint.PrintAttempts
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Started from a visible user action with an existing USB grant. Never sticky/replayed. */
@@ -116,16 +117,28 @@ class PrintQueueService : Service() {
         }
         fun continuePaper(context: Context, id: Long) {
             // Check the grant BEFORE changing intent; no new permission dialog or replay.
-            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-            PrintQueueRuntime.requestPaperContinuation(id)
+            val attempt = PrintAttempts.begin(context, "QUEUE_RECOVERY")
+            try {
+                val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+                PrintQueueRuntime.requestPaperContinuation(id, key, attempt)
+            } catch (error: Throwable) {
+                PrintAttempts.record(context, attempt, "REJECTED", error.message ?: "CONTINUATION_STATE_FAILED", id)
+                throw error
+            }
             runCatching { start(context, CONTINUE, id) }.onFailure {
                 PrintQueueRuntime.maintenanceStartFailed()
                 throw it
             }
         }
         fun recoverManual(context: Context, id: Long, lastPrinted: Int) {
-            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-            PrintQueueRuntime.requestManualRecovery(id, lastPrinted)
+            val attempt = PrintAttempts.begin(context, "QUEUE_RECOVERY")
+            try {
+                val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+                PrintQueueRuntime.requestManualRecovery(id, lastPrinted, key, attempt)
+            } catch (error: Throwable) {
+                PrintAttempts.record(context, attempt, "REJECTED", error.message ?: "MANUAL_RECOVERY_FAILED")
+                throw error
+            }
             runCatching { start(context, RECOVER, id, lastPrinted) }.onFailure {
                 PrintQueueRuntime.maintenanceStartFailed()
                 throw it

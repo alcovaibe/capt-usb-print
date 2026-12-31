@@ -16,7 +16,7 @@
     <string name="test_page_print">Напечатать один тестовый лист (сразу запускает печать)</string>
     <string name="two_page_print">Напечатать 2 разных листа (одно задание, эксперимент)</string>
     <string name="two_page_confirm_title">Запустить двухстраничную печать?</string>
-    <string name="two_page_confirm_message">Это отправит реальные команды Canon LBP2900. В одном задании CAPT будут напечатаны два листа A4: на втором есть две дополнительные полосы. Подготовьте бумагу, не запускайте повторно при неизвестном результате. JSON отправляется отдельно кнопкой «Поделиться JSON-ответом».</string>
+    <string name="two_page_confirm_message">Это отправит реальные команды Canon LBP2900. В одном задании CAPT будут напечатаны два листа A4: на втором есть две дополнительные полосы. Подготовьте бумагу, не запускайте повторно при неизвестном результате. Для отправки файла откройте «Отчёт о печати».</string>
     <string name="two_page_confirm_action">Напечатать 2 листа</string>
     <string name="two_page_started">Готовим два растра HISCOA; после подготовки начнётся одно USB-задание на два листа…</string>
     <string name="cancel_test_page">Отменить текущий тест печати</string>
@@ -26,8 +26,6 @@
     <string name="probe_capt_failed">Запрос CAPT не выполнен: %1$s</string>
     <string name="probe_capt_unknown_error">неизвестная ошибка</string>
     <string name="refresh">Обновить список USB</string>
-    <string name="share_report">Экспорт JSON-отчёта</string>
-    <string name="share_title">Поделиться JSON-отчётом</string>
     <string name="permission_request">Запросить доступ USB</string>
     <string name="permission_granted">Разрешение USB предоставлено</string>
     <string name="permission_denied">В разрешении USB отказано</string>
@@ -39,7 +37,7 @@
     <string name="export_failed">Не удалось открыть системное меню: %1$s</string>
     <string name="queue_title">Очередь печати</string>
     <string name="queue_explanation">CAPT подтверждает счётчики страниц. Проверь физические листы. Отмена останавливает новые отправки; уже принятые листы могут выйти. После прерывания задания автоматически не повторяются.</string>
-    <string name="queue_paused">Очередь приостановлена после ошибки USB или неизвестного результата.</string>
+    <string name="queue_paused">Очередь печати приостановлена.</string>
     <string name="queue_resume">Продолжить оставшуюся очередь</string>
     <string name="queue_resume_confirm">Проверь выданные листы и состояние принтера. Продолжить только следующие ожидающие задания? Прерванное задание повторяться не будет.</string>
     <string name="queue_start_failed">Не удалось запустить очередь. Проверь USB-разрешение и открой приложение.</string>
@@ -47,7 +45,7 @@
     <string name="queue_item">Задание %1$s · %2$s
 %3$s
 Подтверждено CAPT: %4$d из %5$d листов</string>
-    <string name="queue_failure">Причина: %1$s. Подробности доступны в JSON-отчёте документа.</string>
+    <string name="queue_failure">Причина: %1$s. Подробности доступны в общем отчёте.</string>
     <string name="queue_cancel">Отменить задание</string>
     <string name="queue_cancel_all">Отменить очередь</string>
     <string name="queue_progress">Подтверждено CAPT: %1$d из %2$d листов</string>
@@ -209,9 +207,7 @@
     <string name="document_test_confirm">Напечатать текущую PDF-страницу %1$d прежним экспериментальным способом? Книжный A4, одна копия. Будут отправлены реальные команды принтеру. При выходе с экрана запрашивается отмена; принятый лист может выйти. Автоматического повтора нет.</string>
     <string name="document_test_preparing">Подготовка одной PDF-страницы перед тестовой печатью…</string>
     <string name="document_test_queue_busy">Сначала заверши или отмени ожидающие задания очереди. Тестовая PDF-печать запускается отдельно.</string>
-    <string name="document_test_failed">Тестовая попытка прервана. Проверь принтер и последний JSON перед повтором.</string>
-    <string name="queue_share_zip">Экспорт отчётов и CAPT-сеансов в ZIP</string>
-    <string name="queue_share_reports">Экспорт JSON-отчёта</string>
+    <string name="document_test_failed">Тестовая попытка прервана. Проверьте принтер и откройте «Отчёт о печати» перед повтором.</string>
     <string name="document_print_confirm">Напечатать %1$d листов A4, копий: %2$d, исходные страницы: %3$s?
 Ориентация: %4$s. Поворот содержимого: %5$d°. Каждое задание отправляется один раз.</string>
     <string name="document_print_action">Добавить и напечатать</string>
@@ -244,8 +240,6 @@
     <string name="document_rotate">Повернуть содержимое на 90°</string>
     <string name="document_preview_ready">Печатный предпросмотр готов. Проверь параметры и добавь задание в очередь.</string>
     <string name="document_meta">%1$s · страниц: %2$d · размер: %3$d × %4$d</string>
-    <string name="document_report">Поделиться последним JSON-отчётом печати</string>
-    <string name="document_no_report">Отчёта печати пока нет.</string>
     <string name="document_share_failed">Не удалось подготовить JSON-отчёт.</string>
     <string name="document_open_failed">Не удалось открыть файл: проверь формат, размер и доступность. PDF с паролем не поддерживается.</string>
     <string name="document_access_failed">Нет доступа к файлу или PDF защищён паролем.</string>
@@ -254,8 +248,8 @@
     <string name="failure_busy">USB занят другой операцией</string>
     <string name="failure_timeout">Принтер не ответил за отведённое время</string>
     <string name="failure_printer">Принтер сообщил ошибку или занятость; код состояния сохранён</string>
-    <string name="failure_status_conflict">Ответы состояния CAPT противоречат друг другу. Печатные данные не отправлены. Отправьте JSON задания из CAPT USB Print</string>
-    <string name="failure_status_invalid">Получен неполный или некорректный ответ состояния CAPT. Печатные данные не отправлены. Отправьте JSON задания из CAPT USB Print</string>
+    <string name="failure_status_conflict">Ответы состояния CAPT противоречат друг другу. Печатные данные не отправлены. Отправьте общий отчёт из CAPT USB Print</string>
+    <string name="failure_status_invalid">Получен неполный или некорректный ответ состояния CAPT. Печатные данные не отправлены. Отправьте общий отчёт из CAPT USB Print</string>
     <string name="failure_interrupted">Процесс или служба прерваны</string>
     <string name="failure_history">Не удалось прочитать историю; состояние печати неизвестно</string>
     <string name="failure_preparation">Ошибка подготовки, памяти или приватного хранилища</string>
@@ -277,22 +271,21 @@
     <string name="system_queue_paused">Проверьте принтер и продолжите очередь в CAPT USB Print.</string>
     <string name="system_queue_full">Общая очередь заполнена. Ожидайте или отмените задание.</string>
     <string name="system_reading">Получение системного PDF…</string>
-    <string name="system_request_rejected">Неподдерживаемые параметры. Доступны A4, 600 dpi, чёрно-белая односторонняя печать и 1–20 копий. Подробности — в JSON системной печати.</string>
-    <string name="system_intake_failed">Системный PDF не принят: проверьте файл и диапазон страниц. Подробности — в JSON системной печати.</string>
-    <string name="system_print_failed">Печать остановлена с ошибкой. Проверьте принтер и JSON задания в CAPT USB Print.</string>
+    <string name="system_request_rejected">Неподдерживаемые параметры. Доступны A4, 600 dpi, чёрно-белая односторонняя печать и 1–20 копий. Подробности в общем отчёте.</string>
+    <string name="system_intake_failed">Системный PDF не принят: проверьте файл и диапазон страниц. Подробности в общем отчёте.</string>
+    <string name="system_print_failed">Печать остановлена с ошибкой. Проверьте принтер и общий отчёт в CAPT USB Print.</string>
     <string name="system_interrupted">Задание прервано. Автоповтора нет. Проверьте вышедшие листы и заново отправьте только нужные страницы.</string>
-    <string name="system_outcome_unknown">Результат не определён; часть листов могла выйти. Автоповтора нет. Проверьте принтер и JSON задания.</string>
+    <string name="system_outcome_unknown">Результат не определён; часть листов могла выйти. Автоповтора нет. Проверьте принтер и общий отчёт.</string>
     <string name="system_cancelling">Остановка новых отправок… Уже принятый лист может выйти.</string>
-    <string name="system_report">Поделиться JSON системной печати</string>
     <string name="system_pdf_format">Системная печать (PDF)</string>
     <string name="queue_open_usb">Подключить принтер</string>
     <string name="queue_clear_all">Очистить очередь и принтер</string>
     <string name="queue_clear_confirm">Остановить активную печать, удалить все задания и очистить буфер принтера? Уже принятый лист может выйти. Без USB очистку принтера подтвердить нельзя.</string>
     <string name="queue_clear_busy">Останавливаем отправку и проверяем очистку принтера…</string>
-    <string name="queue_clear_required">Очистка принтера не подтверждена. Подключите включённый принтер, выдайте USB-разрешение и нажмите «Очистить очередь и принтер».</string>
+    <string name="queue_clear_required">Подключите принтер, разрешите доступ USB и в очереди нажмите «Очистить только принтер». Задания сохранятся.</string>
     <string name="queue_transport_recovery">Принтер подключён, но ответ CAPT не получен или повреждён. Выключите принтер, отключите USB, загрузите бумагу, включите принтер и подключите USB снова. Повторите проверку очистки. История сохранена.</string>
     <string name="queue_paper_recovery_help">Принтер сообщил об отсутствии бумаги, но освобождение задания не подтверждено. Проверьте уже вышедшие листы, загрузите бумагу и при необходимости перезапустите принтер. Нажмите «Продолжить» только если следующий лист ещё не вышел. Приложение сначала проверит очистку и готовность; автоматического повтора нет.</string>
-    <string name="queue_clear_verified">Очистка принтера подтверждена. Можно отправлять новое задание.</string>
+    <string name="queue_clear_verified">Очистка принтера подтверждена.</string>
     <string name="queue_waiting_paper">Ожидает бумаги; продолжение вручную</string>
     <string name="queue_waiting_paper_system">Загрузите бумагу. Откройте очередь CAPT USB Print и нажмите «Продолжить».</string>
     <string name="queue_paper_help">Принтер сообщил об отсутствии бумаги. Загрузите бумагу и нажмите «Продолжить». Приложение проверит готовность и отправит только оставшиеся листы. Автоматического продолжения нет.</string>

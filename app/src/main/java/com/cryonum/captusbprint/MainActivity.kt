@@ -5,8 +5,6 @@ import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.ClipData
-import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbManager
@@ -26,7 +24,6 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.core.content.FileProvider
 import com.cryonum.captusbprint.BuildConfig
 import com.cryonum.captusbprint.core.DiagnosticJson
 import com.cryonum.captusbprint.core.CaptTestPagePreparation
@@ -154,7 +151,7 @@ class MainActivity : Activity() {
             startActivity(Intent(this, com.cryonum.captusbprint.queue.PrintQueueActivity::class.java))
         }
         // Keep the diagnostic export visibly bound to an explicit button press.
-        content.addView(button(getString(R.string.share_report)) { shareReport() }.apply {
+        content.addView(button(getString(R.string.support_report_share)) { SupportReportExport.share(this@MainActivity) }.apply {
             CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
         }, LinearLayout.LayoutParams(-1, -2))
         CaptUi.divider(content)
@@ -316,8 +313,10 @@ class MainActivity : Activity() {
         currentReport = snapshot.report + "\n" + UsbObservation.reportLine() +
             "\nUSB permission event in current session: " + PermissionEvents.outcome +
             "\nCurrent USB permission state is listed per device above.\n"
-        val knownCapt = snapshot.devices.firstOrNull { it.profile?.protocolFamily == "CAPT" }
+        val printers = snapshot.devices.filter { it.profile?.modelName == "Canon LBP2900" }
+        val knownCapt = printers.singleOrNull()
         connectionTitle.setText(when {
+            printers.size > 1 -> R.string.system_usb_multiple
             knownCapt?.permissionGranted == true -> R.string.ui_usb_ready
             knownCapt != null -> R.string.ui_usb_permission
             snapshot.devices.isEmpty() -> R.string.ui_usb_disconnected
@@ -325,10 +324,11 @@ class MainActivity : Activity() {
         })
         connectionTitle.setTextColor(CaptUi.color(this, if (snapshot.devices.isEmpty())
             R.color.ui_error else R.color.ui_ink))
-        status.text = if (knownCapt?.permissionGranted == true) {
-            getString(R.string.permission_granted)
-        } else {
-            PermissionEvents.outcome
+        status.text = when {
+            printers.size > 1 -> ""
+            knownCapt?.permissionGranted != true -> PermissionEvents.outcome
+            com.cryonum.captusbprint.queue.PrintQueueRuntime.isPaused() -> getString(R.string.queue_paused)
+            else -> getString(R.string.permission_granted)
         }
         saveDiagnosticSnapshot()
         devices.removeAllViews()
@@ -356,6 +356,11 @@ class MainActivity : Activity() {
             card.addView(text(getString(
                 if (row.permissionGranted) R.string.permission_granted else R.string.permission_not_requested
             )))
+            if (printers.size > 1 && row.profile?.modelName == "Canon LBP2900") {
+                // Do not offer a physical test on an ambiguous device.
+                devices.addView(card)
+                return@forEach
+            }
             if (!row.permissionGranted) {
                 card.addView(button(getString(R.string.permission_request)) {
                     requestUsbAccess(row)
@@ -511,6 +516,7 @@ class MainActivity : Activity() {
         testPrintCancelled.set(false)
         status.text = getString(R.string.test_page_started)
         val printGeneration = CaptPrinterStateStore.generation()
+        val attemptId = PrintAttempts.begin(this, "TEST_ONE_PAGE")
         worker.execute {
             val result = CaptTestPrintEngine.run(applicationContext, row.deviceKey,
                 { testPrintCancelled.get() || CaptPrinterStateStore.generation() != printGeneration }) { progress ->
@@ -518,17 +524,19 @@ class MainActivity : Activity() {
                     if (!isFinishing && !isDestroyed) status.text = progress
                 }
             }
+            PrintAttempts.record(applicationContext, attemptId, result.outcome.uppercase(), result.failureCode,
+                sessionId = result.protocolDiagnostics["sessionId"] as? String)
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
                 testPrintInProgress = false
                 val last = result.trace.lastOrNull().orEmpty()
                 val detail = "CAPT test print: ${result.outcome}; stage=${result.stage}; " +
                     "sentPrintDataBytes=${result.sentPrintDataBytes}; " +
                     "printerCompletedCounter=${result.printerConfirmedPages ?: "unavailable"}; $last"
                 currentReport += "\n" + detail + "\n"
-                recordEvent("PrintTestPage", result.outcome, result.summary,
+                val saved = recordEvent("PrintTestPage", result.outcome, result.summary,
                     result.lastStatusFrameHex,
                     mapOf<String, Any?>(
+                        "attemptId" to attemptId, "failureCode" to result.failureCode,
                         "stage" to result.stage,
                         "sentPrintDataBytes" to result.sentPrintDataBytes,
                         "compressedSha256" to result.compressedSha256,
@@ -536,6 +544,11 @@ class MainActivity : Activity() {
                         "protocolDiagnostics" to result.protocolDiagnostics, "trace" to result.trace,
                         "automaticRetry" to false
                     ), detail)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!saved) {
+                    status.text = result.summary + "\n" + getString(R.string.printer_diagnostics_save_failed)
+                    return@runOnUiThread
+                }
                 status.text = result.summary
                 Toast.makeText(this, result.summary, Toast.LENGTH_LONG).show()
             }
@@ -560,6 +573,7 @@ class MainActivity : Activity() {
         testPrintCancelled.set(false)
         status.text = getString(R.string.two_page_started)
         val printGeneration = CaptPrinterStateStore.generation()
+        val attemptId = PrintAttempts.begin(this, "TEST_TWO_PAGES")
         worker.execute {
             val result = CaptTwoPagePrintEngine.run(applicationContext, row.deviceKey,
                 { testPrintCancelled.get() || CaptPrinterStateStore.generation() != printGeneration }) { message ->
@@ -567,17 +581,19 @@ class MainActivity : Activity() {
                     if (!isFinishing && !isDestroyed) status.text = message
                 }
             }
+            PrintAttempts.record(applicationContext, attemptId, result.outcome.uppercase(), result.failureCode,
+                sessionId = result.protocolDiagnostics["sessionId"] as? String)
             runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
                 testPrintInProgress = false
                 val detail = "CAPT two-page experiment: ${result.outcome}; stage=${result.stage}; " +
                     "sentPrintDataBytes=${result.sentPrintDataBytes}; " +
                     "confirmedPages=${result.printerConfirmedPages ?: "unavailable"}; " +
                     result.trace.lastOrNull().orEmpty()
                 currentReport += "\n" + detail + "\n"
-                recordEvent("PrintTwoTestPages", result.outcome, result.summary,
+                val saved = recordEvent("PrintTwoTestPages", result.outcome, result.summary,
                     result.lastStatusFrameHex,
                     mapOf<String, Any?>(
+                        "attemptId" to attemptId, "failureCode" to result.failureCode,
                         "stage" to result.stage,
                         "requestedPages" to 2,
                         "oneReservedCaptJob" to true,
@@ -587,6 +603,11 @@ class MainActivity : Activity() {
                         "protocolDiagnostics" to result.protocolDiagnostics, "trace" to result.trace,
                         "automaticRetry" to false
                     ), detail)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (!saved) {
+                    status.text = result.summary + "\n" + getString(R.string.printer_diagnostics_save_failed)
+                    return@runOnUiThread
+                }
                 status.text = result.summary
                 Toast.makeText(this, result.summary, Toast.LENGTH_LONG).show()
             }
@@ -680,35 +701,5 @@ class MainActivity : Activity() {
         diagnosticEvents.addAll(diagnosticHistory.loadEvents())
     }
 
-    private fun shareReport() {
-        try {
-            val directory = File(cacheDir, "reports").apply { mkdirs() }
-            val file = File.createTempFile("capt-diagnostic-", ".json", directory)
-            file.writeText(jsonReport(), Charsets.UTF_8)
-            directory.listFiles()?.sortedByDescending { it.lastModified() }
-                ?.drop(24)?.forEach { it.delete() }
-            val uri = FileProvider.getUriForFile(
-                this, "${BuildConfig.APPLICATION_ID}.reportprovider", file
-            )
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newUri(contentResolver, file.name, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            val telegram = Intent(send).apply { setPackage("org.telegram.messenger") }
-            if (telegram.resolveActivity(packageManager) != null) {
-                try {
-                    startActivity(telegram)
-                } catch (_: ActivityNotFoundException) {
-                    startActivity(Intent.createChooser(send, getString(R.string.share_title)))
-                }
-            } else {
-                startActivity(Intent.createChooser(send, getString(R.string.share_title)))
-            }
-        } catch (error: Exception) {
-            Toast.makeText(this, getString(R.string.export_failed,
-                error.javaClass.simpleName), Toast.LENGTH_LONG).show()
-        }
-    }
+
 }

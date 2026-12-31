@@ -16,7 +16,8 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val submissionId: String? = null, val documentName: String? = null,
     val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
     val recoveryChildId: Long? = null, val recoveredFromId: Long? = null,
-    val historyRetained: Boolean = false, val reprintOfId: Long? = null) {
+    val historyRetained: Boolean = false, val reprintOfId: Long? = null,
+    val outcomeReviewed: Boolean = false) {
     // Persisted origin, independent of the volatile framework handle or Work.
     val isSystemPrint: Boolean get() = format == "SYSTEM_PDF"
 }
@@ -109,7 +110,7 @@ internal class DocumentQueue {
         check(!old.phase.terminal)
         val allowed = when (old.phase) {
             QueuePhase.QUEUED -> setOf(QueuePhase.PREPARING, QueuePhase.CANCELLED, QueuePhase.ERROR)
-            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
+            QueuePhase.PREPARING -> setOf(QueuePhase.WAITING_PAPER, QueuePhase.WAITING_PRINTER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.WAITING_PRINTER -> setOf(QueuePhase.TRANSMITTING, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.TRANSMITTING -> setOf(QueuePhase.WAITING_CONFIRMATION, QueuePhase.WAITING_PAPER, QueuePhase.CANCELLED, QueuePhase.ERROR, QueuePhase.OUTCOME_UNKNOWN)
             QueuePhase.WAITING_CONFIRMATION -> setOf(QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION,
@@ -118,10 +119,13 @@ internal class DocumentQueue {
             else -> emptySet()
         }
         check(phase in allowed) { "Invalid queue transition" }
+        if (phase == QueuePhase.WAITING_PAPER && old.phase == QueuePhase.PREPARING) {
+            check(failure == PAPER_PREFLIGHT && old.confirmed < old.sheets && !old.cancelRequested)
+        }
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
-            usbStarted = old.usbStarted || usbStarted == true, failure = failure,
+            usbStarted = old.usbStarted || usbStarted == true, failure = failure, outcomeReviewed = false,
             preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
             totalEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.totalEtaSeconds)
         records[at] = next
@@ -204,11 +208,19 @@ internal class DocumentQueue {
         if (old.phase in setOf(QueuePhase.QUEUED, QueuePhase.WAITING_PAPER)) update(id, QueuePhase.CANCELLED)
         else records[at] = old.copy(cancelRequested = true, preparationEtaSeconds = null, totalEtaSeconds = null)
     }
-    @Synchronized fun resumeAfterInspection(turned: Boolean = false) {
+    @Synchronized fun unreviewed(): Set<Long> =
+        records.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed }.map { it.id }.toSet()
+
+    @Synchronized fun resumeAfterInspection(turned: Boolean = false, reviewed: Set<Long> = emptySet()) {
         check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER })
         val turning = records.indices.filter { records[it].phase == QueuePhase.QUEUED && records[it].duplexAwaitingTurn }
         check(turning.isEmpty() || turned) { "PAPER_TURN_REQUIRED" }
         turning.forEach { records[it] = records[it].copy(duplexAwaitingTurn = false) }
+        records.indices.forEach { index ->
+            val row = records[index]
+            if (row.id in reviewed && row.phase == QueuePhase.OUTCOME_UNKNOWN)
+                records[index] = row.copy(outcomeReviewed = true)
+        }
         paused = false
     }
     @Synchronized fun pauseForPrinter() { paused = true }
@@ -251,10 +263,10 @@ internal class DocumentQueue {
                 (record.phase == QueuePhase.QUEUED && record.ready && record.id in publishedQueued)) record.copy(
                     preparationEtaSeconds = null, totalEtaSeconds = null) else record.copy(
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
-                failure = "PROCESS_INTERRUPTED", preparationEtaSeconds = null, totalEtaSeconds = null))
+                failure = "PROCESS_INTERRUPTED", outcomeReviewed = false, preparationEtaSeconds = null, totalEtaSeconds = null))
         }
         paused = wasPaused || publishedQueued.isNotEmpty() ||
-            records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN || it.phase == QueuePhase.WAITING_PAPER }
+            records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER }
     }
 }
 
@@ -298,10 +310,10 @@ internal fun samePrintIntent(digest: String, plan: com.cryonum.captusbprint.core
     digest == otherDigest && plan == otherPlan
 
 /** Pin a USB device address for this drain attempt; a new address requires explicit recovery. */
-internal class QueueConnectionGuard {
-    private var first: String? = null
-    fun observe(key: String): String {
-        check(first == null || first == key) { "USB_DEVICE_CHANGED" }
+internal class QueueConnectionGuard(expected: String? = null, private val epoch: Long = 0L) {
+    private var first: String? = expected
+    fun observe(key: String, currentEpoch: Long = 0L): String {
+        check(epoch == currentEpoch && (first == null || first == key)) { "USB_DEVICE_CHANGED" }
         first = key
         return key
     }
@@ -407,3 +419,28 @@ internal fun paperEvent(row: QueueRecord, observed: Boolean): PaperEvent? = when
 internal fun canOfferPauseNotification(rows: List<QueueRecord>, paused: Boolean): Boolean =
     paused && rows.any { it.phase == QueuePhase.QUEUED && it.ready } &&
         rows.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }
+
+
+/** No side effects have started in the current segment. A prior batch may be complete. */
+internal const val PAPER_PREFLIGHT = "PAPER_OUT_PREFLIGHT"
+
+/** Captured once, before the async service hand-off. Late cancellation must win. */
+internal data class RecoveryTicket(val id: Long, val generation: Long) {
+    fun checkCurrent(parent: Long, current: Long) {
+        if (parent != id || generation != current) throw java.util.concurrent.CancellationException()
+    }
+}
+
+
+internal fun QueuePhase.isActivePrint(): Boolean = when (this) {
+    QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER, QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION -> true
+    else -> false
+}
+
+/** The row buttons capture only id while printing; transitions that change
+ * available controls or ownership always rebuild the affected screen state. */
+internal fun progressOnly(before: QueueRecord, after: QueueRecord): Boolean =
+    before.phase.isActivePrint() && after.phase.isActivePrint() &&
+        before.id == after.id && before.cancelRequested == after.cancelRequested &&
+        before.sheets == after.sheets && before.format == after.format &&
+        before.manualDuplex == after.manualDuplex && before.documentName == after.documentName

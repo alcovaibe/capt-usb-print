@@ -53,7 +53,7 @@ object CaptStatusProbe {
         context: Context,
         deviceKey: String,
         commandToSend: Int
-    ): CaptStatusProbeResult = CaptUsbOwnership.withExclusive {
+    ): CaptStatusProbeResult = com.cryonum.captusbprint.queue.PrintQueueRuntime.acquireAuxiliaryUsb().use {
         withSession(context, deviceKey) { query -> query(commandToSend) }
     }
 
