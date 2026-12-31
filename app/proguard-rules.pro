@@ -9,3 +9,8 @@
 -keep,allowoptimization class com.cryonum.captusbprint.office.LibreOfficeWorkerBackend {
     public <init>();
 }
+
+# ComponentActivity creates this retained document owner via its default ViewModel factory.
+-keepclassmembers class com.cryonum.captusbprint.SelectedDocument {
+    public <init>();
+}

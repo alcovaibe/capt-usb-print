@@ -19,4 +19,5 @@
     <string name="reserve_retry">Повторить с первой неотправленной стороны</string>
     <string name="reserve_retry_detail">Растр этой стороны не отправлялся. Перед новой попыткой приложение проверит принтер.</string>
     <string name="source_missing">Сохранённый PDF недоступен. Выберите исходный файл заново и проверьте диапазон.</string>
+    <string name="stack_pair">PDF %1$d → %2$d</string>
 </resources>

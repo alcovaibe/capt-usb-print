@@ -99,9 +99,10 @@ class DocumentActivity : ComponentActivity() {
     private val refreshFirst = Runnable {
         val source = session ?: return@Runnable
         if (isFinishing || isDestroyed || copying) return@Runnable
-        val first = runCatching { firstOutput(plan(source)) }.getOrNull()
+        val requested = runCatching { plan(source) }.getOrNull()
+        val first = requested?.let(::firstOutput)
         if (first != null) requestPreview(first)
-        else preview.showError(getString(R.string.document_plan_invalid))
+        else preview.showError(getString(if (requested == null) R.string.document_plan_invalid else R.string.document_blank_all))
     }
     private lateinit var pick: Button
     private lateinit var pickMultiple: Button
@@ -349,6 +350,7 @@ class DocumentActivity : ComponentActivity() {
         }
         listOf(pageRange, startPage, copies, scaleValue).forEach { it.addTextChangedListener(selectionWatcher) }
         reverse.setOnCheckedChangeListener { _, _ -> refreshSheets() }
+        skipBlank.setOnCheckedChangeListener { _, _ -> refreshSheets() }
         manualDuplex.setOnCheckedChangeListener { _, checked -> if (checked) skipBlank.isChecked = false; refreshSheets() }
         parity.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refreshSheets()
@@ -1072,6 +1074,7 @@ class DocumentActivity : ComponentActivity() {
             total.text = when {
                 copying -> getString(R.string.document_enqueuing)
                 p == null -> getString(R.string.document_plan_invalid)
+                firstOutput(p) == null -> getString(R.string.document_blank_all)
                 !previewReady -> getString(R.string.preview_loading)
                 else -> resources.getQuantityString(R.plurals.rd_sheets, sheets, sheets) + " · " + copyLabel
             }

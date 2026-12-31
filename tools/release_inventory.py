@@ -1,6 +1,7 @@
 """Cross-check release inputs and packaged bytes, including AGP's symbol stripping."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -21,19 +22,41 @@ def entry_sha(apk, name):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def release_inputs(directory):
+def dependency_licenses(path, cache):
+    # For example, listenablefuture declares its license in guava-parent.
+    # Gradle resolved the parent already. Do not fetch a different POM over the network.
+    inherited = []
+    for _ in range(8):
+        pom = ET.parse(path)
+        licenses = [item.text.strip() for item in pom.findall("./{*}licenses/{*}license/{*}name")
+                    if item.text and item.text.strip()]
+        if licenses:
+            return licenses, inherited
+        parts = [pom.findtext("./{*}parent/{*}" + key, "").strip()
+                 for key in ("groupId", "artifactId", "version")]
+        if not all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._+-]*", part) for part in parts):
+            break
+        matches = list(cache.joinpath(*parts).glob(f"*/{parts[1]}-{parts[2]}.pom"))
+        if len(matches) != 1:
+            break
+        path = matches[0]
+        inherited.append({"module": ":".join(parts), "sha256": sha(path)})
+    raise ValueError(f"Review missing or ambiguous license in POM for {path.name}")
+
+
+def release_inputs(directory, cache=None):
+    if cache is None:
+        home = Path(os.getenv("GRADLE_USER_HOME") or Path.home() / ".gradle")
+        cache = home / "caches/modules-2/files-2.1"
     result = []
     for row in (directory / "index.tsv").read_text().splitlines():
         module, file, digest, metadata = row.split("\t")
-        if not re.fullmatch("[0-9a-f]{64}", digest) or metadata != module.replace(":", "_") + ".pom":
+        if (not re.fullmatch(r"[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+", module)
+                or not re.fullmatch("[0-9a-f]{64}", digest) or metadata != module.replace(":", "_") + ".pom"):
             raise ValueError(f"Invalid release dependency {module}")
-        pom = ET.parse(directory / metadata)
-        licenses = [item.text.strip() for item in pom.findall("./{*}licenses/{*}license/{*}name")
-                    if item.text and item.text.strip()]
-        if not licenses:
-            raise ValueError(f"Review missing license in POM for {module}")
+        licenses, parents = dependency_licenses(directory / metadata, cache)
         result.append({"module": module, "file": file, "sha256": digest, "licenses": licenses,
-                       "pomSha256": sha(directory / metadata)})
+                       "pomSha256": sha(directory / metadata), "licenseParents": parents})
     if not result:
         raise ValueError("Missing release classpath")
     return result

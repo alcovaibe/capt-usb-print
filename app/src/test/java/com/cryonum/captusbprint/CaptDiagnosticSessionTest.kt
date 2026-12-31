@@ -177,4 +177,25 @@ class CaptDiagnosticSessionTest {
         assertEquals("UNKNOWN", result.report["assessment"])
     }
 
+
+    @Test fun explicitLbp2900SnapshotIncludesOneInputObservationEvenAtIdleWithoutClaimingPaperPresence() {
+        for (hint in listOf(false, true)) {
+            val session = CaptDiagnosticSession("paper", { "time" }, { 0 }, {}, { false }, emptyMap())
+            val commands = mutableListOf<CaptDiagnosticCommand>()
+            val result = session.collect(readPaperEvidence = true) { block ->
+                block { command ->
+                    commands += command
+                    if (command == CaptDiagnosticCommand.GetInputStatus)
+                        reply(command).copy(decoded = mapOf("lbp2900InputHint" to hint))
+                    else reply(command)
+                }
+            }
+            assertEquals(listOf(CaptDiagnosticCommand.GetBasicStatus, CaptDiagnosticCommand.GetExtendedStatus,
+                CaptDiagnosticCommand.GetInputStatus, CaptDiagnosticCommand.GetPrinterInfo), commands)
+            assertEquals(if (hint) "NO_KNOWN_BLOCKERS" else "UNKNOWN", result.report["assessment"])
+            assertEquals(false, result.report["readinessGuarantee"])
+            assertEquals(false, result.report["printDataSent"])
+            assertEquals(false, result.report["recoveryCommandsSent"])
+        }
+    }
 }

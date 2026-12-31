@@ -7,6 +7,7 @@ internal fun queueFailure(error: Throwable): OfficeFailure {
     if (error is CancellationException) return OfficeFailure.CANCELLED
     if (error is IllegalStateException) when (error.message) {
         "Queue full", "QUEUE_FULL" -> return OfficeFailure.QUEUE_FULL
+        "QUEUE_HISTORY_FULL" -> return OfficeFailure.QUEUE_HISTORY_FULL
         "QUEUE_STORAGE_LIMIT" -> return OfficeFailure.QUEUE_STORAGE_LIMIT
         "DUPLICATE_PRINT_INTENT", "DUPLICATE_SUBMISSION" -> return OfficeFailure.QUEUE_DUPLICATE
         "INTAKE_INTERRUPTED" -> return OfficeFailure.CANCELLED

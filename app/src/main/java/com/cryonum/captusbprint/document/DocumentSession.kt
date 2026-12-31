@@ -77,7 +77,7 @@ class DocumentSession internal constructor(
         check(!closed)
         if (overview.format != DocumentFormat.PDF)
             return listOf(PageOrientationChoice.AUTO.resolve(overview.width, overview.height))
-        val renderer = IsolatedPdf.open(source)
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         return renderer.use { pdf ->
             check(pdf.pageCount == overview.pageCount)
             (0 until pdf.pageCount).map { index ->
@@ -198,7 +198,7 @@ class DocumentSession internal constructor(
         require(preparedPdfLayout == null) { "Prepared PDF cannot use the legacy FIT pilot" }
         require(overview.format == DocumentFormat.PDF) { "Only PDF is supported by this offline band prototype" }
         require(pageIndex in 0 until overview.pageCount && (rotation == 0 || rotation == 90))
-        val renderer = IsolatedPdf.open(source)
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         renderer.use { pdf ->
             pdf.openPage(pageIndex).use { page ->
                 val placement = A4PageGeometry.fit(page.width, page.height,
@@ -333,7 +333,7 @@ class DocumentSession internal constructor(
             } finally { bitmap.recycle() }
         }
         if (overview.format == DocumentFormat.PDF) {
-            val renderer = IsolatedPdf.open(source)
+            val renderer = IsolatedPdf.open(source, cancelled = cancelled)
             renderer.use { pdf -> pdf.openPage(pageIndex).use { page ->
                 emit(page.width, page.height) { bitmap, clip, matrix ->
                     page.render(bitmap, clip, matrix, print = true, observeRss = observePdfRss)
@@ -399,7 +399,7 @@ class DocumentSession internal constructor(
         val printable = A4PageGeometry.printableBox(Orientation.PORTRAIT, margins)
         val width = CaptTestPage.WIDTH
         val height = CaptTestPage.HEIGHT
-        val renderer = IsolatedPdf.open(source)
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         renderer.use { pdf ->
             val tile = Bitmap.createBitmap(width, tileRows, Bitmap.Config.ARGB_8888)
             val pixels = IntArray(width * 64)

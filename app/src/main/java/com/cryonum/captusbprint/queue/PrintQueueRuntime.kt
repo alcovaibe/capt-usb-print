@@ -38,7 +38,8 @@ internal object PrintQueueRuntime {
     private const val MAX_DISK_BYTES = 256L * 1024 * 1024
     private const val HEADROOM = 8L * 1024 * 1024
     private val ids = AtomicLong(System.currentTimeMillis())
-    private val queue = DocumentQueue { id -> id in sources || fileLeases.held(id) }
+    private val unavailableSources = mutableSetOf<Long>()
+    private val queue = DocumentQueue { id -> id in sources || id in unavailableSources || fileLeases.held(id) }
     private var reportWarning = false
     private var systemIntakeWaiting = false
     @Synchronized fun systemIntakePending(pending: Boolean) { systemIntakeWaiting = pending }
@@ -192,15 +193,22 @@ internal object PrintQueueRuntime {
         }
         // A retained terminal PDF is never runnable: only a new explicit operator
         // recovery action may create a suffix job after verified maintenance.
-        queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets && it.recoveryChildId == null }
-            .sortedByDescending { it.id }.filter {
-                hasManifest(File(root(), it.id.toString()))
+        queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets &&
+            it.format in setOf("PDF", "SYSTEM_PDF") && it.recoveryChildId == null }
+            .sortedByDescending { it.completedAtMillis ?: it.id }.filter {
+                File(File(root(), it.id.toString()), "source.bin").isFile
             }.take(4).forEach { record ->
                 runCatching { readManualRecovery(record) }.onSuccess { work ->
                     val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
                     if (allocations.values.sum() + bytes <= MAX_DISK_BYTES) {
                         sources[record.id] = work; allocations[record.id] = bytes
                     }
+                }
+                // Failed validation is not authorization to erase a possibly unique copy.
+                if (record.id !in sources) {
+                    unavailableSources.add(record.id)
+                    allocations[record.id] = File(root(), record.id.toString()).walkTopDown()
+                        .filter { it.isFile }.sumOf { it.length() }
                 }
             }
         // A successful job's retained PDF is a local history artifact, never runnable.
@@ -244,9 +252,6 @@ internal object PrintQueueRuntime {
             }
         }
     }
-
-    private fun hasManifest(directory: File) = File(directory, "manual-recovery.json").isFile ||
-        File(directory, "manual-recovery.json.bak").isFile
 
     private fun manualFile(work: Work) = File(work.directory, "manual-recovery.json")
 
@@ -336,9 +341,9 @@ internal object PrintQueueRuntime {
         }
         work.prepared = null
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-        sources.filter { (other, item) -> manualFile(item).isFile &&
-            queue.snapshot().any { it.id == other && it.phase.terminal && it.confirmed < it.sheets } }.keys
-            .sortedDescending().drop(4).forEach { cleanup(it) }
+        queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets &&
+            (it.id in unavailableSources || it.id in sources && it.format in setOf("PDF", "SYSTEM_PDF")) }
+            .sortedByDescending { it.completedAtMillis ?: it.id }.drop(4).forEach { cleanup(it.id) }
         main.post { listeners.forEach { it() } }
         return true
     }
@@ -867,7 +872,7 @@ internal object PrintQueueRuntime {
     }
     /** Reconcile only unowned paths. Live intake/worker paths cannot be scavenged. */
     private fun sweepOrphans() {
-        val owned = sources.keys + intakes + fileLeases.ids()
+        val owned = sources.keys + unavailableSources + intakes + fileLeases.ids()
         orphanBytes = 0
         root().listFiles()?.filter { it.name.toLongOrNull() !in owned }?.forEach { directory ->
             val id = directory.name.toLongOrNull()
@@ -1096,8 +1101,9 @@ internal object PrintQueueRuntime {
     }
     @Synchronized fun clearHistoryOnly() {
         check(!maintenanceBusy)
-        val removable = queue.snapshot().filter { it.phase.terminal && !canRecover(it.id) && !fileLeases.held(it.id) }
-        val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) }.map { it.id }.toSet()
+        val retain = queue.snapshot().filter { canRecover(it.id) || fileLeases.held(it.id) ||
+            it.id in unavailableSources }.map { it.id }.toSet()
+        val removable = queue.snapshot().filter { it.phase.terminal && it.id !in retain }
         queue.clearHistory(retain)
         persist()
         removable.forEach { cleanup(it.id); reportFile(it.id).delete(); QueueSessionJournal.remove(app,it.id) }
@@ -1210,7 +1216,13 @@ internal object PrintQueueRuntime {
                 val phase = queue.snapshot().firstOrNull { it.id == id }?.phase
                 if ((!validated && phase == QueuePhase.WAITING_PAPER) || phase == QueuePhase.QUEUED) {
                     queue.update(id, QueuePhase.ERROR, failure = maintenanceFailure)
-                    cleanup(id); persist()
+                    queue.pauseForPrinter()
+                    if (validated) {
+                        // Keep the import manifest when re-arming the resumed job failed.
+                        maintenanceFailure = "QUEUE_PERSIST_FAILED"
+                        queue.persistenceFailed(id)
+                    } else cleanup(id)
+                    runCatching { persist() }
                 }
             }
         } finally {
@@ -1239,7 +1251,7 @@ internal object PrintQueueRuntime {
     @Synchronized private fun cancelled(id: Long) = queue.snapshot().firstOrNull { it.id == id }?.let { it.cancelRequested || it.phase.terminal } ?: true
     @Synchronized private fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
         val record = queue.preparation(id, prepared, total)
-        persist()
+        persistCheckpoint(id)
         return record
     }
     @Synchronized private fun estimate(id: Long, preparation: Long?, total: Long?): QueueRecord {
@@ -1251,7 +1263,7 @@ internal object PrintQueueRuntime {
         if (cancelled(id)) throw CancellationException()
         if (paperTurn) queue.pauseForPrinter()
         val record = if (queue.paused) queue.parkSegment(id, confirmed, paperTurn) else queue.nextSegment(id, confirmed)
-        persist()
+        persistCheckpoint(id)
         if (record.phase == QueuePhase.QUEUED) main.post { runCatching {
             if (canNotifyPaused()) QueueEventNotifications.paused(app)
         } }
@@ -1272,6 +1284,17 @@ internal object PrintQueueRuntime {
         work.prepared = emptyMap()
     }
 
+    @Synchronized private fun persistCheckpoint(id: Long) {
+        try {
+            persist()
+        } catch (error: Exception) {
+            queue.persistenceFailed(id)
+            runCatching { persist() }
+            main.post { listeners.forEach { it() } }
+            throw IllegalStateException("QUEUE_PERSIST_FAILED", error)
+        }
+    }
+
     @Synchronized private fun change(id: Long, phase: QueuePhase, confirmed: Int? = null,
         usbStarted: Boolean? = null, failure: String? = null, paperObserved: Boolean = false) {
         val previous = queue.snapshot().single { it.id == id }.phase
@@ -1281,14 +1304,7 @@ internal object PrintQueueRuntime {
             "CAPT_WRITE_UNCERTAIN", "CAPT_RESERVE_REJECTED", "CAPT_INPUT_STATUS_TIMEOUT",
             "CAPT_STATUS_CONFLICT", "LOOKAHEAD_TIMEOUT", "QUEUE_PERSIST_FAILED"))
             queue.pauseForPrinter()
-        try {
-            persist()
-        } catch (error: Exception) {
-            queue.persistenceFailed(id)
-            runCatching { persist() }
-            main.post { listeners.forEach { it() } }
-            throw IllegalStateException("QUEUE_PERSIST_FAILED", error)
-        }
+        persistCheckpoint(id)
         if (previous != phase) {
             val row = queue.snapshot().single { it.id == id }
             main.post { runCatching {
@@ -1300,6 +1316,11 @@ internal object PrintQueueRuntime {
     }
     @Synchronized private fun cleanup(id: Long) {
         if (!fileLeases.requestDelete(id)) return
+        if (unavailableSources.remove(id)) {
+            val directory = File(root(), id.toString())
+            if (!directory.deleteRecursively()) orphanBytes += allocations[id] ?: 0L
+            allocations.remove(id)
+        }
         sources.remove(id)?.let {
             runCatching { it.source?.close() }
             if (!it.directory.deleteRecursively())
@@ -1359,8 +1380,9 @@ internal object PrintQueueRuntime {
             fileLeases.release(record.id)
             queue.update(record.id, QueuePhase.ERROR, failure = "QUEUE_PERSIST_FAILED")
             queue.pauseForPrinter()
-            runCatching { retainManualRecovery(record.id, work) }
-            throw error
+            if (!runCatching { retainManualRecovery(record.id, work) }.getOrDefault(true)) cleanup(record.id)
+            main.post { listeners.forEach { it() } }
+            return null
         }
     }
 

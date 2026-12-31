@@ -43,7 +43,14 @@ class CaptDiagnosticSession(
     private var assessment = "UNKNOWN"
     private var infoUsable: Boolean? = null
 
-    fun collect(withConnection: (block: ((CaptDiagnosticCommand) -> CaptDiagnosticReply) -> Unit) -> Unit): CaptDiagnosticResult {
+    fun collect(withConnection: (block: ((CaptDiagnosticCommand) -> CaptDiagnosticReply) -> Unit) -> Unit): CaptDiagnosticResult =
+        collect(false, withConnection)
+
+    /** Explicit foreground LBP2900 diagnostics can pair a first Extended sample with
+     * an Input observation even when the device did not request an Input refresh. */
+    fun collect(readPaperEvidence: Boolean,
+                withConnection: (block: ((CaptDiagnosticCommand) -> CaptDiagnosticReply) -> Unit) -> Unit): CaptDiagnosticResult {
+        var inputHint: Boolean? = null
         try {
             if (!canContinue()) throw CaptDiagnosticException("Проверка отменена до открытия USB.")
             withConnection { query ->
@@ -54,14 +61,20 @@ class CaptDiagnosticSession(
                     val e = extended?.decoded
                     val inputNeeded = ((number(b, "secondaryByte") ?: 0) or
                         (number(e, "secondaryByte") ?: 0)) and 2 != 0
+                    val pairedSample = readPaperEvidence && sample == 1 && b != null && e != null
+                    if (inputNeeded || pairedSample) {
+                        val input = execute(CaptDiagnosticCommand.GetInputStatus, sample, query)
+                        inputHint = input?.decoded?.get("lbp2900InputHint") as? Boolean
+                    } else skipped(CaptDiagnosticCommand.GetInputStatus, sample,
+                        stopped ?: if (b == null || e == null) "STATUS_UNAVAILABLE" else "NOT_REQUESTED_BY_PRINTER")
                     assessment = assess(b, e, inputNeeded)
+                    if (readPaperEvidence && inputHint != true && assessment == "NO_KNOWN_BLOCKERS")
+                        assessment = "UNKNOWN"
                     observations += linkedMapOf("sample" to sample, "timeUtc" to utcNow(),
                         "assessment" to assessment, "basicStatusByte" to number(b, "statusByte"),
                         "extendedBasicStatusByte" to number(e, "basicStatusByte"),
-                        "inputStatusRequested" to inputNeeded)
-                    if (inputNeeded) execute(CaptDiagnosticCommand.GetInputStatus, sample, query)
-                    else skipped(CaptDiagnosticCommand.GetInputStatus, sample,
-                        stopped ?: if (b == null || e == null) "STATUS_UNAVAILABLE" else "NOT_REQUESTED_BY_PRINTER")
+                        "inputStatusRequested" to inputNeeded, "pairedInputSample" to pairedSample,
+                        "lbp2900InputHint" to if (inputNeeded || pairedSample) inputHint else null)
                     if (stopped != null || basic == null || extended == null ||
                         !needsAnotherSample(b, e, inputNeeded) ||
                         sample == MAX_SAMPLES) break

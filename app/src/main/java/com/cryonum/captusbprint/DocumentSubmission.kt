@@ -54,9 +54,9 @@ internal class DocumentSubmission(private val activity: Activity, origin: String
     fun queueAvailable(status: TextView): Boolean {
         if (!PrintQueueRuntime.isPaused()) return true
         val (code, resource) = when (PrintQueueRuntime.maintenanceState()) {
-                "CLEAR_REJECTED" -> "CAPT_COMMAND_REJECTED" to R.string.clear_rejected
-                "WRITE_UNCERTAIN" -> "CAPT_WRITE_UNCERTAIN" to R.string.write_uncertain
-                "REQUIRED" -> "PRINTER_CLEAR_REQUIRED" to R.string.queue_clear_required
+            "CLEAR_REJECTED" -> "CAPT_COMMAND_REJECTED" to R.string.clear_rejected
+            "WRITE_UNCERTAIN" -> "CAPT_WRITE_UNCERTAIN" to R.string.write_uncertain
+            "REQUIRED" -> "PRINTER_CLEAR_REQUIRED" to R.string.queue_clear_required
             "TEST_BUSY" -> "USB_BUSY" to R.string.queue_test_busy
             "QUEUE_PERSIST_FAILED" -> "QUEUE_PERSIST_FAILED" to R.string.queue_failure_history_preserve
             "BUSY" -> "MAINTENANCE_BUSY" to R.string.queue_clear_busy

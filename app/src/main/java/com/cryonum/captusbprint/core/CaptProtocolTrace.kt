@@ -161,6 +161,7 @@ class CaptProtocolTrace(
 
     fun transfer(direction: String, command: Int, offset: Int, requested: Int, actual: Int,
                  bytes: ByteArray? = null) {
+        if (!recordEvents) return
         event("USB_TRANSFER", linkedMapOf<String, Any?>(
             "direction" to direction, "command" to command, "offset" to offset,
             "requestedBytes" to requested, "transferReturnCode" to actual
@@ -175,6 +176,7 @@ class CaptProtocolTrace(
 
     /** Record the actual reply BEFORE validation so a rejected ACK remains available. */
     internal fun rawReply(command: Int, raw: ByteArray, payload: ByteArray = byteArrayOf()) {
+        if (!recordEvents) return
         event("REPLY", linkedMapOf<String, Any?>("command" to command,
             "rawFrameHex" to hex(raw.take(MAX_RAW_BYTES).toByteArray()),
             "totalBytes" to raw.size, "rawTruncated" to (raw.size > MAX_RAW_BYTES)).apply {

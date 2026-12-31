@@ -70,7 +70,7 @@ object DocumentInspector {
             val format = DocumentSignature.detect(header.copyOf(maxOf(0, read)))
                 ?: throw PrivateDocumentImport.Failure(PrivateDocumentImport.Reason.UNSUPPORTED)
             val overview = when (format) {
-                DocumentFormat.PDF -> inspectPdf(temp, total)
+                DocumentFormat.PDF -> inspectPdf(temp, total, cancelled)
                 DocumentFormat.JPEG, DocumentFormat.PNG -> inspectImage(temp, format, total)
             }
             checkCancelled()
@@ -81,8 +81,8 @@ object DocumentInspector {
         }
     }
 
-    internal fun inspectPdf(file: File, bytes: Long): DocumentOverview {
-        val renderer = IsolatedPdf.open(file)
+    internal fun inspectPdf(file: File, bytes: Long, cancelled: () -> Boolean = { false }): DocumentOverview {
+        val renderer = IsolatedPdf.open(file, cancelled = cancelled)
         return renderer.use { pdf ->
             require(pdf.pageCount in 1..1000) { "Invalid or unsupported PDF page count" }
             pdf.openPage(0).use { page ->
@@ -114,7 +114,7 @@ object DocumentInspector {
             { checkpoint(); cancelled() }, { StatFs(directory.absolutePath).availableBytes })
         var complete = false
         try {
-            val renderer = IsolatedPdf.open(temp)
+            val renderer = IsolatedPdf.open(temp, cancelled = cancelled)
             val sizes = renderer.use { pdf ->
                 require(pdf.pageCount in 1..1000) { "PREPARED_PDF_PAGE_LIMIT" }
                 (0 until pdf.pageCount).map { index ->

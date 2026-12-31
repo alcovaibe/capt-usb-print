@@ -7,10 +7,12 @@ package com.cryonum.captusbprint.core
 internal object Lbp2900Status {
     enum class Paper { VERIFIED, UNCONFIRMED, OUT }
 
+    fun inputHint(input: ByteArray?): Boolean = input != null && input.size >= 3 &&
+        input[0].toInt() == 0 && (input[2].toInt() and 0x40) != 0
+
     fun paper(input: ByteArray?, status: CaptExtendedStatus): Paper = when {
         CaptPrinterRecovery.isPaperOut(status) -> Paper.OUT
-        input == null || input.size < 3 || input[0].toInt() != 0 ||
-            (input[2].toInt() and 0x40) == 0 -> Paper.UNCONFIRMED
+        !inputHint(input) -> Paper.UNCONFIRMED
         status.paperAvailabilityByte != 0x80 || status.engineFlags != 0 ||
             status.engineCommunicationByte != 0 || (status.secondaryByte and 2) != 0 ||
             (status.basicStatusByte and 0x8e) != 0 || (status.auxiliaryByte and 6) != 0 -> Paper.UNCONFIRMED

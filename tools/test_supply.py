@@ -40,13 +40,39 @@ class SupplyTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_action_refs({"jobs": {"check": {"steps": [{"uses": reference}]}}})
 
+    def test_only_main_publications_have_write_scope(self):
+        for workflow in (ROOT / ".github/workflows").glob("*.yml"):
+            data = yaml.safe_load(workflow.read_text())
+            self.assertEqual(data["permissions"]["contents"], "read")
+            for name, job in data["jobs"].items():
+                permissions = job.get("permissions", data["permissions"])
+                if permissions["contents"] == "write":
+                    self.assertIn(workflow.name, {"android.yml", "update-feed.yml"})
+                    self.assertEqual(name, "publish")
+                    self.assertIn("refs/heads/main", job["if"])
+                    self.assertNotIn("ANDROID_SIGNING", str(job))
+                if "secrets.ANDROID_SIGNING" in str(job):
+                    self.assertEqual(workflow.name, "android.yml")
+                    self.assertIn(name, {"signing-availability", "signed-release"})
+                    self.assertEqual(permissions["contents"], "read")
+        android = yaml.safe_load((ROOT / ".github/workflows/android.yml").read_text())["jobs"]
+        self.assertIn("refs/heads/main", android["signing-availability"]["if"])
+        self.assertIn("signing-availability", android["signed-release"]["needs"])
+        self.assertEqual(android["publish"]["needs"], "signed-release")
+        self.assertIn("refs/heads/main", android["publish"]["if"])
+
     def test_release_floor_and_monotonic_rebuilds(self):
         previous = ["v0.1.4+build.379", "v0.1.0-a2-signed.build.121", "other"]
-        self.assertEqual(next_version_code(ROOT, previous), 1389)
-        self.assertEqual(next_version_code(ROOT, previous + ["v0.1.5+build.389"]), 1390)
-        self.assertEqual(next_version_code(ROOT, previous + ["v0.1.5+build.400"]), 1401)
-        with self.assertRaises(ValueError):
-            next_version_code(ROOT, ["v0.1.5+build.999999999"])
+        if (ROOT / "config/release-version.txt").read_text().strip() == "0.1.5":
+            self.assertEqual(next_version_code(ROOT, previous), 1389)
+        with tempfile.TemporaryDirectory() as temp:
+            config = Path(temp) / "config"
+            config.mkdir()
+            (config / "release-code.txt").write_text("1389\n")
+            self.assertEqual(next_version_code(temp, previous + ["v0.1.5+build.389"]), 1390)
+            self.assertEqual(next_version_code(temp, previous + ["v0.1.5+build.400"]), 1401)
+            with self.assertRaises(ValueError):
+                next_version_code(temp, ["v0.1.5+build.999999999"])
 
 
 class InventoryTest(unittest.TestCase):
@@ -134,6 +160,22 @@ class InventoryTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.record()
                 path.write_bytes(original)
+
+    def test_license_from_resolved_parent_includes_parent_digest(self):
+        (self.inputs / "org_fixture_1.pom").write_text(
+            "<project><parent><groupId>org</groupId><artifactId>parent</artifactId>"
+            "<version>1</version></parent></project>")
+        parent = self.root / "org/parent/1/ref/parent-1.pom"
+        parent.parent.mkdir(parents=True)
+        parent.write_text("<project><licenses><license><name>Test</name></license></licenses></project>")
+        row = release_inputs(self.inputs, self.root)[0]
+        self.assertEqual(row["licenses"], ["Test"])
+        self.assertEqual(row["licenseParents"], [{"module": "org:parent:1", "sha256": sha(parent)}])
+        other = self.root / "org/parent/1/other/parent-1.pom"
+        other.parent.mkdir(parents=True)
+        other.write_text("<project/>")
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            release_inputs(self.inputs, self.root)
 
     def test_missing_license_rejected(self):
         (self.inputs / "org_fixture_1.pom").write_text("<project/>")

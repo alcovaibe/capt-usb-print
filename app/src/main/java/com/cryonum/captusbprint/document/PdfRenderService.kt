@@ -140,7 +140,9 @@ internal open class PdfRenderService : Service() {
  * Binder. The client owns the output size, placement, monochrome conversion and cancellation.
  * An interrupted, timed-out or dead renderer aborts this operation. There is no local fallback.
  */
-internal class IsolatedPdf private constructor(private val context: Context) : Closeable {
+internal class IsolatedPdf private constructor(
+    private val context: Context, private val cancelled: () -> Boolean
+) : Closeable {
     companion object {
         private lateinit var app: Context
         private val serial = AtomicLong()
@@ -148,8 +150,10 @@ internal class IsolatedPdf private constructor(private val context: Context) : C
 
         fun install(context: Context) { app = context.applicationContext }
 
-        fun open(file: File, service: Class<out PdfRenderService> = PdfRenderService::class.java): IsolatedPdf {
-            val handle = IsolatedPdf(app)
+        fun open(file: File, service: Class<out PdfRenderService> = PdfRenderService::class.java,
+                 cancelled: () -> Boolean = { false }): IsolatedPdf {
+            if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+            val handle = IsolatedPdf(app, cancelled)
             try {
                 handle.connect(file, service)
                 return handle
@@ -202,6 +206,7 @@ internal class IsolatedPdf private constructor(private val context: Context) : C
                 if (dead || (::renderer.isInitialized && !renderer.binder.isBinderAlive))
                     throw IOException("PDF_WORKER_DIED")
                 queue.poll(100, TimeUnit.MILLISECONDS)?.let { return it }
+                if (cancelled()) throw CancellationException()
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()

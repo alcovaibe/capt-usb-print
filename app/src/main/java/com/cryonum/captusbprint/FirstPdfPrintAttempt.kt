@@ -29,6 +29,7 @@ internal object FirstPdfPrintAttempt {
     ): String {
         // A re-created Activity must not overwrite an active attempt's private
         // marker while another one-page operation is still underway.
+        val attachment = com.cryonum.captusbprint.usb.UsbAttachmentEpoch.session()
         val lease = PdfHardwareAttemptLock.tryAcquire()
             ?: run {
                 attemptId?.let { PrintAttempts.record(context, it, "REJECTED", "USB_BUSY") }
@@ -40,7 +41,7 @@ internal object FirstPdfPrintAttempt {
             val record = linkedMapOf<String, Any?>(
                 "schemaVersion" to 1,
                 "generatedAtMillis" to System.currentTimeMillis(),
-                "appVersion" to BuildConfig.VERSION_NAME,
+                "appVersion" to BuildConfig.VERSION_NAME, "usbSession" to attachment,
                 "sourceRevision" to BuildConfig.SOURCE_REVISION,
                 "operation" to "explicit_one_page_portrait_pdf",
                 "attemptId" to attemptId,

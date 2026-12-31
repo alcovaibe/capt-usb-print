@@ -207,16 +207,19 @@ class PrintQueueActivity : ComponentActivity() {
             gravity = android.view.Gravity.CENTER
             setPadding(0, CaptUi.dp(c, 12), 0, CaptUi.dp(c, 12))
         }
+        val plan = PrintQueueRuntime.localPlan(row.id)
         for (index in 1..minOf(count, 2)) {
-            stack.addView(CaptUi.label(c, index.toString(), bold = true).apply {
-                contentDescription = getString(R.string.rd_sheet_number, index)
+            val side = plan?.plannedSide(row.confirmed + index - 1)
+            val front = side?.frontPage ?: continue
+            stack.addView(CaptUi.label(c, getString(R.string.stack_pair, front, side.pages.single()), bold = true).apply {
+                contentDescription = getString(R.string.side_back, front, side.pages.single())
                 gravity = android.view.Gravity.CENTER
                 textSize = 20f
                 minimumHeight = CaptUi.dp(c, 94)
                 background = CaptUi.surface(c, R.color.ui_background, 4).apply {
                     setStroke(CaptUi.dp(c, 1), getColor(R.color.ui_muted))
                 }
-            }, LinearLayout.LayoutParams(CaptUi.dp(c, 68), -2).apply {
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply {
                 if (index > 1) marginStart = CaptUi.dp(c, 16)
             })
         }
