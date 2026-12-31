@@ -358,6 +358,7 @@
     <string name="rd_retain">Сохранять PDF для повторной печати</string>
     <string name="rd_retention">До 4 завершённых документов на этом устройстве</string>
     <string name="rd_version">Версия приложения</string>
+    <string name="rd_version_value">%1$s %2$s(%3$d)</string>
     <string name="rd_legal">Лицензии и правовая информация</string>
     <string name="rd_footer">Разработано для Canon LBP2900 по USB</string>
     <string name="rd_close">Закрыть</string>

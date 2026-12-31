@@ -436,7 +436,10 @@ class MainActivity : Activity() {
         val app = CaptUi.card(c)
         app.addView(CaptUi.label(c, getString(R.string.rd_app), bold = true))
         app.addView(caption(R.string.rd_version))
-        app.addView(CaptUi.label(c, getString(R.string.app_name) + " " + BuildConfig.VERSION_NAME))
+        app.addView(CaptUi.label(c, getString(
+            R.string.rd_version_value, getString(R.string.app_name),
+            BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE
+        )))
         CaptUi.divider(app)
         (updatePanel.view.parent as? android.view.ViewGroup)?.removeView(updatePanel.view)
         val update = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }

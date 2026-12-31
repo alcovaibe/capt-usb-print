@@ -26,6 +26,14 @@ class PrintUiTests(unittest.TestCase):
             for dim in ("width", "height"):
                 self.assertEqual(vector.get("{http://schemas.android.com/apk/res/android}" + dim), "24dp", icon)
 
+    def test_settings_displays_build_version(self):
+        main = source("MainActivity")
+        self.assertIn("R.string.rd_version_value, getString(R.string.app_name)", main)
+        self.assertIn("BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE", main)
+        strings = ET.parse(ROOT / "res/values/strings.xml").getroot()
+        self.assertEqual(strings.find("./string[@name='rd_version_value']").text,
+                         "%1$s %2$s(%3$d)")
+
     def test_main_admission_is_empty_and_never_starts_service(self):
         main = source("MainActivity")
         self.assertIn("live == 0 && ready", main)
