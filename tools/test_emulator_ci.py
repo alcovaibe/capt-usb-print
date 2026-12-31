@@ -12,6 +12,24 @@ spec.loader.exec_module(signed_release)
 
 
 class EmulatorCiTest(unittest.TestCase):
+    def test_notes_are_versioned_and_do_not_claim_unverified_results(self):
+        root = TOOLS.parent
+        version = (root / "config/release-version.txt").read_text().strip()
+        self.assertIn(f"{version} · Сборка 999", signed_release.release_notes(root, version, 999))
+        with tempfile.TemporaryDirectory() as td:
+            notes = Path(td) / "docs" / "releases"
+            notes.mkdir(parents=True)
+            file = notes / "0.1.4.md"
+            with self.assertRaises(FileNotFoundError):
+                signed_release.release_notes(Path(td), "0.1.4", 371)
+            file.write_text("# 0.1.3\nOld notes")
+            with self.assertRaises(ValueError):
+                signed_release.release_notes(Path(td), "0.1.4", 371)
+            file.write_text("# 0.1.4\nChange A")
+            self.assertIn("Change A", signed_release.release_notes(Path(td), "0.1.4", 371))
+            (notes / "0.1.4+build.371.md").write_text("# 0.1.4\nChange B")
+            self.assertIn("Change B", signed_release.release_notes(Path(td), "0.1.4", 371))
+
     def check_sdk(self, expected, actual, full):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

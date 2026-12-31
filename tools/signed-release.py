@@ -139,6 +139,21 @@ def require_emulator_upgrades(output):
     (output / "upgrade-check.txt").write_text("PASS: verified Android API 36 and 37.2.\n" + "".join(reports))
 
 
+def release_notes(root, version, build):
+    """Render the reviewed changelog for this version, including build-specific additions."""
+    release_tag(build, version)
+    notes_dir = root / "docs" / "releases"
+    specific = notes_dir / f"{version}+build.{build}.md"
+    source = specific if specific.is_file() else notes_dir / f"{version}.md"
+    body = source.read_text(encoding="utf-8").strip()
+    if not body.startswith(f"# {version}\n") or not body.partition("\n")[2].strip():
+        raise ValueError(f"Missing or mismatched release notes for {version}")
+    return (f"CAPT USB Print {version} · Сборка {build}\n\n" + body.partition("\n")[2].strip() +
+            "\n\nДля обновления установите APK поверх подписанной версии без удаления данных. "
+            "Android 10 и новее. Доступны arm64-v8a, armeabi-v7a, x86_64 и универсальный APK. "
+            "Исходники движка Office приложены к выпуску.\n")
+
+
 def publish():
     build = int(os.environ["GITHUB_RUN_NUMBER"])
     version = configured_version(ROOT, build)
@@ -159,12 +174,7 @@ def publish():
     checksum = sources.with_suffix(sources.suffix + ".sha256")
     if sha(sources) != checksum.read_text().split()[0]:
         raise RuntimeError("Source bundle changed")
-    notes = """Подписанные APK с R8: arm64-v8a для современных телефонов, armeabi-v7a для 32-битного Android, x86_64 и универсальный APK. Встроенное обновление автоматически выбирает архитектуру устройства; старые A2-клиенты получают переходный релиз через прежний канал; новый канал поддерживает стабильное версионирование.
-
-Кнопка главного экрана переименована в «Выбрать файл». Поддерживаются PDF, фото, DOCX, DOC, XLS и XLSX. Документы Office преобразуются локально через LibreOffice; абсолютное совпадение с Microsoft Office не гарантируется, физическая печать Office ещё требует аппаратной приёмки.
-
-Android 10+, постоянная подпись и обновление поверх приложения без удаления данных. Для ручной установки выбирайте APK своей архитектуры или universal (файл без суффикса архитектуры). Соответствующие исходники движка приложены рядом с APK.
-"""
+    notes = release_notes(ROOT, version, build)
     note_path = OUTPUT / "notes.md"
     note_path.write_text(notes)
     call("gh", "release", "create", tag, *apks, sources, checksum, OUTPUT / "SHA256SUMS.txt",
