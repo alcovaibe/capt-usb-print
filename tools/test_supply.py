@@ -192,6 +192,21 @@ class InventoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             release_inputs(self.inputs, self.root)
 
+    def test_inherited_license_uses_staged_parents_without_global_gradle_cache(self):
+        (self.inputs / "org_fixture_1.pom").write_text(
+            "<project><parent><groupId>com.google.guava</groupId>"
+            "<artifactId>guava-parent</artifactId><version>26.0-android</version></parent></project>")
+        parent = self.inputs / "license-parents/com.google.guava/guava-parent/26.0-android/resolved/guava-parent-26.0-android.pom"
+        parent.parent.mkdir(parents=True)
+        parent.write_text("<project><licenses><license><name>Apache-2.0</name></license></licenses></project>")
+        row = release_inputs(self.inputs)[0]
+        self.assertEqual(row["licenses"], ["Apache-2.0"])
+        self.assertEqual(row["licenseParents"], [
+            {"module": "com.google.guava:guava-parent:26.0-android", "sha256": sha(parent)}])
+        parent.unlink()
+        with self.assertRaisesRegex(ValueError, "missing or ambiguous license"):
+            release_inputs(self.inputs)
+
     def test_missing_license_rejected(self):
         (self.inputs / "org_fixture_1.pom").write_text("<project/>")
         with self.assertRaisesRegex(ValueError, "license"):

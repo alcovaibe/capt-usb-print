@@ -1,4 +1,7 @@
 import java.security.MessageDigest
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.xpath.XPathFactory
 
 plugins {
     id("com.android.application")
@@ -152,13 +155,52 @@ tasks.register("recordReleaseInputs") {
     val runtime = configurations.named("releaseRuntimeClasspath")
     doLast {
         val dir = directory.get().asFile.apply { mkdirs() }
+        // Artifact-only Gradle requests can resolve a POM without loading its parent.
+        // Resolve each inherited license POM explicitly through the same repositories.
+        val coordinate = Regex("[A-Za-z0-9_][A-Za-z0-9._+-]*:[A-Za-z0-9_][A-Za-z0-9._+-]*:[A-Za-z0-9_][A-Za-z0-9._+-]*")
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        }
+        val xpath = XPathFactory.newInstance().newXPath()
+        val parentDirectory = dir.resolve("license-parents")
+        if (parentDirectory.exists()) check(parentDirectory.deleteRecursively())
+        val resolved = mutableMapOf<String, File>()
+        fun resolvePom(module: String): File {
+            require(module.matches(coordinate)) { "Invalid license POM coordinate: $module" }
+            return resolved.getOrPut(module) {
+                configurations.detachedConfiguration(dependencies.create("$module@pom"))
+                    .apply { isTransitive = false }.singleFile
+            }
+        }
+        fun recordLicenseParents(module: String, pom: File) {
+            var current = pom
+            val visited = mutableSetOf(module)
+            repeat(8) { depth ->
+                val document = factory.newDocumentBuilder().parse(current)
+                if (xpath.evaluate("boolean(/project/licenses/license/name[normalize-space(.) != ''])", document) == "true") return
+                require(depth < 7) { "License parent chain too deep for $module" }
+                val parts = listOf("groupId", "artifactId", "version").map {
+                    xpath.evaluate("/project/parent/$it", document).trim()
+                }
+                val parent = parts.joinToString(":")
+                require(parent.matches(coordinate) && visited.add(parent)) {
+                    "Missing, invalid or cyclic license POM parent for $module"
+                }
+                current = resolvePom(parent)
+                val target = parentDirectory.resolve(parts.joinToString("/") + "/resolved/" + parts[1] + "-" + parts[2] + ".pom")
+                target.parentFile.mkdirs()
+                current.copyTo(target, overwrite = true)
+            }
+        }
         val rows = runtime.get().resolvedConfiguration.resolvedArtifacts.map { artifact ->
             val name = artifact.moduleVersion.id.toString()
-            require(name.matches(Regex("[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+")))
-            val pom = configurations.detachedConfiguration(dependencies.create("$name@pom"))
-                .apply { isTransitive = false }.singleFile
+            val pom = resolvePom(name)
             val metadata = "$name.pom".replace(':', '_')
             pom.copyTo(dir.resolve(metadata), overwrite = true)
+            recordLicenseParents(name, pom)
             val digest = MessageDigest.getInstance("SHA-256")
             artifact.file.inputStream().use { input ->
                 val buffer = ByteArray(65536)

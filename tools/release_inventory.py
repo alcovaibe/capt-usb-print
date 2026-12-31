@@ -1,7 +1,6 @@
 """Cross-check release inputs and packaged bytes, including AGP's symbol stripping."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -24,7 +23,8 @@ def entry_sha(apk, name):
 
 def dependency_licenses(path, cache):
     # For example, listenablefuture declares its license in guava-parent.
-    # Gradle resolved the parent already. Do not fetch a different POM over the network.
+    # Gradle explicitly captures the parent with the release inputs. Do not use
+    # unrelated or stale data from its global dependency cache.
     inherited = []
     for _ in range(8):
         pom = ET.parse(path)
@@ -46,8 +46,7 @@ def dependency_licenses(path, cache):
 
 def release_inputs(directory, cache=None):
     if cache is None:
-        home = Path(os.getenv("GRADLE_USER_HOME") or Path.home() / ".gradle")
-        cache = home / "caches/modules-2/files-2.1"
+        cache = directory / "license-parents"
     result = []
     for row in (directory / "index.tsv").read_text().splitlines():
         module, file, digest, metadata = row.split("\t")
