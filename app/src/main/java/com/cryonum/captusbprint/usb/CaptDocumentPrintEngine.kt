@@ -22,6 +22,11 @@ import com.cryonum.captusbprint.core.CaptPrinterInfoParser
 import com.cryonum.captusbprint.document.PreparedCaptPage
 import com.cryonum.captusbprint.document.OfflinePdfHiscoaPreparation
 
+internal enum class CaptSheetPhase { TRANSMITTING, WAITING_CONFIRMATION }
+
+private class CaptStatusTimeout(stage: String) :
+    IllegalStateException("Status deadline exceeded at $stage")
+
 /**
  * Stage C: bounded disk-prepared A4 document sheets in ONE
  * observed LBP2900 CAPT job. Derives the control sequence from the accepted
@@ -41,7 +46,8 @@ internal object CaptDocumentPrintEngine {
         cancelled: () -> Boolean,
         progress: (String) -> Unit = {},
         checkpoint: (CaptTestPrintResult) -> Unit = {},
-        owner: String = "DOCUMENT_QUEUE"
+        owner: String = "DOCUMENT_QUEUE",
+        onSheetPhase: (CaptSheetPhase) -> Unit = {}
     ): CaptTestPrintResult {
         val generation = CaptPrinterStateStore.generation()
         val stop = { cancelled() || CaptPrinterStateStore.generation() != generation }
@@ -62,7 +68,7 @@ internal object CaptDocumentPrintEngine {
                 }
             },
             now = { SystemClock.elapsedRealtime() },
-            pause = { Thread.sleep(it) }, protocol = protocol
+            pause = { Thread.sleep(it) }, protocol = protocol, onSheetPhase = onSheetPhase
         )
         if (result.outcome == "unknown_after_print_command" || result.failureCode == "PRINTER_CLEAR_REQUIRED")
             runCatching { CaptPrinterStateStore.requireClear(context, "UNCERTAIN_PRINT_ATTEMPT") }
@@ -79,7 +85,8 @@ internal object CaptDocumentPrintEngine {
         openSession: () -> PdfBatchSession,
         now: () -> Long,
         pause: (Long) -> Unit,
-        protocol: CaptProtocolTrace = CaptProtocolTrace(now = now)
+        protocol: CaptProtocolTrace = CaptProtocolTrace(now = now),
+        onSheetPhase: (CaptSheetPhase) -> Unit = {}
     ): CaptTestPrintResult {
         var stage = "VALIDATING_DOCUMENT_JOB"
         protocol.phase = { stage }
@@ -168,7 +175,7 @@ internal object CaptDocumentPrintEngine {
                         if (accept(s)) return s
                         pause(120)
                     } while (now() < deadline)
-                    throw IllegalStateException("Timed out at $stage; result uncertain after job start")
+                    throw CaptStatusTimeout(stage)
                 }
 
                 try {
@@ -219,6 +226,7 @@ internal object CaptDocumentPrintEngine {
                         guard()
                         val page = prepared[number - 1]
                         stage = "PAGE_${number}_DESCRIPTOR"
+                        onSheetPhase(CaptSheetPhase.TRANSMITTING)
                         note("Page $number/$totalPages: A4/600dpi document descriptor")
                         pageAnnounced = true
                         send(page.descriptorFrame())
@@ -262,6 +270,7 @@ internal object CaptDocumentPrintEngine {
                         }
 
                         stage = "PAGE_${number}_WAITING_CONFIRMATION"
+                        onSheetPhase(CaptSheetPhase.WAITING_CONFIRMATION)
                         val observed = waitState(WAIT_PAGE_MS) {
                             DocumentPageProgress.completed(initial, it, number)
                         }
@@ -396,6 +405,7 @@ internal object CaptDocumentPrintEngine {
                 else -> "failed_before_print_commands"
             }
             val primaryCode = when (error) {
+                is CaptStatusTimeout -> "USB_TIMEOUT"
                 is CaptPaperOut -> "PAPER_OUT"
                 is CaptPrintCancelled, is java.util.concurrent.CancellationException -> "CANCELLED"
                 is CaptPreflightFailure -> error.code
@@ -418,6 +428,7 @@ internal object CaptDocumentPrintEngine {
                 else "Задание не отправлено: ${error.message ?: error.javaClass.simpleName}",
                 stage, bytesSent, null, confirmedPages, lastFrame, trace,
                 failureCode = when (error) {
+                    is CaptStatusTimeout -> "USB_TIMEOUT"
                     is CaptPaperOut -> if (cleaned && paperBoundaryKnown) "PAPER_OUT" else if (cleaned) "PAPER_BOUNDARY_UNKNOWN" else "PRINTER_CLEAR_REQUIRED"
                     is CaptPrintCancelled -> if (cleaned || !uncertain) null else "PRINTER_CLEAR_REQUIRED"
                     is CaptPreflightFailure -> error.code

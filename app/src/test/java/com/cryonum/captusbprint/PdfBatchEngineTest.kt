@@ -8,6 +8,7 @@ import com.cryonum.captusbprint.core.CaptJobProtocol as P
 import com.cryonum.captusbprint.core.CaptTestPage
 import com.cryonum.captusbprint.document.PreparedPdfCaptPageBuilder
 import com.cryonum.captusbprint.usb.CaptDocumentPrintEngine
+import com.cryonum.captusbprint.usb.CaptSheetPhase
 import com.cryonum.captusbprint.usb.CaptPdfBatchPrintEngine
 import com.cryonum.captusbprint.usb.CaptTestPrintResult
 import com.cryonum.captusbprint.usb.PdfBatchSession
@@ -39,6 +40,22 @@ class PdfBatchEngineTest {
         var millis = 0L
         return CaptDocumentPrintEngine.runPrepared(List(pages) { sheet }, cancelled,
             progress, checkpoint, { printer }, { millis }, { millis += it })
+    }
+
+    @Test fun waitingBeginsBeforeCounterAcknowledgementAndResetsBetweenSheets() {
+        var clock = 0L
+        val printer = Printer()
+        val events = mutableListOf<String>()
+        val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet, sheet), { false },
+            checkpoint = { events.add("ACK_" + it.printerConfirmedPages) },
+            openSession = { printer }, now = { clock }, pause = { clock += it },
+            onSheetPhase = {
+                if (it == CaptSheetPhase.WAITING_CONFIRMATION) assertTrue(printer.starts.isNotEmpty())
+                events.add(it.name)
+            })
+        assertEquals("printer_counter_confirmed", result.outcome)
+        assertEquals(listOf("TRANSMITTING", "WAITING_CONFIRMATION", "ACK_1",
+            "TRANSMITTING", "WAITING_CONFIRMATION", "ACK_2"), events)
     }
 
     @Test fun generalOneAndTenSheetJobsKeepExactCountsAndOneReservation() {
@@ -336,6 +353,10 @@ class PdfBatchEngineTest {
     @Test fun unconfirmedSecondPageTimesOutWithoutThirdPageOrResend() {
         val printer = Printer().apply { stalledPage = 2 }
         val result = run(printer)
+        assertEquals("USB_TIMEOUT", result.failureCode)
+        assertTrue((result.protocolDiagnostics["events"] as List<*>).any {
+            (it as? Map<*, *>)?.get("primaryFailureCode") == "USB_TIMEOUT"
+        })
         assertEquals(result.trace.joinToString("\n"), "unknown_after_print_command", result.outcome)
         assertEquals("PAGE_2_WAITING_CONFIRMATION", result.stage)
         assertEquals(1, result.printerConfirmedPages)
