@@ -39,7 +39,9 @@ share = (root / "SupportReportExport.kt").read_text()
 assert share.count("Intent(Intent.ACTION_SEND)") == share.count("Intent.createChooser(") == 1
 assert share.count("QueueReportBundle.capture(") == 1
 assert share.count("send(activity,") == 1
-assert ".setPositiveButton(R.string.support_report_send) { _, _ -> send(activity, export.file) }" in share
+assert re.search(r"CaptUi.action\(c, R.string.support_report_send, true, R.drawable.ui_ic_share\) \{\s*dialog.dismiss\(\)\s*send\(activity, export.file\)\s*\}", share)
+assert "dialog.setOnCancelListener { export.file.delete() }" in share
+assert "setGravity(Gravity.BOTTOM)" in share
 assert share.count("putExtra(Intent.EXTRA_STREAM, uri)") == 1
 assert share.count("FLAG_GRANT_READ_URI_PERMISSION") == 1 and "FLAG_GRANT_WRITE_URI_PERMISSION" not in share
 assert "FileProvider.getUriForFile(" in share and 'type = "application/json"' in share

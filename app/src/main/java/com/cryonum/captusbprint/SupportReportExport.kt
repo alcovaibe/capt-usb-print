@@ -1,7 +1,14 @@
 package com.cryonum.captusbprint
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
+import android.annotation.SuppressLint
+import android.view.Gravity
+import android.view.View
+import android.view.Window
+import android.view.MotionEvent
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.content.ClipData
 import android.content.Intent
 import android.text.format.Formatter
@@ -36,34 +43,101 @@ internal object SupportReportExport {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun preview(activity: Activity, export: QueueReportBundle.Export) {
-        val current = export.current
-        val summary = if (current == null) activity.getString(R.string.support_report_no_attempt) else {
-            val date = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
-                .format(Date(current.optLong("startedAtMillis")))
-            val status = when (current.optString("outcomeStage")) {
-                "OUTCOME_UNKNOWN", "UNKNOWN_AFTER_PRINT_COMMAND" -> R.string.support_report_uncertain
-                "PRINTER_COUNTER_CONFIRMED", "COUNTER_CONFIRMED" -> R.string.support_report_confirmed
-                "FAILED_BEFORE_PRINT_COMMANDS", "FAILED_BEFORE_PRINT" -> R.string.support_report_not_started
-                "CANCELLED" -> R.string.support_report_cancelled
-                "WAITING_FOR_PAPER", "WAITING_PAPER" -> R.string.support_report_paper
-                else -> when {
-                    current.optString("outcomeError") == "QUEUE_PAUSED" -> R.string.support_report_paused
-                    !current.isNull("outcomeError") || current.optString("outcomeStage") == "ERROR" ->
-                        R.string.support_report_error
-                    else -> R.string.support_report_recorded
-                }
-            }
-            activity.getString(R.string.support_report_last, date, activity.getString(status))
+        val c = activity
+        fun dp(value: Int) = CaptUi.dp(c, value)
+        val dialog = Dialog(c)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val sheet = CaptUi.column(c)
+        sheet.background = CaptUi.surface(c).apply {
+            val r = dp(16).toFloat()
+            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
-        val text = summary + "\n\n" + activity.getString(R.string.support_report_description,
-            Formatter.formatFileSize(activity, export.file.length())) +
-            if (export.omissions > 0) "\n\n" + activity.getString(R.string.support_report_partial) else ""
-        AlertDialog.Builder(activity).setTitle(R.string.support_report_title).setMessage(text)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> export.file.delete() }
-            .setOnCancelListener { export.file.delete() }
-            .setPositiveButton(R.string.support_report_send) { _, _ -> send(activity, export.file) }
-            .show()
+        sheet.setPadding(dp(16), dp(12), dp(16), dp(16))
+        val handle = View(c).apply {
+            background = CaptUi.surface(c, R.color.ui_divider, 2)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            var y = 0f
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> y = e.rawY
+                    MotionEvent.ACTION_UP -> if (e.rawY - y > dp(48)) dialog.cancel()
+                }
+                true
+            }
+        }
+        sheet.addView(handle, LinearLayout.LayoutParams(dp(40), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+        val title = CaptUi.title(c, R.string.support_report_title, false)
+        title.addView(CaptUi.icon(c, R.drawable.ui_ic_close, R.string.rd_close) { dialog.cancel() })
+        sheet.addView(title)
+        val current = export.current
+        val status = if (current == null) R.string.support_report_no_attempt else when (current.optString("outcomeStage")) {
+            "OUTCOME_UNKNOWN", "UNKNOWN_AFTER_PRINT_COMMAND" -> R.string.support_report_uncertain
+            "PRINTER_COUNTER_CONFIRMED", "COUNTER_CONFIRMED" -> R.string.support_report_confirmed
+            "FAILED_BEFORE_PRINT_COMMANDS", "FAILED_BEFORE_PRINT" -> R.string.support_report_not_started
+            "CANCELLED" -> R.string.support_report_cancelled
+            "WAITING_FOR_PAPER", "WAITING_PAPER" -> R.string.support_report_paper
+            else -> when {
+                current.optString("outcomeError") == "QUEUE_PAUSED" -> R.string.support_report_paused
+                !current.isNull("outcomeError") || current.optString("outcomeStage") == "ERROR" ->
+                    R.string.support_report_error
+                else -> R.string.support_report_recorded
+            }
+        }
+        if (current != null) {
+            val instant = current.optLong("startedAtMillis")
+            val date = if (android.text.format.DateUtils.isToday(instant)) c.getString(R.string.rd_today,
+                android.text.format.DateFormat.getTimeFormat(c).format(Date(instant)))
+                else DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(instant))
+            val source = when (current.optJSONObject("queueRecord")?.optString("format")
+                ?: current.optString("origin")) {
+                "PDF", "DIRECT_PDF", "PDF_TEST" -> R.string.rd_pdf
+                "DIRECT_BATCH" -> R.string.rd_batch_docs
+                "SYSTEM_PDF", "SYSTEM_PRINT" -> R.string.rd_from_android
+                "TEST_ONE_PAGE", "TEST_TWO_PAGES" -> R.string.rd_test
+                "DIRECT_DOCUMENT", "OFFICE_PRINT", "DOCUMENT_IMPORT", "OFFICE_PREPARATION" -> R.string.rd_doc
+                else -> R.string.rd_attempt
+            }
+            sheet.addView(CaptUi.label(c, date + " · " + c.getString(source), bold = true))
+        }
+        val error = status in setOf(R.string.support_report_error, R.string.support_report_uncertain,
+            R.string.support_report_not_started)
+        val paused = status == R.string.support_report_paused || status == R.string.support_report_paper
+        val fill = when { error -> R.color.ui_danger; paused -> R.color.ui_amber; else -> R.color.ui_background }
+        val badge = CaptUi.card(c, fill, fill)
+        badge.addView(CaptUi.label(c, c.getString(status), when {
+            error -> R.drawable.ui_ic_alert
+            paused -> R.drawable.ui_ic_pause
+            status == R.string.support_report_confirmed -> R.drawable.ui_ic_ok
+            else -> R.drawable.ui_ic_checklist
+        }, when { error -> R.color.ui_error; paused -> R.color.ui_warning; else -> R.color.ui_ink }))
+        sheet.addView(badge, CaptUi.gap(c))
+        CaptUi.fold(sheet, R.string.rd_includes,
+            CaptUi.label(c, c.getString(R.string.rd_privacy), tone = R.color.ui_muted, small = true))
+        sheet.addView(CaptUi.label(c, c.getString(R.string.rd_json,
+            Formatter.formatFileSize(c, export.file.length())), R.drawable.ui_ic_file, R.color.ui_muted, small = true))
+        if (export.omissions > 0) sheet.addView(CaptUi.label(c, c.getString(R.string.support_report_partial),
+            R.drawable.ui_ic_alert, R.color.ui_warning, small = true))
+        val share = CaptUi.action(c, R.string.support_report_send, true, R.drawable.ui_ic_share) {
+            dialog.dismiss()
+            send(activity, export.file)
+        }
+        sheet.addView(share, CaptUi.gap(c, 16))
+        sheet.addView(CaptUi.action(c, android.R.string.cancel) { dialog.cancel() }.apply {
+            CaptUi.button(this, flat = true)
+            gravity = Gravity.CENTER
+        }, CaptUi.gap(c))
+        dialog.setOnCancelListener { export.file.delete() }
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setContentView(ScrollView(c).apply { addView(sheet) })
+        dialog.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(.5f)
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+            setLayout(-1, -2)
+        }
+        dialog.show()
     }
 
     private fun send(activity: Activity, file: File) {

@@ -46,7 +46,9 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var message: TextView
     private lateinit var geometry: TextView
     private lateinit var sheetRows: LinearLayout
-    private lateinit var fit: CheckBox
+    private lateinit var fit: Switch
+    private lateinit var sheetChoice: Button
+    private lateinit var scroll: ScrollView
     private lateinit var acknowledge: CheckBox
     private lateinit var range: EditText
     private lateinit var parity: Spinner
@@ -102,13 +104,16 @@ internal abstract class OfficePreviewActivity : Activity() {
         CaptUi.systemBars(window, this)
         val inset = CaptUi.dp(this, 16)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
-        fun text(res: Int) = TextView(this).apply { setText(res); textSize = 16f; body.addView(this) }
-        body.addView(CaptUi.title(this, R.string.office_title))
-        text(sourceDescription)
-        message = text(R.string.document_loading).apply { tag = "office-status" }
-        sheetRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; tag = "office-sheets" }
-        body.addView(sheetRows)
-        body.addView(Button(this).apply {
+        val bar = CaptUi.title(this, if (officeKind.spreadsheet) R.string.rd_excel else R.string.rd_word)
+        body.addView(bar)
+        message = CaptUi.label(this, getString(R.string.document_loading), tone = R.color.ui_muted,
+            small = true).apply { tag = "office-status" }
+        body.addView(message)
+        val options = CaptUi.card(this)
+        val sheetList = CaptUi.column(this)
+        sheetRows = CaptUi.column(this).apply { tag = "office-sheets" }
+        sheetList.addView(sheetRows)
+        sheetList.addView(Button(this).apply {
             setText(R.string.office_all_sheets); tag = "office-all"
             visibility = if (officeKind.spreadsheet) View.VISIBLE else View.GONE
             setOnClickListener {
@@ -117,13 +122,17 @@ internal abstract class OfficePreviewActivity : Activity() {
                 syncChecks(); reprepare()
             }
         })
-        fit = CheckBox(this).apply {
+        sheetChoice = CaptUi.fold(options, R.string.office_select_sheet, sheetList,
+            savedInstanceState?.getBoolean("openSheets") == true)
+        fit = Switch(this).apply {
+            minimumHeight = CaptUi.dp(context, 48)
             setText(R.string.office_fit_width); tag = "office-fit"
             visibility = if (officeKind.spreadsheet) View.VISIBLE else View.GONE
             isChecked = officeKind.spreadsheet && (savedInstanceState?.getBoolean("fit", true) ?: true)
             setOnCheckedChangeListener { _, _ -> if (!muted) reprepare() }
         }
-        body.addView(fit)
+        options.addView(fit)
+        if (officeKind.spreadsheet) body.addView(options, CaptUi.gap(this))
         cancel = Button(this).apply {
             setText(R.string.document_cancel_import); tag = "office-cancel"
             setOnClickListener { if (!enqueuing) { cancelPendingSheetPreparation(); preparation.cancel(); invalidatePreview(); updateActions() } }
@@ -142,62 +151,81 @@ internal abstract class OfficePreviewActivity : Activity() {
             tag = "office-preview"
             onPrevious = { render(page - 1) }; onNext = { render(page + 1) }
         }
-        body.addView(preview)
-        geometry = text(R.string.office_original_layout).apply { tag = "office-geometry" }
-        text(R.string.document_pages)
-        range = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages); tag = "office-range" }
-        body.addView(range)
-        text(R.string.document_page_parity)
+        body.addView(preview, CaptUi.gap(this))
+        val settings = CaptUi.card(this)
+        settings.addView(CaptUi.label(this, getString(R.string.rd_range), bold = true))
+        range = EditText(this).apply {
+            setSingleLine(true); hint = getString(R.string.document_all_pages); tag = "office-range"
+            minimumHeight = CaptUi.dp(context, 48)
+            contentDescription = getString(R.string.document_pages)
+        }
+        settings.addView(range)
+        val extra = CaptUi.column(this)
+        extra.addView(CaptUi.label(this, getString(R.string.document_page_parity)))
         parity = Spinner(this).apply {
             adapter = ArrayAdapter(this@OfficePreviewActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
             setSelection((savedInstanceState?.getInt("parity") ?: 0).coerceIn(0, 2))
         }
-        body.addView(parity)
+        extra.addView(parity)
         reverse = CheckBox(this).apply {
             setText(R.string.document_reverse_pages)
             isChecked = savedInstanceState?.getBoolean("reverse") ?: false
         }
-        body.addView(reverse)
-        text(R.string.document_copies)
+        extra.addView(reverse)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); tag = "office-copies"
             setText(savedInstanceState?.getString("copies") ?: "1")
         }
-        body.addView(copies)
+        settings.addView(CaptUi.copies(this, copies))
         collate = CheckBox(this).apply {
             setText(R.string.document_collate)
             isChecked = savedInstanceState?.getBoolean("collate", true) ?: true
         }
-        body.addView(collate)
+        extra.addView(collate)
         tonerSaver = CheckBox(this).apply {
             setText(R.string.document_toner_saver)
             isChecked = savedInstanceState?.getBoolean("tonerSaver") ?: false
         }
-        body.addView(tonerSaver)
-        text(R.string.document_contrast)
+        extra.addView(tonerSaver)
+        extra.addView(CaptUi.label(this, getString(R.string.document_contrast)))
         contrast = Spinner(this).apply {
             adapter = ArrayAdapter(this@OfficePreviewActivity, android.R.layout.simple_spinner_dropdown_item, contrastChoices.map { "$it%" })
             setSelection((savedInstanceState?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
         }
-        body.addView(contrast)
-        text(R.string.office_compatibility)
-        text(R.string.office_fonts)
-        body.addView(Button(this).apply {
-            setText(R.string.office_licenses); tag = "office-licenses"
-            setOnClickListener { OfficeLicenses.show(this@OfficePreviewActivity) }
-        })
-        body.addView(Button(this).apply {
+        extra.addView(contrast)
+        settings.addView(CaptUi.label(this, getString(R.string.rd_a4_mono), R.drawable.ui_ic_printer,
+            R.color.ui_muted, small = true))
+        geometry = CaptUi.label(this, getString(R.string.office_original_layout), small = true).apply { tag = "office-geometry" }
+        extra.addView(geometry)
+        CaptUi.fold(settings, R.string.rd_print_settings, extra)
+        body.addView(settings, CaptUi.gap(this))
+        val reviewCard = CaptUi.card(this)
+        reviewCard.addView(CaptUi.label(this, getString(if (officeKind.spreadsheet) R.string.rd_review_excel
+            else R.string.rd_review_word), R.drawable.ui_ic_alert, R.color.ui_warning, small = true))
+        val info = CaptUi.column(this)
+        listOf(sourceDescription, R.string.office_compatibility, R.string.office_fonts).forEach {
+            info.addView(CaptUi.label(this, getString(it), small = true))
+        }
+        val license = CaptUi.action(this, R.string.office_licenses) { OfficeLicenses.show(this) }.apply { tag = "office-licenses" }
+        info.addView(license)
+        val report = Button(this).apply {
             setText(R.string.support_report_share)
-            CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
             setOnClickListener { SupportReportExport.share(this@OfficePreviewActivity) }
+        }
+        bar.addView(CaptUi.icon(this, R.drawable.ui_ic_more, R.string.rd_more) {
+            val menu = PopupMenu(this, bar.getChildAt(bar.childCount - 1))
+            for (item in listOf(report, license)) menu.menu.add(item.text).setOnMenuItemClickListener { item.performClick() }
+            menu.show()
         })
         acknowledge = CheckBox(this).apply {
             setText(R.string.office_reviewed); tag = "office-reviewed"
             setOnCheckedChangeListener { _, _ -> updateActions() }
         }
-        body.addView(acknowledge)
-        val scroll = ScrollView(this).apply { addView(body) }
+        reviewCard.addView(acknowledge)
+        CaptUi.fold(reviewCard, R.string.rd_details, info)
+        body.addView(reviewCard, CaptUi.gap(this))
+        scroll = ScrollView(this).apply { addView(body) }
         firstSelected = Button(this).apply {
             tag = "office-first-selected"
             setOnClickListener {
@@ -206,21 +234,24 @@ internal abstract class OfficePreviewActivity : Activity() {
                 scroll.post { scroll.smoothScrollTo(0, preview.top) }
             }
         }
-        reviewHint = TextView(this).apply { setPadding(inset, 0, inset, 0) }
+        reviewHint = CaptUi.label(this, "", tone = R.color.ui_muted, small = true).apply {
+            gravity = android.view.Gravity.CENTER
+            setPadding(inset, 0, inset, CaptUi.dp(context, 8))
+        }
         queueMessage = TextView(this).apply {
             setPadding(inset, 0, inset, 0)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
         print = Button(this).apply { setText(R.string.document_print); CaptUi.button(this, primary = true); tag = "office-print"; setOnClickListener { confirmPrint() } }
+        body.addView(firstSelected, body.indexOfChild(preview) + 1)
+        body.addView(queueMessage)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(scroll, LinearLayout.LayoutParams(-1,0,1f))
-            addView(reviewHint)
-            addView(firstSelected)
-            addView(queueMessage)
             addView(print, LinearLayout.LayoutParams(-1, -2).apply {
                 marginStart = inset; marginEnd = inset; bottomMargin = CaptUi.dp(this@OfficePreviewActivity, 8)
             })
+            addView(reviewHint)
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
@@ -259,6 +290,7 @@ internal abstract class OfficePreviewActivity : Activity() {
                     val saved = restored; restored = null
                     muted = true; range.setText(saved?.getString("range") ?: ""); muted = false
                     render((saved?.getInt("page") ?: 0).coerceIn(0,next.pageCount-1))
+                    if (saved != null) scroll.post { scroll.scrollTo(0, saved.getInt("scroll")) }
                 }
                 LatestPreparation.Phase.CANCELLED -> {
                     preparationAttempt?.event("CANCELLED", "OFFICE_CANCELLED")
@@ -464,12 +496,22 @@ internal abstract class OfficePreviewActivity : Activity() {
             firstSelected.text = getString(R.string.office_first_selected, requireNotNull(first) + 1)
         reviewHint.text = when (review) {
             OfficeReview.INVALID_PLAN -> getString(R.string.document_plan_invalid)
-            OfficeReview.ACKNOWLEDGE, OfficeReview.SHOW_FIRST ->
+            OfficeReview.ACKNOWLEDGE -> getString(R.string.rd_review)
+            OfficeReview.WAIT -> getString(if (enqueuing) R.string.document_enqueuing else R.string.document_loading)
+            OfficeReview.RETRY_CONVERSION, OfficeReview.RETRY_RENDER -> getString(R.string.office_retry)
+            OfficeReview.SHOW_FIRST ->
                 getString(R.string.office_print_review_hint, requireNotNull(first) + 1)
             else -> ""
         }
         reviewHint.visibility = if (reviewHint.text.isEmpty()) View.GONE else View.VISIBLE
         acknowledge.isEnabled = review == OfficeReview.ACKNOWLEDGE || review == OfficeReview.READY
+        if (officeKind.spreadsheet) {
+            sheetChoice.text = when {
+                names.isEmpty() -> getString(R.string.office_loading_sheets)
+                selected.size == 1 && selected.first() in names.indices -> getString(R.string.rd_sheet, names[selected.first()])
+                else -> getString(R.string.rd_sheet_count, selected.size, names.size)
+            }
+        }
         fit.isEnabled = !enqueuing
         range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing; tonerSaver.isEnabled = !enqueuing; contrast.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
@@ -556,6 +598,10 @@ internal abstract class OfficePreviewActivity : Activity() {
     }
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        if (::scroll.isInitialized) {
+            out.putInt("scroll", scroll.scrollY)
+            out.putBoolean("openSheets", sheetChoice.isSelected)
+        }
         if (!initialAll) out.putIntArray("sheets",selected.toIntArray())
         if (!::fit.isInitialized) return
         out.putBoolean("fit",fit.isChecked); out.putString("range",range.text.toString())

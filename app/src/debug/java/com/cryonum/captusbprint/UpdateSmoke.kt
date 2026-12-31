@@ -30,20 +30,31 @@ class UpdateSmoke : Instrumentation() {
             screen = startActivitySync(Intent(targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             waitForIdleSync()
             val activity = checkNotNull(screen)
-            val description = activity.getString(R.string.updates_check)
+            var description = activity.getString(R.string.rd_gear)
             fun find(view: View): ImageButton? {
                 if (view is ImageButton && view.contentDescription == description) return view
                 if (view is ViewGroup) for (i in 0 until view.childCount) find(view.getChildAt(i))?.let { return it }
                 return null
             }
+            runOnMainSync {
+                val gear = checkNotNull(find(activity.window.decorView)) { "Missing settings" }
+                check(gear.isShown && gear.performClick())
+            }
+            waitForIdleSync()
+            description = activity.getString(R.string.updates_check)
             lateinit var control: ImageButton
+            runOnMainSync {
+                control = checkNotNull(find(activity.window.decorView)) { "Missing update button in settings" }
+                control.requestRectangleOnScreen(Rect(0, 0, control.width, control.height), true)
+            }
+            waitForIdleSync()
             runOnMainSync {
                 control = checkNotNull(find(activity.window.decorView)) { "Missing update control" }
                 val expected = (56 * activity.resources.displayMetrics.density).toInt()
                 check(control.width == expected && control.height == expected) { "Wrong update touch target" }
                 val position = IntArray(2); control.getLocationOnScreen(position)
                 check(position[0] > activity.resources.displayMetrics.widthPixels / 2)
-                check(position[1] > activity.resources.displayMetrics.heightPixels / 2)
+                check(control.getGlobalVisibleRect(Rect())) { "Update button outside settings viewport" }
                 check(control.isEnabled)
             }
             screenshot("updates-main.png")

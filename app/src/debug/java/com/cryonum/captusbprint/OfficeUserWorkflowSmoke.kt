@@ -120,7 +120,7 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                     stage = "${kind.extension}-subset-original"
                     ui {
                         val box = current().findViewById<View>(android.R.id.content)
-                            .findViewWithTag<CheckBox>("office-fit")
+                            .findViewWithTag<android.widget.Switch>("office-fit")
                         check(box.isEnabled && box.isChecked)
                         box.performClick()
                         check(!box.isChecked) { "Fit option did not toggle" }

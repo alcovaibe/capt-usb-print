@@ -133,7 +133,8 @@ internal object PrintQueueRuntime {
                         recoveredFromId = o.optLong("recoveredFromId", 0).takeIf { it > 0 },
                         historyRetained = o.optBoolean("historyRetained"),
                         reprintOfId = o.optLong("reprintOfId", 0).takeIf { it > 0 },
-                        outcomeReviewed = o.optBoolean("outcomeReviewed", false))
+                        outcomeReviewed = o.optBoolean("outcomeReviewed", false),
+                        completedAtMillis = o.optLong("completedAtMillis", 0).takeIf { it > 0 })
                 }
                 val resumable = records.filter { it.phase == QueuePhase.WAITING_PAPER && it.confirmed < it.sheets }
                     .mapNotNull { record ->
@@ -639,7 +640,7 @@ internal object PrintQueueRuntime {
                 "manualDuplex" to r.manualDuplex, "duplexAwaitingTurn" to r.duplexAwaitingTurn,
                 "recoveryChildId" to r.recoveryChildId, "recoveredFromId" to r.recoveredFromId,
                 "historyRetained" to r.historyRetained, "reprintOfId" to r.reprintOfId,
-                "outcomeReviewed" to r.outcomeReviewed) }))
+                "outcomeReviewed" to r.outcomeReviewed, "completedAtMillis" to r.completedAtMillis) }))
         // Delete evicted files only AFTER the new history snapshot is durable.
         sources.keys.filter { it !in known && it !in intakes }.toList().forEach { id ->
             cleanup(id)

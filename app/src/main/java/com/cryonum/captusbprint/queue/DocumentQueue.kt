@@ -17,7 +17,7 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
     val manualDuplex: Boolean = false, val duplexAwaitingTurn: Boolean = false,
     val recoveryChildId: Long? = null, val recoveredFromId: Long? = null,
     val historyRetained: Boolean = false, val reprintOfId: Long? = null,
-    val outcomeReviewed: Boolean = false) {
+    val outcomeReviewed: Boolean = false, val completedAtMillis: Long? = null) {
     // Persisted origin, independent of the volatile framework handle or Work.
     val isSystemPrint: Boolean get() = format == "SYSTEM_PDF"
 }
@@ -127,6 +127,7 @@ internal class DocumentQueue {
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
             usbStarted = old.usbStarted || usbStarted == true, failure = failure, outcomeReviewed = false,
+            completedAtMillis = if (phase == QueuePhase.COUNTER_CONFIRMED) System.currentTimeMillis() else null,
             preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
             totalEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.totalEtaSeconds)
         records[at] = next
