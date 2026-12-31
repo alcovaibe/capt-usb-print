@@ -164,7 +164,9 @@ internal class UpdateController(
                 }
                 if (currentGeneration == transferGeneration) {
                     mutableState.value = UpdateUiState(UpdateStatus.READY, release, apk = file)
-                } else withContext(Dispatchers.IO) { file.delete() }
+                } else if (file != installerFile && !source.keepsDownloadedFile(file)) {
+                    withContext(Dispatchers.IO) { file.delete() }
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: MissingDownloadResource) {

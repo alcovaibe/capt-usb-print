@@ -18,12 +18,15 @@ class CaptResponseContract(private val trace: CaptProtocolTrace? = null) {
     var releaseAcknowledged = false
         private set
 
+    internal fun consistent(status: CaptExtendedStatus) { trace?.consistent(status) }
+
     fun accept(command: Int, raw: ByteArray, request: ByteArray = byteArrayOf()): ByteArray {
         trace?.rawReply(command, raw, request)
         try {
             when (command) {
                 CaptJobProtocol.RESERVE_UNIT -> {
                     val id = CaptJobProtocol.parseReservedJob(raw)
+                    require(reservedJobId == null || releaseAcknowledged) { "Reservation already active" }
                     reservedJobId = id
                     endAcknowledged = false
                     abortAcknowledged = false
@@ -37,7 +40,13 @@ class CaptResponseContract(private val trace: CaptProtocolTrace? = null) {
                 }
                 else -> {
                     CaptCommandAcks.requireAccepted(command, raw)
-                    if (command == CaptJobProtocol.SET_JOB_INFO2 && request.size > 16) {
+                    if (command == CaptJobProtocol.SET_JOB_INFO2 || command == CaptJobProtocol.RELEASE_UNIT) {
+                        val offset = if (command == CaptJobProtocol.SET_JOB_INFO2) 18 else 0
+                        require(request.size >= offset + 2 && !releaseAcknowledged)
+                        val id = (request[offset].toInt() and 255) or ((request[offset + 1].toInt() and 255) shl 8)
+                        require(reservedJobId == id) { "Response does not belong to this reservation" }
+                    }
+                    if (command == CaptJobProtocol.SET_JOB_INFO2) {
                         when (request[16].toInt() and 255) {
                             CaptJobProtocol.END_FLAG -> endAcknowledged = true
                             CaptJobProtocol.ABORT_FLAG -> abortAcknowledged = true

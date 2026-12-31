@@ -68,7 +68,7 @@
     <string name="queue_cancel_waiting">Отменить ожидающие задания</string>
     <string name="queue_cancel_waiting_confirm">Отменить только ожидающие задания? Активное задание не прерывается.</string>
     <string name="queue_clear_history_only">Очистить историю</string>
-    <string name="queue_clear_history_confirm">Удалить завершённые записи и их отчёты, кроме заданий с сохранённым PDF для восстановления?</string>
+    <string name="queue_clear_history_confirm">Удалить завершённые записи и их отчёты? Задания с несверенным результатом и PDF для восстановления сохранятся.</string>
     <string name="document_saved_range_invalid">Сохранённый диапазон больше не подходит этому документу. Исправьте его вручную перед печатью.</string>
     <string name="queue_move_up">Выше в очереди</string>
     <string name="queue_move_down">Ниже в очереди</string>
@@ -107,7 +107,7 @@
     <string name="document_duplex_confirm">Два прохода, %1$d физических листов. Только одна копия и чётное число выбранных страниц PDF без фильтра и обратного порядка. Перед второй стороной будет пауза. Сначала проверьте ориентацию подачи на двух пробных страницах.</string>
     <string name="queue_duplex_turn">Проверь, что все листы первого прохода вышли. Проверь порядок и ориентацию стопки.</string>
     <string name="queue_duplex_resume">Печатать вторую сторону</string>
-    <string name="queue_duplex_turn_confirm">Все листы первого прохода вышли и переложены? Начать второй проход?</string>
+    <string name="queue_duplex_turn_confirm">Порядок и ориентация листов проверены? Продолжить печать оборотов?</string>
     <string name="queue_duplex_sides">Подтверждено сторон CAPT: %1$d из %2$d</string>
     <string name="queue_duplex_recovery">В двустороннем режиме укажите число напечатанных сторон в порядке проходов, а не количество физических листов. Перед продолжением вручную подготовьте правильную стопку для оставшихся сторон.</string>
     <string name="document_contrast">Контрастность полутонов</string>

@@ -8,8 +8,8 @@ object CaptPrinterRecovery {
 
     /** Valid only on the same aligned session that returned this reservation. */
     fun cancelOwned(query: (Int, ByteArray) -> ByteArray, jobId: Int, jobStarted: Boolean,
-                    responses: CaptResponseContract = CaptResponseContract()) {
-        require(jobId in 1..65535)
+                    responses: CaptResponseContract) {
+        require(jobId in 1..65535 && responses.reservedJobId == jobId && !responses.releaseAcknowledged)
         fun call(command: Int, body: ByteArray) {
             responses.accept(command, query(command, body), body)
         }
@@ -48,7 +48,16 @@ object CaptPrinterRecovery {
         fun readInput() = CaptInputStatusParser.parse(call(CaptJobProtocol.GET_INPUT_STATUS))
             .also { latestInput = it }
         fun readState() = CaptExtendedStatusParser.parse(call(CaptJobProtocol.GET_EXTENDED_STATUS))
-        fun state() = Lbp2900Status.settle(::readState, { readInput() }, now, pause)
+        fun state() = Lbp2900Status.settle(::readState, { readInput() }, now, pause).also { s ->
+            if (s.engineFlags != 0 || (s.basicStatusByte and 0x80) != 0 || s.pageReceived == null ||
+                ((s.engineCommunicationByte != 0 || s.paperAvailabilityByte != 0x80) && !isPaperOut(s)))
+                throw CaptRecoveryFailure("PRINTER_STATUS")
+        }
+        fun requireOffline(s: CaptExtendedStatus) {
+            if ((s.basicStatusByte and 0x10) == 0 || (s.auxiliaryByte and 4) != 0)
+                throw CaptRecoveryFailure("PRINTER_STATUS")
+            responses.consistent(s)
+        }
         fun zeroCounters(s: CaptExtendedStatus) = CaptPageCounterProgress.snapshot(s).let {
             it.decoding == 0 && it.printing == 0 && it.out == 0 && it.completed == 0 && it.received == 0
         }
@@ -60,6 +69,13 @@ object CaptPrinterRecovery {
         fun probe() {
             call(CaptJobProtocol.RESERVE_UNIT, CaptJobProtocol.reserveRequest())
             val id = checkNotNull(responses.reservedJobId)
+            // Reserve can change FREE. A new counter, fault or delivery indication
+            // invalidates this probe even though the Reserve ACK was positive.
+            val owned = state()
+            if ((owned.basicStatusByte and 0x8e) != 0 || owned.auxiliaryByte != 0 ||
+                owned.engineCommunicationByte != 0 || owned.paperAvailabilityByte != 0x80 ||
+                !zeroCounters(owned)) throw CaptRecoveryFailure("CAPT_IDLE_VERIFY_FAILED")
+            responses.consistent(owned)
             call(CaptJobProtocol.RELEASE_UNIT, CaptJobProtocol.pageNumber(id))
             readInput()
         }
@@ -75,34 +91,33 @@ object CaptPrinterRecovery {
             }
         }
         var s = state()
-        check(s.engineFlags == 0 && (s.engineCommunicationByte and 0xbf) == 0) {
-            "Hardware/communication fault prevents printer clear"
-        }
         // Pinned epilogue warns that clearing while Aux.PAPER_DELIVERY is set
         // can interrupt physical sheet delivery. A clear request is not a USB reset.
         val deliveryDeadline = now() + 15_000L
         var deliverySamples = 0
         while ((s.auxiliaryByte and 0x04) != 0 && now() < deliveryDeadline && deliverySamples++ < 126) {
-            pause(120); s = state()
-            check(s.engineFlags == 0 && (s.engineCommunicationByte and 0xbf) == 0) {
-                "Hardware fault while awaiting paper delivery"
-            }
+            pause(120)
+            s = state()
         }
-        if ((s.auxiliaryByte and 0x04) != 0) throw CaptRecoveryFailure("PAPER_DELIVERY_UNSETTLED")
+        if ((s.auxiliaryByte and 0x04) != 0 || now() > deliveryDeadline)
+            throw CaptRecoveryFailure("PAPER_DELIVERY_UNSETTLED")
         if (verifyOnly) {
             // The verification action cannot fall through to the global clear.
             // Historical nonzero counters are insufficient evidence of an idle printer.
             if (isPaperOut(s)) throw CaptRecoveryFailure("PAPER_OUT")
             if (!idleOffline(s) && !idleOnline(s)) throw CaptRecoveryFailure("CAPT_IDLE_VERIFY_FAILED")
             readInput()
-            requireIdle(state())
+            s = state()
+            requireIdle(s)
         }
         if (verifyOnly || idleOffline(s)) {
             // Verify an already empty, free printer without destructive commands.
             // One newly owned reservation only; any rejection aborts this attempt.
+            responses.consistent(s)
             probe()
             s = state()
             requireIdle(s)
+            responses.consistent(s)
             return Cleared(true, "IDLE_RESERVE_RELEASE")
         }
         if ((s.basicStatusByte and 0x10) == 0) call(CaptJobProtocol.GO_OFFLINE, byteArrayOf(0, 0))
@@ -111,36 +126,29 @@ object CaptPrinterRecovery {
         while ((s.basicStatusByte and 0x10) == 0 && now() < deadline && samples++ < 42) {
             pause(120)
             s = state()
-            check(s.engineFlags == 0) { "Engine fault during printer clear" }
         }
-        check((s.basicStatusByte and 0x10) != 0) { "Printer did not confirm offline; clear stopped" }
-        if (s.engineFlags != 0 || (s.engineCommunicationByte and 0xbf) != 0 ||
-            (s.auxiliaryByte and 0x04) != 0)
-            throw CaptRecoveryFailure("PRINTER_STATUS")
-        call(CaptJobProtocol.DISCARD_DATA)
-        call(CaptJobProtocol.CLEAR_MIS_PRINT)
-        call(CaptJobProtocol.CLEAR_ERROR)
+        if (now() > deadline) throw CaptRecoveryFailure("PRINTER_STATUS")
+        requireOffline(s)
+        for (command in listOf(CaptJobProtocol.DISCARD_DATA, CaptJobProtocol.CLEAR_MIS_PRINT,
+            CaptJobProtocol.CLEAR_ERROR)) {
+            call(command)
+            requireOffline(state())
+        }
         call(CaptJobProtocol.GO_ONLINE, CaptJobProtocol.goOnlineSettings())
         var online: CaptExtendedStatus? = null
         val onlineDeadline = now() + 5_000L
         repeat(42) {
             if (online == null && now() <= onlineDeadline) {
                 s = state()
-                check(s.engineFlags == 0 && (s.engineCommunicationByte and 0xbf) == 0) {
-                    "Hardware/communication fault during printer clear"
-                }
-                if (s.engineCommunicationByte == 0 && (s.basicStatusByte and 0x9e) == 0 &&
-                    zeroCounters(s) && (s.auxiliaryByte and 0x06) == 0) online = s
+                if (now() <= onlineDeadline && idleOnline(s)) online = s
                 else if (now() < onlineDeadline) pause(120)
             }
         }
-        check(online != null) { "Printer clear was not confirmed by online status/zero counters" }
+        responses.consistent(online ?: throw CaptRecoveryFailure("CAPT_IDLE_VERIFY_FAILED"))
         probe()
         s = state()
-        check(s.engineFlags == 0 && s.engineCommunicationByte == 0 &&
-            (s.basicStatusByte and 0x9e) == 0 && zeroCounters(s) && (s.auxiliaryByte and 0x06) == 0) {
-            "Printer changed state after release; clear not confirmed"
-        }
+        if (!idleOnline(s)) throw CaptRecoveryFailure("CAPT_IDLE_VERIFY_FAILED")
+        responses.consistent(s)
         // Engine/input readiness is not a physical paper-tray presence sensor.
         return Cleared(Lbp2900Status.paper(latestInput, s) == Lbp2900Status.Paper.VERIFIED)
     }

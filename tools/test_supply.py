@@ -102,13 +102,18 @@ class InventoryTest(unittest.TestCase):
         for variant in VARIANTS:
             self.package(variant)
 
-    def package(self, variant, lock=None, extra=False, font=b"font"):
+    def package(self, variant, lock=None, extra=False, font=b"font", upstream=None, license_text=b"fixture"):
         with zipfile.ZipFile(self.apks[variant], "w") as archive:
             archive.writestr("assets/unpack/user/fonts/fixture.ttf", font)
             for abi in ABIS if variant == "universal" else [variant]:
                 prefix = "assets/office-licenses/" + abi + "/"
-                for name in ("LICENSE", "CAPT-COPYING", "ndk/NOTICE.toolchain"):
-                    archive.writestr(prefix + name, b"fixture")
+                source_inputs = json.dumps({"upstream": upstream or self.lock,
+                                            "externalArchives": ["test"], "unpackedComponents": ["test"]}).encode()
+                for name in ("LICENSE", "CAPT-COPYING", "ndk/NOTICE.toolchain", "source-inputs.json"):
+                    source = self.root / "office-engine" / prefix / name
+                    source.parent.mkdir(parents=True, exist_ok=True)
+                    source.write_bytes(source_inputs if name == "source-inputs.json" else b"fixture")
+                    archive.writestr(prefix + name, source_inputs if name == "source-inputs.json" else license_text)
                 archive.writestr(prefix + "source-lock.json", json.dumps(lock or self.lock))
                 libs = []
                 for name in {"liblo-native-code.so", "libc++_shared.so"} | CAPT_LIBRARIES:
@@ -149,6 +154,16 @@ class InventoryTest(unittest.TestCase):
             with self.subTest(case=case):
                 self.package("x86_64", **case)
                 with self.assertRaises(ValueError):
+                    self.record()
+
+    def test_source_metadata_and_license_must_match_each_abi(self):
+        for case, reason in ((dict(upstream=dict(self.lock, commit="c" * 40)), "source inputs"),
+                             (dict(license_text=b"changed"), "notice differs")):
+            with self.subTest(case=case):
+                # Even identical changes in the split and universal APK must be rejected.
+                self.package("universal", **case)
+                self.package("x86_64", **case)
+                with self.assertRaisesRegex(ValueError, reason):
                     self.record()
 
     def test_different_pre_or_post_strip_bytes_stop_packaging(self):

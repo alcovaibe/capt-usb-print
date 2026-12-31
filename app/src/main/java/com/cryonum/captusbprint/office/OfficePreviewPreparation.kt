@@ -8,6 +8,7 @@ import android.net.Uri
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.core.Orientation
 import com.cryonum.captusbprint.document.PrivateDocumentImport
+import com.cryonum.captusbprint.document.RasterMemoryPolicy
 import com.cryonum.captusbprint.queue.PrintQueueRuntime
 import java.io.Closeable
 import java.io.File
@@ -110,7 +111,9 @@ internal class OfficePreviewPreparation(
             val stopped = { stale.asBoolean || cancelled() }
             resources.before(0, stopped)
             var peak = 0L
-            val bitmap = PreviewTileBudget.render(PrintQueueRuntime.lowMemoryMode(),
+            val smallOnly = RasterMemoryPolicy.pdfRows(PrintQueueRuntime.lowMemoryMode(),
+                Runtime.getRuntime().maxMemory()) == 64
+            val bitmap = PreviewTileBudget.render(smallOnly,
                 pressure = { resources.preferSmallTiles }) { small, checkpoint ->
                 requireNotNull(ready.document).session.renderPreparedPrintPreview(
                     page, tonerSaver, contrastPercent, lowMemory = small, detail = detail,

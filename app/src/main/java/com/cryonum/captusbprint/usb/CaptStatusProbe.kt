@@ -115,6 +115,8 @@ object CaptStatusProbe {
         val iface = interfaces.singleOrNull {
             it.id == unique.interfaceId && it.alternateSetting == unique.alternateSetting
         } ?: throw CaptStatusProbeException("Интерфейс не удалось однозначно сопоставить.")
+        if (iface.interfaceClass != UsbConstants.USB_CLASS_PRINTER || iface.interfaceSubclass != 1)
+            throw CaptStatusProbeException("Выбранный интерфейс не принадлежит принтеру.")
         val inEndpoint = findEndpoint(iface, unique.inAddress, UsbConstants.USB_DIR_IN)
         val outEndpoint = findEndpoint(iface, unique.outAddress, UsbConstants.USB_DIR_OUT)
 
@@ -156,6 +158,7 @@ object CaptStatusProbe {
 
     private fun exchange(connection: UsbDeviceConnection, inEndpoint: UsbEndpoint,
         outEndpoint: UsbEndpoint, commandToSend: Int): CaptStatusProbeResult {
+        require(commandToSend in setOf(GET_BASIC_STATUS, GET_EXTENDED_STATUS, GET_INPUT_STATUS, GET_PRINTER_INFO))
         val request = CaptFrame.encode(commandToSend)
         val written = try {
             connection.bulkTransfer(outEndpoint, request, request.size, USB_TIMEOUT_MS)

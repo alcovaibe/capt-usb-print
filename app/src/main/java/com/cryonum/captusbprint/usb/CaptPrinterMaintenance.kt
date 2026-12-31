@@ -89,6 +89,8 @@ internal object CaptPrinterMaintenance {
             CaptUsbSession.open(context, device,
                 { Thread.currentThread().isInterrupted }, trace, "EXPLICIT_PRINTER_CLEAR").use { usb ->
                 val cleared = CaptPrinterRecovery.clearAndVerify(query = { command, payload ->
+                    if (command == CaptJobProtocol.RESERVE_UNIT)
+                        check(selectedDevice() == device) { "USB_DEVICE_CHANGED" }
                     check(attachment == UsbAttachmentEpoch.session()) { "USB_DEVICE_CHANGED" }
                     usb.query(command, payload)
                 }, now = { SystemClock.elapsedRealtime() }, pause = { Thread.sleep(it) },
@@ -110,6 +112,7 @@ internal object CaptPrinterMaintenance {
                 else -> error.message?.takeIf { it.matches(Regex("[A-Z_]{1,64}")) }
                     ?: if (error is IllegalArgumentException) "CAPT_STATUS_INVALID" else "CLEAR_NOT_CONFIRMED"
             }
+            if (error is CaptRecoveryFailure) trace.event("STATUS_CONFLICT", mapOf("failureCode" to code))
             val fields = mutableMapOf<String, Any?>("failureClass" to code)
             if (error is CaptReplyReadFailure) {
                 fields["transportRecovery"] = "POWER_CYCLE_RECONNECT_AND_EXPLICIT_CLEAR"

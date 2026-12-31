@@ -247,6 +247,7 @@ class MainActivity : ComponentActivity() {
     private fun homeState(): List<Any?> {
         val records = PrintQueueRuntime.snapshot()
         return listOf(PrintQueueRuntime.maintenanceState(), PrintQueueRuntime.isPaused(),
+            PrintQueueRuntime.pendingSystemJobs().size,
             records.count { !it.phase.terminal }, records.any { it.phase == QueuePhase.WAITING_PAPER },
             records.any { it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed }, UsbAttachmentEpoch.current())
     }
@@ -259,6 +260,7 @@ class MainActivity : ComponentActivity() {
         val paused = PrintQueueRuntime.isPaused()
         val maintenance = PrintQueueRuntime.maintenanceState()
         val clearPause = paused && live == 0 && ready && maintenance in setOf("", "CLEARED") &&
+            PrintQueueRuntime.pendingSystemJobs().isEmpty() &&
             records.none { it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed }
         val printer = CaptUi.card(c)
         printer.addView(CaptUi.label(c, getString(R.string.rd_model), R.drawable.ui_ic_printer,
@@ -271,6 +273,7 @@ class MainActivity : ComponentActivity() {
                 CaptPrinterStateStore.snapshot(c).optBoolean("paperReady"))
             val line = when {
                 maintenance == "CLEAR_REJECTED" -> R.string.clear_rejected
+                maintenance == "VERIFY_REJECTED" -> R.string.verify_rejected
                 maintenance == "WRITE_UNCERTAIN" -> R.string.write_uncertain
                 maintenance == "WAITING_WRITER" -> R.string.writer_busy
                 maintenance == "PAPER_NOT_READY" -> R.string.verify_printer_unknown

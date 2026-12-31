@@ -22,6 +22,26 @@ import com.cryonum.captusbprint.printservice.CanonUsbAvailability
 class PrintQueueActivity : ComponentActivity() {
     private lateinit var jobs: LinearLayout
     private lateinit var scroll: ScrollView
+    private val dialogs = mutableSetOf<AlertDialog>()
+    private var options: PopupMenu? = null
+    private var dialogEpoch = UsbAttachmentEpoch.current()
+
+    private fun AlertDialog.Builder.showInQueue() = create().showInQueue()
+
+    private fun AlertDialog.showInQueue(): AlertDialog {
+        dialogs.add(this)
+        setOnDismissListener { dialogs.remove(this) }
+        show()
+        return this
+    }
+
+    private fun closePrompts() {
+        options?.dismiss()
+        options = null
+        dialogs.toList().forEach { it.dismiss() }
+        dialogs.clear()
+    }
+
     private val exportWorker = Executors.newSingleThreadExecutor()
     private var filter = QueueFilter.ALL
     private var search = ""
@@ -35,6 +55,10 @@ class PrintQueueActivity : ComponentActivity() {
         if (!isDestroyed && !isFinishing && !updateProgress()) render()
     }
     private val listener: () -> Unit = {
+        if (dialogEpoch != UsbAttachmentEpoch.current()) {
+            dialogEpoch = UsbAttachmentEpoch.current()
+            closePrompts()
+        }
         if (!isDestroyed && !isFinishing && !updatePosted) {
             updatePosted = true
             scroll.postOnAnimation(progressUpdate)
@@ -115,7 +139,7 @@ class PrintQueueActivity : ComponentActivity() {
                 runCatching { PrintQueueRuntime.cancel(id) }.onFailure {
                     Toast.makeText(this, R.string.failure_preparation, Toast.LENGTH_LONG).show()
                 }
-            }.show()
+            }.showInQueue()
     }
 
     private fun sideLabel(row: QueueRecord, index: Int): String {
@@ -134,16 +158,19 @@ class PrintQueueActivity : ComponentActivity() {
     }
 
     private fun confirmContinuation(row: QueueRecord, index: Int, message: String, start: (Boolean) -> Unit) {
+        val epoch = UsbAttachmentEpoch.current()
         val hint = stackHint(row, index)
         val ready = CheckBox(this).apply { isSaveEnabled = false; setText(R.string.stack_ready) }
         val builder = AlertDialog.Builder(this).setMessage(listOfNotNull(message,
             sideLabel(row, index), hint, getString(R.string.one_job_only)).joinToString("\n\n"))
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(R.string.queue_paper_continue_action) { _, _ ->
-                if (hint == null || ready.isChecked) start(ready.isChecked)
+                if (epoch != UsbAttachmentEpoch.current() || isFinishing || isDestroyed)
+                    Toast.makeText(this, R.string.queue_refresh_required, Toast.LENGTH_LONG).show()
+                else if (hint == null || ready.isChecked) start(ready.isChecked)
             }
         if (hint != null) builder.setView(ready)
-        val dialog = builder.show()
+        val dialog = builder.showInQueue()
         if (hint != null) {
             val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             button.isEnabled = false
@@ -196,7 +223,9 @@ class PrintQueueActivity : ComponentActivity() {
         val note = CaptUi.card(c, R.color.ui_amber, R.color.ui_amber)
         note.addView(CaptUi.label(c, getString(R.string.rd_pass), R.drawable.ui_ic_ok, R.color.ui_warning, bold = true))
         val count = row.sheets - row.confirmed
-        note.addView(CaptUi.label(c, getString(R.string.rd_reload,
+        val plan = PrintQueueRuntime.localPlan(row.id)
+        val inProgress = plan != null && plan.outputOffset + row.confirmed > plan.pageIndices.size / 2
+        note.addView(CaptUi.label(c, getString(if (inProgress) R.string.stack_remaining else R.string.rd_reload,
             resources.getQuantityString(R.plurals.rd_sheets, count, count)), bold = true))
         note.addView(CaptUi.label(c, getString(R.string.queue_duplex_turn), small = true))
         stackHint(row, row.confirmed)?.let { note.addView(CaptUi.label(c, it, bold = true)) }
@@ -207,7 +236,6 @@ class PrintQueueActivity : ComponentActivity() {
             gravity = android.view.Gravity.CENTER
             setPadding(0, CaptUi.dp(c, 12), 0, CaptUi.dp(c, 12))
         }
-        val plan = PrintQueueRuntime.localPlan(row.id)
         for (index in 1..minOf(count, 2)) {
             val side = plan?.plannedSide(row.confirmed + index - 1)
             val front = side?.frontPage ?: continue
@@ -227,7 +255,7 @@ class PrintQueueActivity : ComponentActivity() {
         scheme.addView(CaptUi.label(c, getString(R.string.rd_stack_hint), small = true))
         jobs.addView(scheme, CaptUi.gap(c, 16))
         return CheckBox(c).apply {
-            setText(R.string.rd_reloaded)
+            setText(if (inProgress) R.string.stack_ready else R.string.rd_reloaded)
             isSaveEnabled = false
             isChecked = false
             jobs.addView(this, CaptUi.gap(c))
@@ -260,10 +288,16 @@ class PrintQueueActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(scroll)
         scroll.post { scroll.post { scroll.scrollTo(0, savedInstanceState?.getInt("scroll") ?: 0) } }
     }
-    override fun onStart() { super.onStart(); PrintQueueRuntime.addListener(listener); render() }
+    override fun onStart() {
+        super.onStart()
+        dialogEpoch = UsbAttachmentEpoch.current()
+        PrintQueueRuntime.addListener(listener)
+        render()
+    }
     override fun onResume() { super.onResume(); render() }
     override fun onStop() {
         PrintQueueRuntime.removeListener(listener)
+        closePrompts()
         scroll.removeCallbacks(progressUpdate)
         updatePosted = false
         super.onStop()
@@ -300,6 +334,9 @@ class PrintQueueActivity : ComponentActivity() {
             actions.filter { it.isEnabled }.forEach { button ->
                 menu.menu.add(button.text).setOnMenuItemClickListener { button.performClick() }
             }
+            options?.dismiss()
+            options = menu
+            menu.setOnDismissListener { if (options === it) options = null }
             menu.show()
         })
         actions.add(Button(this).apply {
@@ -312,7 +349,7 @@ class PrintQueueActivity : ComponentActivity() {
                         "\n\n" + getString(R.string.queue_statistics_origin,
                             stats.jobs-stats.systemJobs,stats.confirmedSides-stats.systemConfirmedSides,
                             stats.systemJobs,stats.systemConfirmedSides,stats.reprintJobs,stats.uncertainConfirmedSides))
-                    .setPositiveButton(android.R.string.ok,null).show()
+                    .setPositiveButton(android.R.string.ok,null).showInQueue()
             }
         })
         val preserved = PrintQueueRuntime.preservedUnknownBytes()
@@ -337,6 +374,7 @@ class PrintQueueActivity : ComponentActivity() {
             "BUSY" -> R.string.queue_clear_busy
             "WAITING_WRITER" -> R.string.writer_busy
             "CLEAR_REJECTED" -> R.string.clear_rejected
+            "VERIFY_REJECTED" -> R.string.verify_rejected
             "WRITE_UNCERTAIN" -> R.string.write_uncertain
             "PAPER_OUT" -> R.string.rd_paper
             "CLEARED" -> R.string.verify_printer_ok
@@ -359,7 +397,7 @@ class PrintQueueActivity : ComponentActivity() {
                         runCatching { PrintQueueService.clearPrinter(this, verifyOnly = true) }.onFailure {
                             Toast.makeText(this, R.string.queue_start_failed, Toast.LENGTH_LONG).show()
                         }
-                    }.show()
+                    }.showInQueue()
             }, CaptUi.gap(this))
         }
         if (!usbReady) {
@@ -395,7 +433,7 @@ class PrintQueueActivity : ComponentActivity() {
                             Toast.makeText(this@PrintQueueActivity, reason, Toast.LENGTH_LONG).show()
                             render()
                         }
-                    }.show()
+                    }.showInQueue()
             }
         })
         actions.add(Button(this).apply {
@@ -403,7 +441,7 @@ class PrintQueueActivity : ComponentActivity() {
             setOnClickListener {
                 AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_cancel_waiting_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.cancelWaitingJobs() }.show()
+                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.cancelWaitingJobs() }.showInQueue()
             }
         })
         actions.add(Button(this).apply {
@@ -415,7 +453,7 @@ class PrintQueueActivity : ComponentActivity() {
                         runCatching { PrintQueueRuntime.clearHistoryOnly() }
                             .onFailure { Toast.makeText(this@PrintQueueActivity,R.string.failure_history,Toast.LENGTH_LONG).show() }
                         render()
-                    }.show()
+                    }.showInQueue()
             }
         })
         actions.add(Button(this).apply {
@@ -424,7 +462,7 @@ class PrintQueueActivity : ComponentActivity() {
             setOnClickListener {
                 AlertDialog.Builder(this@PrintQueueActivity).setMessage(R.string.queue_pause_boundary_confirm)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.pauseAtBoundary() }.show()
+                    .setPositiveButton(android.R.string.ok) { _, _ -> PrintQueueRuntime.pauseAtBoundary() }.showInQueue()
             }
         })
         if (issue != null && turnJob != null && !turning) {
@@ -439,17 +477,19 @@ class PrintQueueActivity : ComponentActivity() {
                 QueuePhase.WAITING_PRINTER, QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION) }) {
             val waiting = records.filter { it.phase == QueuePhase.QUEUED }
             val waitingIds = waiting.map { it.id }.toSet()
+            val pendingSystem = PrintQueueRuntime.pendingSystemJobs()
+            val totalWaiting = waiting.size + pendingSystem.size
             val reviewed = records.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed }
                 .map { it.id }.toSet()
             val turn = waiting.any { it.duplexAwaitingTurn }
             val label = when {
                 turn -> R.string.queue_duplex_resume
-                waiting.isEmpty() -> R.string.queue_enable_new
+                totalWaiting == 0 -> R.string.queue_enable_new
                 else -> R.string.queue_resume
             }
             val check = if (turn) turnover(requireNotNull(turnJob)) else null
-            if (!turn) jobs.addView(CaptUi.label(this, if (waiting.isEmpty()) getString(R.string.queue_paused_empty)
-                else getString(R.string.queue_paused_count, waiting.size), R.drawable.ui_ic_pause, R.color.ui_warning))
+            if (!turn) jobs.addView(CaptUi.label(this, if (totalWaiting == 0) getString(R.string.queue_paused_empty)
+                else getString(R.string.queue_paused_count, totalWaiting), R.drawable.ui_ic_pause, R.color.ui_warning))
             val checkHint = CaptUi.label(this, getString(R.string.rd_ready_check), tone = R.color.ui_muted, small = true)
             jobs.addView(Button(this).apply {
                 setText(label)
@@ -468,10 +508,12 @@ class PrintQueueActivity : ComponentActivity() {
                     val message = buildString {
                         append(when {
                             turn -> getString(R.string.queue_duplex_turn_confirm) + "\n" + getString(R.string.one_job_only)
-                            waiting.isEmpty() -> getString(R.string.queue_enable_new_confirm)
-                            else -> getString(R.string.queue_resume_count_confirm, waiting.size)
+                            totalWaiting == 0 -> getString(R.string.queue_enable_new_confirm)
+                            else -> getString(R.string.queue_resume_count_confirm, totalWaiting)
                         })
                         if (!turn) waiting.forEach { append("\n• " + jobTitle(it)) }
+                        if (!turn && pendingSystem.isNotEmpty())
+                            append("\n• " + getString(R.string.pending_android_jobs, pendingSystem.size))
                         if (reviewed.isNotEmpty()) append("\n\n" + getString(R.string.queue_review_unknown,
                             reviewed.joinToString(", ") { it.toString().takeLast(6) }))
                     }
@@ -480,13 +522,15 @@ class PrintQueueActivity : ComponentActivity() {
                         .setPositiveButton(label) { _, _ ->
                             val attempt = PrintAttempts.begin(this@PrintQueueActivity, "QUEUE_RESUME")
                             runCatching {
-                                PrintQueueRuntime.resumeAfterInspection(turn, connection.deviceName, epoch, waitingIds, reviewed)
+                                PrintQueueRuntime.resumeAfterInspection(turn, connection.deviceName, epoch, waitingIds,
+                                    reviewed, pendingSystem, turnJob?.id)
                                 if (waiting.isNotEmpty()) runCatching { PrintQueueService.start(this@PrintQueueActivity) }.onFailure {
                                     PrintQueueRuntime.pauseAtBoundary()
                                     throw it
                                 }
                                 PrintAttempts.record(this@PrintQueueActivity, attempt,
-                                    if (waiting.isEmpty()) "INTAKE_ENABLED" else "QUEUE_RESUMED", jobId = waiting.firstOrNull()?.id)
+                                    if (totalWaiting == 0) "INTAKE_ENABLED" else "QUEUE_RESUMED",
+                                    jobId = turnJob?.id ?: waiting.firstOrNull()?.id)
                             }.onFailure { error ->
                                 PrintAttempts.record(this@PrintQueueActivity, attempt, "REJECTED",
                                     error.message ?: "SERVICE_START_FAILED")
@@ -494,7 +538,7 @@ class PrintQueueActivity : ComponentActivity() {
                                     R.string.queue_refresh_required, Toast.LENGTH_LONG).show()
                             }
                             render()
-                        }.show()
+                        }.showInQueue()
                 }
             }, CaptUi.gap(this))
             if (turn) jobs.addView(checkHint)
@@ -620,7 +664,7 @@ class PrintQueueActivity : ComponentActivity() {
                                     render()
                                 }
                             }
-                        }.show()
+                        }.showInQueue()
                 }
             })
             val editable = PrintQueueRuntime.editablePlan(record.id)
@@ -668,7 +712,7 @@ class PrintQueueActivity : ComponentActivity() {
                             .setNegativeButton(android.R.string.cancel, null)
                             .setPositiveButton(android.R.string.ok) { _, _ ->
                                 runCatching { PrintQueueRuntime.discardRecovery(record.id) }
-                            }.show()
+                            }.showInQueue()
                     }
                 })
             }
@@ -694,7 +738,7 @@ class PrintQueueActivity : ComponentActivity() {
                             runCatching { PrintQueueRuntime.removeHistory(record.id) }
                                 .onFailure { Toast.makeText(this@PrintQueueActivity,R.string.failure_history,Toast.LENGTH_LONG).show() }
                             render()
-                        }.show()
+                        }.showInQueue()
                 }
             })
             CaptUi.fold(card, R.string.rd_details, tools, record.phase == QueuePhase.OUTCOME_UNKNOWN && !record.outcomeReviewed)
@@ -726,7 +770,7 @@ class PrintQueueActivity : ComponentActivity() {
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 filter=historyModes[mode.selectedItemPosition.coerceIn(0,historyModes.lastIndex)]
                 search=input.text.toString().trim(); render()
-            }.show()
+            }.showInQueue()
     }
 
     private fun showDetails(id: Long) {
@@ -786,7 +830,7 @@ class PrintQueueActivity : ComponentActivity() {
         val view = TextView(this).apply { text = info; setTextIsSelectable(true); setPadding(24,16,24,16) }
         AlertDialog.Builder(this).setTitle(R.string.queue_details)
             .setView(ScrollView(this).apply { addView(view) })
-            .setPositiveButton(android.R.string.ok,null).show()
+            .setPositiveButton(android.R.string.ok,null).showInQueue()
     }
 
     private fun editWaiting(record: QueueRecord, plan: com.cryonum.captusbprint.core.JobSpecification) {
@@ -823,10 +867,10 @@ class PrintQueueActivity : ComponentActivity() {
                                 }
                             }
                         }
-                    }.show()
+                    }.showInQueue()
             }
         }
-        dialog.show()
+        dialog.showInQueue()
     }
 
     private fun manualRecovery(record: QueueRecord) {
@@ -876,7 +920,7 @@ class PrintQueueActivity : ComponentActivity() {
                 confirm(last)
             }
         }
-        dialog.show()
+        dialog.showInQueue()
     }
 
     override fun onDestroy() { exportWorker.shutdown(); super.onDestroy() }

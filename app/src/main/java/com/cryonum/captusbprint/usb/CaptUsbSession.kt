@@ -104,8 +104,8 @@ internal class CaptUsbSession private constructor(
                 protocol.event("USB_LEASE_REJECTED", mapOf("type" to error.javaClass.simpleName))
                 throw error
             }
-            protocol.event("USB_LEASE_ACQUIRED")
             try {
+            protocol.event("USB_LEASE_ACQUIRED")
             val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
             val printers = usb.deviceList.values.filter {
                 UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"

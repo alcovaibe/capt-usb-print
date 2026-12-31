@@ -53,8 +53,9 @@ class CaptPrinterRecoveryTest {
         val device = normal()
         assertTrue(clear(device).paperReady)
         assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GO_OFFLINE, P.GET_EXTENDED_STATUS,
-            P.DISCARD_DATA, P.CLEAR_MIS_PRINT, P.CLEAR_ERROR, P.GO_ONLINE,
-            P.GET_EXTENDED_STATUS, P.RESERVE_UNIT, P.RELEASE_UNIT,
+            P.DISCARD_DATA, P.GET_EXTENDED_STATUS, P.CLEAR_MIS_PRINT, P.GET_EXTENDED_STATUS,
+            P.CLEAR_ERROR, P.GET_EXTENDED_STATUS, P.GO_ONLINE,
+            P.GET_EXTENDED_STATUS, P.RESERVE_UNIT, P.GET_EXTENDED_STATUS, P.RELEASE_UNIT,
             P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands)
         assertEquals(0x8001, device.releasedId)
     }
@@ -76,7 +77,7 @@ class CaptPrinterRecoveryTest {
         assertTrue(result.paperReady)
         assertEquals("IDLE_RESERVE_RELEASE", result.verification)
         assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS,
-            P.RESERVE_UNIT, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands)
+            P.RESERVE_UNIT, P.GET_EXTENDED_STATUS, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands)
         assertEquals(0x8001, device.releasedId)
     }
 
@@ -118,7 +119,7 @@ class CaptPrinterRecoveryTest {
 
     @Test fun changedCountersAfterIdleProbePreventClearSuccess() {
         var samples = 0
-        val device = Device { _, _ -> if (samples++ == 0) status(0x31) else status(0x31, completed = 1) }
+        val device = Device { _, _ -> if (samples++ < 2) status(0x31) else status(0x31, completed = 1) }
         val error = assertThrows(CaptRecoveryFailure::class.java) { clear(device) }
         assertEquals("CAPT_IDLE_VERIFY_FAILED", error.code)
         assertEquals(1, device.commands.count { it == P.RESERVE_UNIT })
@@ -154,7 +155,8 @@ class CaptPrinterRecoveryTest {
         val stale = Device { offline, _ -> status(if (offline) 0x11 else 1, completed = 2) }
         assertThrows(IllegalStateException::class.java) { clear(stale) }
         assertFalse(stale.commands.contains(P.RESERVE_UNIT))
-        assertTrue(stale.commands.size < 50)
+        assertEquals(List(42) { P.GET_EXTENDED_STATUS },
+            stale.commands.drop(stale.commands.indexOf(P.GO_ONLINE) + 1))
     }
     @Test fun inputNotReadyDoesNotPermitPaperContinuation() {
         val device = normal().apply { paperInput = 0x80 }
@@ -185,14 +187,22 @@ class CaptPrinterRecoveryTest {
     }
     @Test fun cancelBeforeJobInfoStartReleasesOnlyItsOwnValidReservation() {
         val commands = ArrayList<Int>()
+        val responses = CaptResponseContract()
+        responses.accept(P.RESERVE_UNIT, CaptFrame.encode(P.RESERVE_UNIT, byteArrayOf(0, 0, 0x34, 0x12)))
+        assertThrows(IllegalArgumentException::class.java) {
+            CaptPrinterRecovery.cancelOwned({ _, _ -> error("Foreign JobID") }, 0x1235, true, responses)
+        }
         CaptPrinterRecovery.cancelOwned({ cmd, bytes ->
             commands += cmd
             assertArrayEquals(byteArrayOf(0x34, 0x12), bytes)
             CaptFrame.encode(cmd, byteArrayOf(0, 0))
-        }, 0x1234, false)
+        }, 0x1234, false, responses)
         assertEquals(listOf(P.RELEASE_UNIT), commands)
         assertThrows(IllegalArgumentException::class.java) {
-            CaptPrinterRecovery.cancelOwned({ _, _ -> error("No USB") }, 0, true)
+            CaptPrinterRecovery.cancelOwned({ _, _ -> error("Reused JobID") }, 0x1234, false, responses)
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            CaptPrinterRecovery.cancelOwned({ _, _ -> error("No USB") }, 0, true, responses)
         }
     }
 
@@ -210,7 +220,7 @@ class CaptPrinterRecoveryTest {
         val idle = Device { _, _ -> status() }
         assertTrue(verify(idle).paperReady)
         assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS,
-            P.RESERVE_UNIT, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), idle.commands)
+            P.RESERVE_UNIT, P.GET_EXTENDED_STATUS, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), idle.commands)
         assertFalse(idle.commands.contains(P.DISCARD_DATA))
     }
 
@@ -258,5 +268,67 @@ class CaptPrinterRecoveryTest {
         assertFalse(contract.releaseAcknowledged)
         contract.accept(P.RELEASE_UNIT, CaptFrame.encode(P.RELEASE_UNIT, byteArrayOf(0, 0)), P.pageNumber(42))
         assertTrue(contract.releaseAcknowledged)
+    }
+
+    @Test fun clearStopsIfDeliveryOrBasicErrorAppearsBetweenMutations() {
+        for (command in listOf(P.DISCARD_DATA, P.CLEAR_MIS_PRINT, P.CLEAR_ERROR)) {
+            for (fault in listOf(4, 0x80)) {
+                lateinit var device: Device
+                device = Device { offline, _ ->
+                    status(if (offline) 0x11 else 1, completed = 2).also {
+                        if (command in device.commands) {
+                            if (fault == 4) it[12] = 4 else it[4] = 0x91.toByte()
+                        }
+                    }
+                }
+                assertEquals("PRINTER_STATUS", assertThrows(CaptRecoveryFailure::class.java) { clear(device) }.code)
+                assertEquals(listOf(command, P.GET_EXTENDED_STATUS), device.commands.takeLast(2))
+                assertNull(device.releasedId)
+            }
+        }
+    }
+
+    @Test fun verifyStopsOnLostReadOrNewDeliveryAfterReserveEvenWithAnOwnedId() {
+        for (lostRead in listOf(false, true)) {
+            lateinit var device: Device
+            device = Device { _, _ ->
+                status().also {
+                    if (P.RESERVE_UNIT in device.commands) {
+                        if (lostRead) throw CaptReplyReadFailure("Incomplete CAPT reply", byteArrayOf(), 56)
+                        it[12] = 4
+                    }
+                }
+            }
+            val error = assertThrows(IllegalStateException::class.java) { verify(device) }
+            assertEquals(lostRead, error is CaptReplyReadFailure)
+            assertEquals(listOf(P.RESERVE_UNIT, P.GET_EXTENDED_STATUS), device.commands.takeLast(2))
+            assertNull(device.releasedId)
+            assertFalse(P.DISCARD_DATA in device.commands)
+        }
+    }
+
+    @Test fun anAckForAnotherJobCannotRecordEndOrRelease() {
+        val contract = CaptResponseContract()
+        contract.accept(P.RESERVE_UNIT, CaptFrame.encode(P.RESERVE_UNIT, byteArrayOf(0, 0, 42, 0)))
+        for ((cmd, request) in listOf(P.SET_JOB_INFO2 to P.jobInfo(43, P.END_FLAG),
+            P.RELEASE_UNIT to P.pageNumber(43))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                contract.accept(cmd, CaptFrame.encode(cmd, byteArrayOf(0, 0)), request)
+            }
+        }
+        assertFalse(contract.endAcknowledged)
+        assertFalse(contract.releaseAcknowledged)
+    }
+
+    @Test fun failedFinalVerificationReadIsNotSuccessfulEvenAfterRelease() {
+        lateinit var device: Device
+        device = Device { _, _ ->
+            if (device.releasedId != null) throw CaptReplyReadFailure("Incomplete CAPT reply", byteArrayOf(1), 56)
+            status()
+        }
+        assertThrows(CaptReplyReadFailure::class.java) { verify(device) }
+        assertEquals(1, device.commands.count { it == P.RESERVE_UNIT })
+        assertEquals(listOf(P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), device.commands.takeLast(3))
+        assertFalse(P.DISCARD_DATA in device.commands)
     }
 }

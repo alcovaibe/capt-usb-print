@@ -75,6 +75,15 @@ def apk_inventory(apk, variant, lock, fonts, version, root=None):
             notices = f"assets/office-licenses/{abi}/"
             if json.loads(archive.read(notices + "source-lock.json")) != lock:
                 raise ValueError(f"Wrong Office revision for {abi}")
+            sources = json.loads(archive.read(notices + "source-inputs.json"))
+            if (sources.get("upstream") != lock or not sources.get("externalArchives")
+                    or not sources.get("unpackedComponents")):
+                raise ValueError(f"Wrong Office source inputs for {abi}")
+            if root:
+                for name in ("source-inputs.json", "LICENSE", "CAPT-COPYING", "ndk/NOTICE.toolchain"):
+                    source = root / "office-engine" / notices / name
+                    if not source.stat().st_size or sha(source) != entry_sha(archive, notices + name):
+                        raise ValueError(f"Packaged Office notice differs from input: {abi}/{name}")
             runtime = json.loads(archive.read(notices + "native-runtime.json"))
             if runtime["abi"] != abi or runtime["ndkVersion"] != lock["ndk"]:
                 raise ValueError(f"Wrong native metadata for {abi}")

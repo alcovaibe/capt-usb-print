@@ -141,6 +141,30 @@ class UpdateControllerTest {
         controller.close()
     }
 
+    @Test fun staleResultDoesNotDeleteASystemOwnedApk() = runBlocking {
+        val file = java.io.File.createTempFile("update-system", ".apk")
+        try {
+            lateinit var controller: UpdateController
+            val source = object : UpdateDownloader {
+                override suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit): java.io.File {
+                    controller.dismiss()
+                    return file
+                }
+                override suspend fun verify(file: java.io.File, release: UpdateManifest.Release) = Unit
+                override fun keepsDownloadedFile(file: java.io.File) = true
+            }
+            controller = UpdateController(this, UpdateSource { snapshot() }, Preferences(), true, 99, 37,
+                { 100000000L }, { 100000000L }, source)
+            controller.enterMain()
+            controller.download()
+            assertEquals(UpdateStatus.IDLE, controller.state.value.status)
+            assertTrue(file.isFile)
+        } finally {
+            file.delete()
+        }
+        Unit
+    }
+
     @Test fun cancelledDownloadCannotReopenDialogAndInternalCannotDownload() = runBlocking {
         for (enabled in listOf(true, false)) {
             var calls = 0
@@ -198,5 +222,20 @@ class UpdateControllerTest {
             downloadResource<Any>(UpdateStatus.NO_STORAGE) { throw SecurityException() }
         }
         assertEquals(UpdateStatus.NO_STORAGE, error.status)
+    }
+
+    @Test fun downloadRowsAreClosedBeforeDeliveryEvenOnReadFailureOrCancellation() {
+        var closed = 0
+        fun row() = java.io.Closeable { closed++ }
+        assertEquals(42, readDownloadRow(row()) { 42 })
+        assertEquals(1, closed)
+        assertThrows(IllegalStateException::class.java) {
+            readDownloadRow(row()) { error("column unavailable") }
+        }
+        assertThrows(kotlinx.coroutines.CancellationException::class.java) {
+            readDownloadRow(row()) { throw kotlinx.coroutines.CancellationException() }
+        }
+        assertNull(readDownloadRow<java.io.Closeable, Int>(null) { 0 })
+        assertEquals(3, closed)
     }
 }

@@ -43,6 +43,7 @@ class CaptReplyReader(
                     if (count in 1..requested) frame.copyOfRange(offset, offset + count) else null)
                 if (count !in 1..requested) fail("Incomplete CAPT reply")
                 received += count
+                if (now() > deadline) fail("Timed out reading CAPT reply")
             }
         }
         readTo(6, 5000)

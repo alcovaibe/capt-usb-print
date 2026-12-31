@@ -52,6 +52,7 @@ object CaptDocumentPreflight {
             fun read(command: Int, label: String): ByteArray {
                 guard()
                 val raw = query(command)
+                if (now() > deadline) throw CaptPreflightFailure("PRINTER_STATUS", "$phase status deadline exceeded")
                 val hex = raw.take(64).joinToString(" ") {
                     String.format(Locale.ROOT, "%02X", it.toInt() and 255)
                 }
@@ -82,7 +83,7 @@ object CaptDocumentPreflight {
                 note("$phase: LBP2900 ExtendedStatus/InputStatus settled after ${index + 1} sample(s)")
                 return extended
             }
-            if (inputPending) {
+            if (inputPending && index < MAX_SAMPLES - 1 && now() < deadline) {
                 parse(phase) { CaptInputStatusParser.parse(read(CaptJobProtocol.GET_INPUT_STATUS, "GetInputStatus")) }
                 // Only a fresh ExtendedStatus can show that the request cleared.
             }

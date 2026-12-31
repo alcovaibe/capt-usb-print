@@ -105,6 +105,13 @@ internal object SupportReportSmoke {
             check(unknown.getJSONArray("relation").toString().contains("CONNECTION_UNKNOWN"))
             val attachment = com.cryonum.captusbprint.usb.UsbAttachmentEpoch.session()
             old.put("usbSession", attachment)
+            // Same source revision and display version, different Android build.
+            old.put("versionCode", BuildConfig.VERSION_CODE - 1)
+            latest.writeText(old.toString())
+            val previousBuild = JSONObject(QueueReportBundle.create(fixture).readText()).getJSONObject("latestPdfPrint")
+            check(previousBuild.getString("reportRole") == "ARCHIVE" &&
+                previousBuild.getJSONArray("relation").toString().contains("OTHER_BUILD"))
+            old.put("versionCode", BuildConfig.VERSION_CODE)
             latest.writeText(old.toString())
             val service = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.file(fixture)
             service.writeText(JSONObject().put("action", "GLOBAL_CLEAR").put("cleared", true)

@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="report_archived">Это архивная попытка. По ней нельзя судить о текущей готовности принтера.</string>
+    <string name="pending_android_jobs">Из службы печати Android ожидают загрузки %1$d заданий</string>
+    <string name="verify_rejected">Принтер отклонил проверку готовности. Проверьте лоток и состояние устройства. Очередь на паузе.</string>
+    <string name="stack_remaining">Проверьте оставшуюся стопку в лотке (%1$s). Уже отпечатанные с обеих сторон листы уберите.</string>
     <string name="verify_printer">Проверить готовность</string>
     <string name="verify_printer_detail">Сначала прочитаем статус. Если принтер свободен, проверим резервирование и освобождение без печати и очистки. Прежние задания останутся на паузе.</string>
     <string name="verify_printer_ok">Проверка принтера пройдена. Бумага готова по данным устройства.</string>

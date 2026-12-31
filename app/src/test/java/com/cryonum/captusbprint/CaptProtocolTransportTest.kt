@@ -195,8 +195,10 @@ class CaptProtocolTransportTest {
         val records = events(trace)
         assertEquals(1L, records.first()["exchange"])
         assertEquals(2L, records.last()["exchange"])
+        val contract = CaptResponseContract(trace)
+        contract.accept(P.RESERVE_UNIT, hex("A0 A2 08 00 00 00 2A 00"))
         trace.begin(P.SET_JOB_INFO2)
-        CaptResponseContract(trace).accept(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
+        contract.accept(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
             P.jobInfo(42, P.END_FLAG))
         assertEquals(6, events(trace).last()["jobFlag"])
         assertEquals(42, events(trace).last()["jobId"])
@@ -241,6 +243,7 @@ class CaptProtocolTransportTest {
         assertEquals(1499, events(trace).last()["repeatCount"])
         trace.consistent(CaptExtendedStatusParser.parse(extended))
         repeat(120) { trace.event("OTHER") }
+        trace.event("PAPER_OUT_OBSERVED")
         trace.event("STATUS_CONFLICT", mapOf("failureCode" to "LATE_PAGE_COUNTER_CHANGE"))
         trace.event("CLEANUP_STARTED")
         repeat(120) { trace.event("OTHER") }
@@ -250,8 +253,21 @@ class CaptProtocolTransportTest {
         val kept = trace.snapshot()["milestones"] as List<*>
         assertTrue(kept.size + events(trace).size <= 96)
         val names = kept.map { (it as Map<*, *>)["event"] }
-        assertTrue(names.containsAll(listOf("PAGE_ANNOUNCED", "LAST_CONSISTENT_STATUS", "STATUS_CONFLICT",
+        assertTrue(names.containsAll(listOf("PAGE_ANNOUNCED", "LAST_CONSISTENT_STATUS", "PAPER_OUT_OBSERVED", "STATUS_CONFLICT",
             "CLEANUP_STARTED", "CLEANUP_FAILED", "PRINT_STOPPED")))
         assertTrue(DiagnosticJson.stringify(kept).contains("LATE_PAGE_COUNTER_CHANGE"))
+    }
+
+    @Test fun completeFrameReturnedAfterDeadlineIsStillAReadFailure() {
+        for (delayAt in listOf(6, 56)) {
+            val channel = Channel(extended)
+            val error = assertThrows(CaptReplyReadFailure::class.java) {
+                CaptReplyReader(channel, CaptProtocolTrace(),
+                    { if (channel.consumed >= delayAt) 7_000L else 0L }, { false }).read(P.GET_EXTENDED_STATUS)
+            }
+            assertEquals(delayAt, error.partialFrame.size)
+            assertEquals(delayAt, channel.consumed)
+            assertEquals("Timed out reading CAPT reply", error.message)
+        }
     }
 }

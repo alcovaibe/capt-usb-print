@@ -130,7 +130,7 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     fun showDocument() { visibility = View.VISIBLE }
 
     fun setLoading() {
-        dismissDetail()
+        cancelDetail()
         detailHint.visibility = View.GONE
         expand.visibility = View.GONE
         spinner.visibility = View.VISIBLE
@@ -212,24 +212,38 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
             setBackgroundColor(Color.WHITE)
             minimumHeight = detail.height
         }
-        detailDialog = AlertDialog.Builder(context)
+        val dialog = AlertDialog.Builder(context)
             .setTitle(R.string.detail_title)
             .setView(crop)
             .setPositiveButton(android.R.string.ok, null)
             .setOnDismissListener {
+                if (detailDialog === it) detailDialog = null
                 crop.setImageDrawable(null)
                 detail.recycle()
-            }.show()
+            }.create()
+        try {
+            dialog.show()
+            detailDialog = dialog
+        } catch (_: android.view.WindowManager.BadTokenException) {
+            crop.setImageDrawable(null)
+            detail.recycle()
+        }
     }
 
-    private fun dismissDetail() {
+    override fun onDetachedFromWindow() {
+        cancelDetail()
+        super.onDetachedFromWindow()
+    }
+
+    fun cancelDetail() {
+        image.isEnabled = onDetail != null
         detailDialog?.dismiss()
         detailDialog = null
         detailHint.setText(R.string.detail_tap)
     }
 
     fun clearImage() {
-        dismissDetail()
+        cancelDetail()
         detailHint.visibility = View.GONE
         displayed = null
         expand.visibility = View.GONE

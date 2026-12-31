@@ -32,6 +32,8 @@ internal object QueueReportBundle {
     private fun summary(record: QueueRecord) = JSONObject().apply {
         put("jobId", record.id); put("format", record.format); put("phase", record.phase.name)
         put("sheets", record.sheets); put("confirmed", record.confirmed)
+        put("completedAtMillis", record.completedAtMillis ?: JSONObject.NULL)
+        put("outcomeReviewed", record.outcomeReviewed)
         put("failureClass", record.failure ?: JSONObject.NULL)
         put("usbStarted", record.usbStarted); put("cancelRequested", record.cancelRequested)
         put("ready", record.ready); put("duplexAwaitingTurn", record.duplexAwaitingTurn)
@@ -92,11 +94,12 @@ internal object QueueReportBundle {
         }
         val at = item.optLong("generatedAtMillis", item.optLong("startedAtMillis", -1L))
         val stamp = OperationHistory(at, value("sourceRevision").orEmpty(), value("appVersion").orEmpty(),
-            value("usbSession"))
-        val reasons = stamp.relation(now, incident, revision, version, attachment)
+            value("usbSession"), value("versionCode")?.toIntOrNull())
+        val reasons = stamp.relation(now, incident, revision, version, attachment, BuildConfig.VERSION_CODE)
         return JSONObject().apply {
             put("atMillis", at.takeIf { it > 0 } ?: JSONObject.NULL)
             put("appVersion", value("appVersion") ?: JSONObject.NULL)
+            put("versionCode", stamp.code ?: JSONObject.NULL)
             put("sourceRevision", value("sourceRevision") ?: JSONObject.NULL)
             put("usbSession", stamp.attachment ?: JSONObject.NULL)
             put("attemptId", value("attemptId") ?: trace?.opt("sessionId") ?: JSONObject.NULL)
@@ -124,11 +127,17 @@ internal object QueueReportBundle {
         current?.getJSONArray("queueRecords")?.let { linked ->
             for (i in 0 until linked.length()) currentIds.add(linked.getJSONObject(i).getLong("jobId"))
         }
+        // A request from a previous connection may still be the newest request.
+        // Its position in the journal alone does not establish a current USB link.
+        val request = current?.let { describe(it, generatedAt, null, attachment) }
+        val requestRole = request?.getString("reportRole") ?: "ARCHIVE"
+        current?.put("reportRole", requestRole)?.put("relation", request?.getJSONArray("relation"))
         // Only the detached export snapshot receives role labels. The local journal is read-only.
         for (i in 0 until attempts.length()) {
             val item = attempts.getJSONObject(i)
-            val role = if (item.getString("attemptId") == current?.getString("attemptId")) "CURRENT" else "ARCHIVE"
+            val role = if (item.getString("attemptId") == current?.getString("attemptId")) requestRole else "ARCHIVE"
             item.put("reportRole", role)
+            item.put("relation", describe(item, generatedAt, null, attachment).getJSONArray("relation"))
         }
         val omissions = JSONArray()
         var used = 0
@@ -150,8 +159,10 @@ internal object QueueReportBundle {
             .put("reportWarning", PrintQueueRuntime.hasReportWarning())
             .put("inspectionRequired", JSONArray(records.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN &&
                 !it.outcomeReviewed }.map { it.id }))
-        overview.put("request", current?.let { describe(it, generatedAt, null, attachment) } ?: JSONObject.NULL)
-        var lastPrintTime: Long? = null
+        overview.put("request", request ?: JSONObject.NULL)
+        val checkpoint = lastUsbCheckpoint(records, generatedAt)
+        overview.put("lastUsbCheckpoint", checkpoint?.let(::summary) ?: JSONObject.NULL)
+        var lastPrintTime = checkpoint?.completedAtMillis
         fun report(source: File, kind: String, id: Long? = null, limit: Int = MAX_PART_BYTES,
                    ordinal: Int? = null): String? {
             fun omitted(reason: String) = omit(kind, reason, id, ordinal)
@@ -167,12 +178,14 @@ internal object QueueReportBundle {
                             item.optLong("generatedAtMillis", -1L) >= current.getLong("startedAtMillis"))
                     val sameBuild = item.optString("sourceRevision") == BuildConfig.SOURCE_REVISION &&
                         item.optString("appVersion") == BuildConfig.VERSION_NAME
-                    val details = describe(item, generatedAt, null, attachment)
+                    val details = describe(item, generatedAt, lastPrintTime, attachment)
                     val role = if (linked && sameBuild) details.getString("reportRole") else "ARCHIVE"
                     item.put("reportRole", role)
                     item.put("relation", details.getJSONArray("relation"))
                     if (kind == "latestPdfPrint") {
-                        lastPrintTime = item.optLong("generatedAtMillis").takeIf { it in 1..generatedAt }
+                        item.optLong("generatedAtMillis").takeIf { it in 1..generatedAt }?.let {
+                            lastPrintTime = maxOf(lastPrintTime ?: 0L, it)
+                        }
                         overview.put("print", details.put("reportRole", role))
                     }
                 } else if (kind == "printerMaintenance") {
@@ -237,7 +250,7 @@ internal object QueueReportBundle {
                     val existing = report(source, "job", record.id)
                     val json = existing ?: if (!source.exists() && !record.usbStarted && record.phase.terminal) {
                         summary(record).put("schemaVersion", 2).put("reportType", "queue_metadata_only")
-                            .put("reportRole", if (record.id in currentIds) "CURRENT" else "ARCHIVE")
+                            .put("reportRole", if (record.id in currentIds) requestRole else "ARCHIVE")
                             .put("requestedSheets", record.sheets).put("automaticRetry", false)
                             .put("result", JSONObject.NULL).toString()
                     } else null

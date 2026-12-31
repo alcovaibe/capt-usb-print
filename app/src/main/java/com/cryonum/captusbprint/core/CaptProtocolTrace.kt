@@ -52,6 +52,7 @@ class CaptProtocolTrace(
     private var endAcknowledged = false
     private var releaseAcknowledged = false
     private var abortAcknowledged = false
+    private var releaseCommitDeferred = false
     var lifecycle: ((Map<String, Any?>) -> Unit)? = null
     private var confirmedPages: Int? = null
     private var powerDownResponseWord: Int? = null
@@ -104,6 +105,7 @@ class CaptProtocolTrace(
                 if ("firstPage" !in markers) mark("firstPage", item)
                 mark("lastPage", item)
             }
+            "STATUS_CONFLICT" -> if ("firstConflict" !in markers) mark("firstConflict", item)
             "CLEANUP_STARTED" -> mark("cleanupStart", item)
             "CLEANUP_FAILED", "OWNED_JOB_CLEANED", "CLEAR_VERIFIED", "CLEAR_FAILED" -> mark("cleanupEnd", item)
             "PRINT_STOPPED", "PRINT_CONFIRMED" -> mark("outcome", item)
@@ -205,6 +207,16 @@ class CaptProtocolTrace(
         endAcknowledged = response.endAcknowledged
         abortAcknowledged = response.abortAcknowledged
         releaseAcknowledged = response.releaseAcknowledged
+        if (!releaseCommitDeferred || !releaseAcknowledged) lifecycle?.invoke(snapshot())
+    }
+
+    // Keep the durable open reservation while the cancellation path verifies
+    // delivery. An ACK alone must not admit another job after process death.
+    internal fun deferReleaseCommit() { releaseCommitDeferred = true }
+
+    internal fun commitVerifiedRelease() {
+        check(releaseCommitDeferred && releaseAcknowledged)
+        releaseCommitDeferred = false
         lifecycle?.invoke(snapshot())
     }
 

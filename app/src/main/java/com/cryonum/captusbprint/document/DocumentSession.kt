@@ -127,7 +127,7 @@ class DocumentSession internal constructor(
                     )
                     page.render(bitmap, clip, transform, print = false)
                     bitmap
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
                     bitmap.recycle()
                     throw error
                 }
@@ -152,7 +152,7 @@ class DocumentSession internal constructor(
             ?: throw IOException("Image decoder returned no preview")
         val oriented = try {
             applyExifOrientation(decoded)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             decoded.recycle()
             throw error
         }
@@ -171,7 +171,7 @@ class DocumentSession internal constructor(
                     sourceToDestination(oriented.width, oriented.height,
                         layout.content.asRectF(), rotation), Paint(Paint.FILTER_BITMAP_FLAG))
                 return paper
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 paper.recycle()
                 throw error
             }
@@ -206,8 +206,8 @@ class DocumentSession internal constructor(
                 val width = CaptTestPage.WIDTH
                 val height = CaptTestPage.HEIGHT
                 val band = Bitmap.createBitmap(width, CaptTestPage.BAND_LINES, Bitmap.Config.ARGB_8888)
-                val pixels = IntArray(width * CaptTestPage.BAND_LINES)
                 try {
+                    val pixels = IntArray(width * CaptTestPage.BAND_LINES)
                     var y = 0
                     while (y < height) {
                         if (cancelled() || Thread.currentThread().isInterrupted) {
@@ -301,8 +301,8 @@ class DocumentSession internal constructor(
         val tileRows = if (overview.format == DocumentFormat.PDF) pdfTileRows else 64
         fun emit(width: Int, height: Int, draw: (Bitmap, Rect, Matrix) -> Unit) {
             val bitmap = Bitmap.createBitmap(4960, tileRows, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(4960 * 64)
             try {
+                val pixels = IntArray(4960 * 64)
                 var y = 0
                 while (y < 7016) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
@@ -402,8 +402,8 @@ class DocumentSession internal constructor(
         val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         renderer.use { pdf ->
             val tile = Bitmap.createBitmap(width, tileRows, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(width * 64)
             try {
+                val pixels = IntArray(width * 64)
                 for (y in 0 until height step tileRows) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
                     val lines = minOf(tileRows, height - y)
@@ -453,13 +453,15 @@ class DocumentSession internal constructor(
         detail: Pair<Float, Float>? = null, observePdfRss: ((Long) -> Unit)? = null,
         cancelled: () -> Boolean): Bitmap {
         val tileRows = RasterMemoryPolicy.pdfRows(lowMemory, Runtime.getRuntime().maxMemory())
-        val raw = ByteArray(620 * 7016)
-        val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
+        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        val input = PreviewRaster.Input(orientation == Orientation.LANDSCAPE, detail)
+        val accept = input::accept
         if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows, tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
             preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent,
             tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins, observePdfRss = observePdfRss)
-        val raster = PreviewRaster(raw, orientation == Orientation.LANDSCAPE, detail)
+        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        val raster = input.raster()
         val row = IntArray(raster.width)
         val preview = Bitmap.createBitmap(raster.width, raster.height, Bitmap.Config.ARGB_8888)
         try {

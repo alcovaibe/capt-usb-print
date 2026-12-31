@@ -199,7 +199,9 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                 ui { previous.recreate() }
                 await { ui { direct.get()?.let { it !== previous && it.intakeSnapshot().ready } == true } }
                 intake = requireNotNull(direct.get())
-                check(ui { (intake as DocumentActivity).intakeSnapshot().format } == format)
+                val restored = ui { (intake as DocumentActivity).intakeSnapshot() }
+                check(restored.format == format)
+                if (extension == "pdf") check(restored.displayedPage == 4 && restored.printEnabled)
                 check(control("state").getInt("opens") == opens)
                 check(targetContext.contentResolver.persistedUriPermissions.map { it.uri to it.isReadPermission } == grants)
                 ui { intake!!.finish() }; intake = null
@@ -219,6 +221,12 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                 .setAction(Intent.ACTION_SEND).setType("application/msword").putExtra(Intent.EXTRA_STREAM,uri)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await { control("state").getInt("opens") > opens }
+            stage = "rotate-during-blocked-intake"
+            val previous = requireNotNull(intake)
+            ui { previous.recreate() }
+            await { ui { direct.get()?.let { it !== previous && it.intakeSnapshot().importing } == true } }
+            intake = requireNotNull(direct.get())
+            check(control("state").getInt("opens") == opens + 1)
             ui {
                 val matches = ArrayList<View>()
                 intake!!.findViewById<View>(android.R.id.content).findViewsWithText(matches,

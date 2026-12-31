@@ -12,6 +12,111 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class QueueAudit015Test {
+    @Test fun cancellingWhilePromotingInterruptsTheWriterAndShortensTheWait() {
+        val entered = CountDownLatch(1)
+        val exit = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        val writer = Thread {
+            entered.countDown()
+            try { exit.await() } catch (_: InterruptedException) {
+                interrupted.countDown()
+                exit.await() // simulate a writer that cannot leave native code yet
+            }
+        }.apply { start() }
+        var polls = 0
+        var stops = 0
+        try {
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            val before = System.nanoTime()
+            assertFalse(waitForWriter(writer, 15_000, 30,
+                stopping = { ++polls >= 2 }, onStop = { stops++; writer.interrupt() }))
+            assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - before) < 5_000)
+            assertTrue(interrupted.await(2, TimeUnit.SECONDS))
+            assertEquals(1, stops)
+            assertTrue(writer.isAlive)
+        } finally {
+            exit.countDown()
+            writer.join(2_000)
+        }
+        assertFalse(writer.isAlive)
+    }
+
+    @Test fun confirmOnlyTheDisplayedOrderAndSamePendingAndroidDocuments() {
+        val waiting = listOf(QueueRecord(12, "PDF", 3), QueueRecord(10, "SYSTEM_PDF", 1))
+        val ids = linkedSetOf(12L, 10L)
+        val pending = setOf("android-a")
+        assertTrue(sameResumeSelection(waiting, ids, pending, pending, null))
+        assertFalse(sameResumeSelection(waiting.reversed(), ids, pending, pending, null))
+        assertFalse(sameResumeSelection(waiting, ids, setOf("android-b"), pending, null))
+        assertFalse(sameResumeSelection(waiting, ids, pending, emptySet<String>(), null))
+        assertFalse(sameResumeSelection(waiting, ids, pending, pending, 12L))
+    }
+
+    @Test fun repeatPauseOrServiceStartFailureRevokesBackPassPermission() {
+        val plan = JobSpecification.create(6, "", 1, manualDuplex = true)
+        val q = DocumentQueue(isBackPass = { plan.isBackPass(it.confirmed) })
+        q.add(QueueRecord(1,"PDF",6, manualDuplex = true))
+        q.add(QueueRecord(2,"PDF",1))
+        q.next()
+        for (count in 3..4) {
+            q.update(1, QueuePhase.WAITING_PRINTER)
+            q.update(1, QueuePhase.TRANSMITTING, usbStarted = true)
+            q.update(1, QueuePhase.WAITING_CONFIRMATION, confirmed = count)
+            q.pauseForPrinter()
+            val row = q.parkSegment(1, count, paperTurn = count == 3)
+            assertTrue(row.duplexAwaitingTurn)
+            assertEquals(if (count == 3) 5 else 3, plan.plannedSide(count).frontPage)
+            q.resumeAfterInspection(turned = true)
+            q.pauseForPrinter() // failure after acceptance but before service startup
+            assertThrows(IllegalStateException::class.java) { q.resumeAfterInspection() }
+            assertNull(q.next())
+            q.resumeAfterInspection(turned = true)
+            assertEquals(1L, q.next()!!.id)
+        }
+        q.cancel(1)
+        q.update(1, QueuePhase.CANCELLED)
+        assertTrue(q.paused)
+        assertNull(q.next())
+    }
+
+    @Test fun suffixReprintAndRestoredBackSideCannotBypassStackCheck() {
+        val plan = JobSpecification.create(6, "", 1, manualDuplex = true).remainingAfterManualCheck(4)
+        for (restore in listOf(false, true)) {
+            val q = DocumentQueue(isBackPass = { plan.isBackPass(it.confirmed) })
+            val row = QueueRecord(21, "PDF", 2, manualDuplex = true, reprintOfId = 12)
+            if (restore) q.restore(listOf(row), publishedQueued = setOf(21L))
+            else { q.add(row.copy(ready = false)); q.activate(21) }
+            assertTrue(q.paused && q.snapshot().single().duplexAwaitingTurn)
+            assertThrows(IllegalStateException::class.java) { q.resumeAfterInspection() }
+            assertThrows(IllegalStateException::class.java) { plan.checkResumePlan(row.copy(manualDuplex = false)) }
+            q.resumeAfterInspection(turned = true)
+            assertEquals(21L, q.next()!!.id)
+        }
+    }
+
+    @Test fun restoredRasterCannotBorrowUnusedPagesOrCrossTheTurn() {
+        val plan = JobSpecification.create(6, "", 1, manualDuplex = true)
+        plan.checkRasterKeys(setOf(0, 2, 4), 2, true, 8)
+        plan.checkRasterKeys(setOf(5, 3, 1), 4, true, 8)
+        assertThrows(IllegalStateException::class.java) { plan.checkRasterKeys(setOf(4, 5, 3, 1), 4, true, 8) }
+        assertThrows(IllegalStateException::class.java) { plan.checkRasterKeys(setOf(5, 1), 4, true, 8) }
+        val grouped = JobSpecification.create(8, "", 1, pagesPerSheet = 2).remainingAfterManualCheck(1)
+        grouped.checkRasterKeys(setOf(2, 4, 6), 0, true, 4)
+        assertThrows(IllegalStateException::class.java) { grouped.checkRasterKeys(setOf(1, 2, 4, 6), 0, true, 4) }
+    }
+
+    @Test fun deviceGuardChecksTheSelectedJobEvenIfAnotherRestoredJobIsFirst() {
+        val q = DocumentQueue()
+        val first = QueueRecord(1, "PDF", 2)
+        val second = QueueRecord(2, "PDF", 1, manualDuplex = true, duplexAwaitingTurn = true)
+        q.restore(listOf(first, second), publishedQueued = setOf(1L,2L))
+        q.resumeAfterInspection(turned = true, only = 2L)
+        assertEquals(2L, q.candidate()!!.id)
+        q.finish(2)
+        assertTrue(q.paused)
+        assertNull(q.next())
+    }
+
     private fun DocumentQueue.finish(id: Long, count: Int = 1) {
         assertEquals(id, next()!!.id)
         update(id, QueuePhase.WAITING_PRINTER)
@@ -190,5 +295,17 @@ class QueueAudit015Test {
         assertEquals(listOf("BEFORE_INCIDENT","OTHER_BUILD","CONNECTION_UNKNOWN"), relation(100,"old", null))
         assertEquals(listOf("OTHER_CONNECTION"), relation(200, "abc", "first"))
         assertTrue(relation(200, "abc", "second").isEmpty())
+        val copied = OperationHistory(200, "abc", "0.1.5", "second", 1388)
+        assertEquals(listOf("OTHER_BUILD"), copied.relation(300, 180, "abc", "0.1.5", "second", 1389))
+    }
+
+    @Test fun failedLatestCopyCannotMakeAnOldMaintenanceReportCurrent() {
+        val actual = QueueRecord(10, "PDF", 2, QueuePhase.ERROR, usbStarted = true, completedAtMillis = 250)
+        val rows = listOf(actual, actual.copy(id = 9, completedAtMillis = 130),
+            actual.copy(id = 11, completedAtMillis = 350), actual.copy(id = 12, usbStarted = false, completedAtMillis = 270))
+        val live = lastUsbCheckpoint(rows, 300)
+        assertEquals(actual, live)
+        val clear = OperationHistory(220, "abc", "0.1.5", "first")
+        assertEquals(listOf("BEFORE_INCIDENT"), clear.relation(300, live?.completedAtMillis, "abc", "0.1.5", "first"))
     }
 }

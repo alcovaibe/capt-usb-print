@@ -73,7 +73,7 @@ class CaptDocumentPreflightTest {
         assertEquals("PRINTER_STATUS", assertThrows(CaptPreflightFailure::class.java) { probe.run() }.code)
         assertEquals(5_000L, probe.millis)
         assertEquals(21, probe.samples)
-        assertEquals(21, probe.commands.count { it == P.GET_INPUT_STATUS })
+        assertEquals(20, probe.commands.count { it == P.GET_INPUT_STATUS })
     }
 
     @Test fun hardwareFlagsOrMissingPaperStopImmediately() {
@@ -140,5 +140,11 @@ class CaptDocumentPreflightTest {
         }
         assertEquals("PRINTER_STATUS", assertThrows(CaptPreflightFailure::class.java) { probe.run() }.code)
         assertEquals(21, probe.samples)
+    }
+
+    @Test fun delayedPositiveReplyCannotAuthorizeReservation() {
+        val probe = Probe().apply { status = { millis += 5_001; extended } }
+        assertEquals("PRINTER_STATUS", assertThrows(CaptPreflightFailure::class.java) { probe.run() }.code)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS), probe.commands)
     }
 }

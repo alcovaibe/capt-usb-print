@@ -23,7 +23,10 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
 }
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
-internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { false }) {
+internal class DocumentQueue(
+    private val isBackPass: (QueueRecord) -> Boolean = { false },
+    private val protectedFile: (Long) -> Boolean = { false }
+) {
     // Session-local approval. Restoring a snapshot always requires a new decision.
     private var approvedOnly: Long? = null
     private fun eligible(row: QueueRecord) = row.phase == QueuePhase.QUEUED && row.ready &&
@@ -44,7 +47,9 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
     var paused = false; private set
     private var active: Long? = null
     @Synchronized fun snapshot() = records.toList()
-    @Synchronized fun hasRunnableWork() = records.any(::eligible)
+    @Synchronized fun candidate() = records.firstOrNull(::eligible)
+    @Synchronized fun singleApproval() = approvedOnly != null
+    @Synchronized fun hasRunnableWork() = candidate() != null
     @Synchronized fun add(record: QueueRecord) {
         require(record.id > 0 && record.sheets in 1..2000)
         check(records.none { it.id == record.id })
@@ -109,11 +114,14 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
         check(index >= 0 && records[index].phase == QueuePhase.QUEUED && !records[index].ready)
-        records[index] = records[index].copy(ready = true)
+        val row = records[index].copy(ready = true)
+        records[index] = row
+        // A reprint may itself be the suffix that starts on a back side.
+        if (row.manualDuplex && isBackPass(row)) pauseForPrinter()
     }
     @Synchronized fun next(): QueueRecord? {
         if (paused || active != null) return null
-        val record = records.firstOrNull(::eligible) ?: return null
+        val record = candidate() ?: return null
         active = record.id
         return update(record.id, QueuePhase.PREPARING)
     }
@@ -141,6 +149,7 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
+            duplexAwaitingTurn = false,
             usbStarted = old.usbStarted || usbStarted == true, failure = failure, outcomeReviewed = false,
             completedAtMillis = if (phase.terminal) System.currentTimeMillis() else null,
             preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
@@ -179,7 +188,7 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
         check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted && !old.cancelRequested)
         require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
         val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null,
-            duplexAwaitingTurn = paperTurn)
+            duplexAwaitingTurn = paperTurn || (old.manualDuplex && isBackPass(old)))
         records.removeAt(at); records.add(0, parked); active = null
         return parked
     }
@@ -247,7 +256,16 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
         }
         paused = false
     }
-    @Synchronized fun pauseForPrinter() { paused = true }
+    @Synchronized fun pauseForPrinter() {
+        paused = true
+        // A pause invalidates a prior stack acknowledgement, even if a service
+        // start failed before the worker got a chance to take the approved job.
+        records.indices.forEach { index ->
+            val row = records[index]
+            if (row.phase == QueuePhase.QUEUED && row.manualDuplex && !row.duplexAwaitingTurn &&
+                isBackPass(row)) records[index] = row.copy(duplexAwaitingTurn = true)
+        }
+    }
     @Synchronized fun resumePaper(id: Long) {
         check(active == null)
         val at = records.indexOfFirst { it.id == id }
@@ -309,8 +327,9 @@ internal class DocumentQueue(private val protectedFile: (Long) -> Boolean = { fa
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
                 failure = "PROCESS_INTERRUPTED", outcomeReviewed = false, preparationEtaSeconds = null, totalEtaSeconds = null))
         }
-        paused = wasPaused || bounded.any { !it.phase.terminal } || publishedQueued.isNotEmpty() ||
-            records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER }
+        if (wasPaused || bounded.any { !it.phase.terminal } || publishedQueued.isNotEmpty() ||
+            records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER })
+            pauseForPrinter()
     }
 }
 

@@ -198,4 +198,20 @@ class CaptDiagnosticSessionTest {
             assertEquals(false, result.report["recoveryCommandsSent"])
         }
     }
+
+    @Test fun failedInputDoesNotClaimPairedSampleOrPublishTransportMessage() {
+        val session = CaptDiagnosticSession("paper", { "time" }, { 0 }, {}, { false }, emptyMap())
+        val result = session.collect(readPaperEvidence = true) { block ->
+            block { command ->
+                if (command == CaptDiagnosticCommand.GetInputStatus) throw java.io.IOException("content://private/name")
+                reply(command)
+            }
+        }
+        val observation = (result.report["observations"] as List<*>).single() as Map<*, *>
+        assertEquals(false, observation["pairedInputSample"])
+        assertNull(observation["lbp2900InputHint"])
+        assertEquals("incomplete", result.outcome)
+        assertFalse(DiagnosticJson.stringify(result.report).contains("content://private/name"))
+        assertFalse(result.summary.contains("private"))
+    }
 }

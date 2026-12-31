@@ -24,7 +24,10 @@ class CaptPrintService : PrintService() {
     private val syncing = HashMap<PrintJobId, PrintJob>()
     private var connected = false
     private var drainScheduled = false
-    private class Handle(val job: PrintJob, val request: SystemPrintRequest?, val attemptId: String? = null) {
+    private class Handle(val job: PrintJob, val request: SystemPrintRequest?, val attemptId: String? = null,
+                         val selection: SystemUsbSelection? = null) {
+        val starting = StatusAttempts()
+        val blocking = StatusAttempts()
         val generation = PrintQueueRuntime.cancelGeneration()
         val cancelled = AtomicBoolean(false)
         var lastBlockReason: Int? = null
@@ -39,6 +42,11 @@ class CaptPrintService : PrintService() {
             main.postDelayed(this, 2500)
         }
     }
+    /** Main-thread snapshot only. Android identifiers never enter persistent queue state. */
+    private fun publishPending() {
+        PrintQueueRuntime.systemIntakePending(jobs.values.filter { it.queueId == null }.map { it.job.id }.toSet())
+    }
+
     private fun state(job: PrintJob) = when {
         job.isCompleted -> FrameworkState.COMPLETED
         job.isCancelled -> FrameworkState.CANCELLED
@@ -51,8 +59,10 @@ class CaptPrintService : PrintService() {
     /** Detach from intake before trying a terminal transition, even if Android replies false. */
     private fun finish(job: PrintJob, target: FrameworkState, message: Int = R.string.system_print_failed) {
         val id = job.id
-        val queueId = jobs.remove(id)?.queueId ?: job.tag?.removePrefix(QUEUE_TAG)?.toLongOrNull()
         if (syncing.containsKey(id)) return
+        val previous = jobs.remove(id)
+        publishPending()
+        val queueId = previous?.queueId ?: taggedSystemRecord(job.tag, PrintQueueRuntime.snapshot())?.id
         syncing[id] = job
         fun sync(attempt: Int) {
             if (!connected || syncing[id] !== job) return
@@ -77,6 +87,7 @@ class CaptPrintService : PrintService() {
     }
 
     override fun onConnected() {
+        if (connected) return
         connected = true
         PrintQueueRuntime.initialize(this)
         PrintQueueRuntime.addListener(listener)
@@ -90,12 +101,14 @@ class CaptPrintService : PrintService() {
     override fun onPrintJobQueued(printJob: PrintJob) {
         if (!connected || jobs.containsKey(printJob.id) || syncing.containsKey(printJob.id)) return
         if (!printJob.isQueued && !printJob.isStarted && !printJob.isBlocked) return
-        if (printJob.tag != null) { reconcile(printJob); return }
+        if (printJob.tag != null || !printJob.isQueued) { reconcile(printJob); return }
         val attemptId = PrintAttempts.begin(this, "SYSTEM_PRINT")
         SystemPrintDiagnostics.record(this, "JOB_RECEIVED")
         try {
             require(printJob.info.printerId == generatePrinterId(CanonUsbAvailability.LOCAL_ID))
             check(jobs.size < 4) { "SYSTEM_QUEUE_FULL" }
+            val selection = SystemUsbSelection(UsbAttachmentEpoch.current(),
+                CanonUsbAvailability.devices(this).singleOrNull()?.deviceName)
             val info = printJob.info
             val attributes = info.attributes
             val media = requireNotNull(attributes.mediaSize)
@@ -109,8 +122,8 @@ class CaptPrintService : PrintService() {
             SystemPrintDiagnostics.record(this, "REQUEST_SNAPSHOT", request)
             request.validate()
             check(printJob.setTag(WAITING_TAG))
-            check(ensureStarted(printJob))
-            jobs[printJob.id] = Handle(printJob, request, attemptId)
+            jobs[printJob.id] = Handle(printJob, request, attemptId, selection)
+            publishPending()
             SystemPrintDiagnostics.record(this, "REQUEST_VALIDATED", request)
             updateJobs()
         } catch (error: Exception) {
@@ -122,9 +135,9 @@ class CaptPrintService : PrintService() {
     }
 
     private fun reconcile(job: PrintJob) {
-        val id = job.tag?.removePrefix(QUEUE_TAG)?.toLongOrNull()
-        val record = PrintQueueRuntime.snapshot().firstOrNull { it.id == id }
-        val canReattach = record != null && !record.phase.terminal && PrintQueueRuntime.owns(record.id)
+        val record = taggedSystemRecord(job.tag, PrintQueueRuntime.snapshot())
+        val id = record?.id
+        val canReattach = record != null && record.ready && !record.phase.terminal && PrintQueueRuntime.owns(record.id)
         when (record?.phase) {
             QueuePhase.COUNTER_CONFIRMED -> finish(job, FrameworkState.COMPLETED)
             QueuePhase.CANCELLED -> finish(job, FrameworkState.CANCELLED)
@@ -135,7 +148,7 @@ class CaptPrintService : PrintService() {
                 jobs[job.id] = Handle(job, null).apply { queueId = record.id }
                 updateJobs()
             } else {
-                if (record != null && !record.phase.terminal) PrintQueueRuntime.cancel(record.id)
+                if (record != null && !record.phase.terminal) cancelQueueJob(record.id)
                 finish(job, FrameworkState.FAILED, R.string.system_interrupted)
             }
         }
@@ -159,6 +172,33 @@ class CaptPrintService : PrintService() {
         handle.attemptId?.let { PrintAttempts.record(this, it, stage, error, handle.queueId) }
     }
 
+    private fun cancelQueueJob(id: Long) {
+        try {
+            PrintQueueRuntime.cancel(id)
+        } catch (_: Exception) {
+            SystemPrintDiagnostics.record(this, "QUEUE_CANCEL_FAILED", queueId = id,
+                error = "QUEUE_PERSIST_FAILED")
+        }
+    }
+
+    private fun syncProgressState(handle: Handle, blockReason: Int? = null): Boolean {
+        val job = handle.job
+        val exhausted = (if (blockReason == null) handle.starting else handle.blocking).exhausted
+        val result = if (blockReason == null) {
+            handle.starting.tryChange({ job.isStarted }, { job.start() })
+        } else {
+            handle.blocking.tryChange({ job.isBlocked }, { job.block(getString(blockReason)) })
+        }
+        if (result == StatusSync.DONE) return true
+        if (exhausted) return false // Already reported. Only observe late state changes.
+        SystemPrintDiagnostics.record(this, "ANDROID_STATUS_" + result.name, queueId = handle.queueId,
+            error = "STATUS_MISMATCH", phase = if (blockReason == null) "START" else "BLOCK")
+        if (result == StatusSync.EXHAUSTED && handle.queueId == null && !handle.importing) {
+            finish(job, FrameworkState.FAILED, R.string.system_interrupted)
+        }
+        return false
+    }
+
     private fun block(handle: Handle, reason: Int) {
         if (handle.lastBlockReason != reason) {
             handle.lastBlockReason = reason
@@ -176,16 +216,22 @@ class CaptPrintService : PrintService() {
             trace(handle, "JOB_BLOCKED", code)
             SystemPrintDiagnostics.record(this, "JOB_BLOCKED", handle.request, handle.queueId, code)
         }
-        if (handle.job.isQueued && !ensureStarted(handle.job)) return
-        if (handle.job.isStarted && !handle.job.block(getString(reason)) && !handle.job.isBlocked)
-            SystemPrintDiagnostics.record(this, "ANDROID_BLOCK_REJECTED", queueId = handle.queueId)
-        else if (handle.job.isBlocked) handle.job.setStatus(getString(reason))
+        if (handle.job.isQueued && !syncProgressState(handle)) return
+        if (syncProgressState(handle, reason)) handle.job.setStatus(getString(reason))
     }
     private fun begin(handle: Handle) {
         if (handle.cancelled.get() || handle.importing || handle.queueId != null) return
-        val selectedEpoch = UsbAttachmentEpoch.current()
-        val device = CanonUsbAvailability.grantedDevice(this)
-        if (device == null) { block(handle, CanonUsbAvailability.reason(this)); return }
+        val selection = requireNotNull(handle.selection)
+        val device = CanonUsbAvailability.devices(this).singleOrNull()
+        if (!selection.matches(UsbAttachmentEpoch.current(), device?.deviceName)) {
+            trace(handle, "INTAKE_REJECTED", "USB_DEVICE_CHANGED")
+            SystemPrintDiagnostics.record(this, "INTAKE_REJECTED", error = "USB_DEVICE_CHANGED")
+            finish(handle.job, FrameworkState.FAILED, R.string.queue_usb_changed)
+            return
+        }
+        if (device == null || !CanonUsbAvailability.hasPermission(this, device)) {
+            block(handle, CanonUsbAvailability.reason(this)); return
+        }
         if (PrintQueueRuntime.isPaused()) {
             block(handle, when (PrintQueueRuntime.maintenanceState()) {
                 "CLEAR_REJECTED" -> R.string.clear_rejected
@@ -197,12 +243,12 @@ class CaptPrintService : PrintService() {
             }); return
         }
         if (!PrintQueueRuntime.hasRoom()) { block(handle, R.string.system_queue_full); return }
+        if (!syncProgressState(handle)) return
         handle.lastBlockReason = null
         trace(handle, "INTAKE_START")
         SystemPrintDiagnostics.record(this, "INTAKE_START", handle.request)
         var descriptor: android.os.ParcelFileDescriptor? = null
         try {
-            check(ensureStarted(handle.job))
             check(handle.job.setTag(INTAKE_TAG))
             descriptor = requireNotNull(handle.job.document.data)
             handle.importing = true
@@ -213,19 +259,27 @@ class CaptPrintService : PrintService() {
             intake.execute {
                 val outcome = runCatching {
                     PrintQueueRuntime.enqueueSystem(applicationContext, input, requireNotNull(handle.request),
-                        deviceKey, documentName, selectedEpoch,
+                        deviceKey, documentName, selection.epoch,
                         observedDevice = { com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(applicationContext) }) { handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() }
                 }
-                main.post {
+                val posted = main.post {
                     handle.importing = false
+                    if (!acceptsIntakeCallback(connected, jobs[handle.job.id], handle)) {
+                        outcome.getOrNull()?.let(::cancelQueueJob)
+                        return@post
+                    }
                     outcome.fold(onSuccess = { id ->
                         handle.queueId = id
-                        if (!connected || handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration()) {
-                            PrintQueueRuntime.cancel(id)
+                        publishPending()
+                        if (handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration() ||
+                            state(handle.job) != FrameworkState.ACTIVE) {
+                            cancelQueueJob(id)
                             trace(handle, "CANCELLED")
                             if (connected) { finish(handle.job, FrameworkState.CANCELLED) }
                         } else {
                             try {
+                                check(selection.matches(UsbAttachmentEpoch.current(),
+                                    CanonUsbAvailability.grantedDevice(this)?.deviceName)) { "USB_DEVICE_CHANGED" }
                                 check(handle.job.setTag(QUEUE_TAG + id))
                                 PrintQueueRuntime.activate(id)
                                 trace(handle, "QUEUE_ACCEPTED")
@@ -233,8 +287,9 @@ class CaptPrintService : PrintService() {
                                 scheduleDrain()
                             } catch (error: Exception) {
                                 trace(handle, "ACTIVATION_FAILED", errorCode(error))
-                                PrintQueueRuntime.cancel(id)
-                                finish(handle.job, FrameworkState.FAILED, R.string.system_intake_failed)
+                                cancelQueueJob(id)
+                                finish(handle.job, FrameworkState.FAILED, if (errorCode(error) == "USB_DEVICE_CHANGED")
+                                    R.string.queue_usb_changed else R.string.system_intake_failed)
                             }
                         }
                     }, onFailure = { error ->
@@ -251,6 +306,7 @@ class CaptPrintService : PrintService() {
                     })
                     if (connected) updateJobs()
                 }
+                if (!posted) outcome.getOrNull()?.let(::cancelQueueJob)
             }
         } catch (error: Exception) {
             runCatching { descriptor?.close() }
@@ -272,20 +328,23 @@ class CaptPrintService : PrintService() {
     }
     private fun updateJobs() {
         if (!connected) return
-        PrintQueueRuntime.systemIntakePending(jobs.values.any { it.queueId == null })
         val records = PrintQueueRuntime.snapshot().associateBy { it.id }
         jobs.values.toList().forEach { handle ->
             if (handle.generation != PrintQueueRuntime.cancelGeneration() && !handle.cancelled.get()) {
                 handle.cancelled.set(true)
-                handle.queueId?.let { PrintQueueRuntime.cancel(it) }
+                handle.queueId?.let { cancelQueueJob(it) }
                 if (!handle.importing && handle.queueId == null) {
                     finish(handle.job, FrameworkState.CANCELLED); return@forEach
                 }
             }
-            if (handle.job.isCancelled || handle.job.isFailed || handle.job.isCompleted) {
+            // For a completed local attempt, finish() records Android conflicts without
+            // replacing the physical result or submitting the job again.
+            if (records[handle.queueId]?.phase?.terminal != true &&
+                (handle.job.isCancelled || handle.job.isFailed || handle.job.isCompleted)) {
                 handle.cancelled.set(true)
-                handle.queueId?.let { PrintQueueRuntime.cancel(it) }
+                handle.queueId?.let { cancelQueueJob(it) }
                 jobs.remove(handle.job.id)
+                publishPending()
                 return@forEach
             }
             val id = handle.queueId
@@ -310,10 +369,7 @@ class CaptPrintService : PrintService() {
             } else if (PrintQueueRuntime.isPaused() && record.phase == QueuePhase.QUEUED) {
                 block(handle, R.string.system_queue_paused)
             } else {
-                if (!ensureStarted(handle.job)) {
-                    SystemPrintDiagnostics.record(this, "ANDROID_START_REJECTED", queueId = id)
-                    return@forEach
-                }
+                if (!syncProgressState(handle)) return@forEach
                 handle.lastBlockReason = null
                 handle.job.setProgress(record.confirmed.toFloat() / record.sheets)
                 handle.job.setStatus((if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
@@ -330,16 +386,18 @@ class CaptPrintService : PrintService() {
         if (jobs.values.any { it.queueId != null }) scheduleDrain()
     }
     override fun onRequestCancelPrintJob(printJob: PrintJob) {
+        if (!connected) return
         if (syncing.containsKey(printJob.id)) {
             SystemPrintDiagnostics.record(this, "CANCEL_DURING_STATUS_SYNC")
             return
         }
         val handle = jobs[printJob.id] ?: Handle(printJob, null).also {
-            it.queueId = printJob.tag?.removePrefix(QUEUE_TAG)?.toLongOrNull()
+            it.queueId = taggedSystemRecord(printJob.tag, PrintQueueRuntime.snapshot())?.id
             jobs[printJob.id] = it
+            publishPending()
         }
         handle.cancelled.set(true)
-        handle.queueId?.let { PrintQueueRuntime.cancel(it) }
+        handle.queueId?.let { cancelQueueJob(it) }
         if (!handle.importing && handle.queueId == null) { finish(printJob, FrameworkState.CANCELLED) }
         else printJob.setStatus(getString(R.string.system_cancelling))
         trace(handle, "CANCEL_REQUESTED")
@@ -361,12 +419,12 @@ class CaptPrintService : PrintService() {
             handle.cancelled.set(true)
             handle.queueId?.let { id ->
                 if (PrintQueueRuntime.snapshot().firstOrNull { it.id == id }?.phase != QueuePhase.WAITING_PAPER)
-                    runCatching { PrintQueueRuntime.cancel(id) }
+                    cancelQueueJob(id)
             }
         }
         jobs.clear()
         syncing.clear()
-        PrintQueueRuntime.systemIntakePending(false)
+        PrintQueueRuntime.systemIntakePending(emptySet())
         SystemPrintDiagnostics.record(this, "SERVICE_DISCONNECTED")
     }
     override fun onDestroy() {
@@ -380,6 +438,5 @@ class CaptPrintService : PrintService() {
     companion object {
         private const val WAITING_TAG = "capt-waiting"
         private const val INTAKE_TAG = "capt-intake"
-        private const val QUEUE_TAG = "capt-queue:"
     }
 }

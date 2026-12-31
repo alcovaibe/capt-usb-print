@@ -1,6 +1,8 @@
 package com.cryonum.captusbprint
 
 import com.cryonum.captusbprint.core.DocumentContinuation
+import com.cryonum.captusbprint.core.CaptReplyReadFailure
+import com.cryonum.captusbprint.queue.QueueConnectionGuard
 import com.cryonum.captusbprint.core.CaptProtocolTrace
 import com.cryonum.captusbprint.core.BulkChannel
 import com.cryonum.captusbprint.core.BulkIo
@@ -649,5 +651,116 @@ class PdfBatchEngineTest {
         assertEquals("failed_before_print_commands", result.outcome)
         assertEquals("QUEUE_PERSIST_FAILED", result.failureCode)
         assertEquals(listOf(P.GET_PRINTER_INFO, P.GET_EXTENDED_STATUS), printer.commands)
+    }
+
+    @Test fun attachmentChangeDuringReadOnlyPreflightStopsBeforeReservationMarker() {
+        for (changed in listOf(false, true)) {
+            var epoch = 5L
+            val selected = QueueConnectionGuard("printer", epoch)
+            val printer = Printer().apply { onExtended = { if (changed) epoch = 6L } }
+            var marker = false
+            val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet), { false }, openSession = { printer },
+                now = { 0L }, pause = {}, checkDevice = { selected.observe("printer", epoch) },
+                beforeReserve = { marker = true })
+            assertEquals(!changed, marker)
+            assertTrue(printer.closed)
+            if (changed) {
+                assertEquals("failed_before_print_commands", result.outcome)
+                assertEquals("USB_DEVICE_CHANGED", result.failureCode)
+                assertEquals(listOf(P.GET_PRINTER_INFO, P.GET_EXTENDED_STATUS), printer.commands)
+            } else assertEquals("printer_counter_confirmed", result.outcome)
+        }
+    }
+
+    @Test fun lostStatusReadAfterReservationDoesNotSendAnAbortOrRelease() {
+        val printer = Printer().apply {
+            onExtended = {
+                if (powerConfigured) throw CaptReplyReadFailure("Incomplete CAPT reply", byteArrayOf(1), 56)
+            }
+        }
+        val result = run(printer)
+        assertEquals("unknown_after_print_command", result.outcome)
+        assertEquals("CAPT_TRANSPORT_INVALID", result.failureCode)
+        assertEquals(42, result.protocolDiagnostics["reservedJobId"])
+        assertEquals(false, result.protocolDiagnostics["releaseAcknowledged"])
+        assertEquals(listOf(P.RESERVE_UNIT, P.SET_POWER_DOWN, P.GET_EXTENDED_STATUS), printer.commands.takeLast(3))
+        assertTrue(printer.closed)
+    }
+
+    @Test fun cancelledReleaseDoesNotOpenAdmissionUntilPostReleaseDeliveryIsVerified() {
+        for (lostRead in listOf(false, true)) {
+            var cancel = false
+            var verified = false
+            val printer = Printer().apply {
+                onVideo = { cancel = true }
+                onExtended = {
+                    if (P.RELEASE_UNIT in commands) {
+                        if (lostRead) throw CaptReplyReadFailure("Incomplete CAPT reply", byteArrayOf(1), 56)
+                        verified = true
+                    }
+                }
+            }
+            val releases = mutableListOf<Boolean>()
+            val protocol = CaptProtocolTrace(recordEvents = false).apply {
+                lifecycle = { if (it["releaseAcknowledged"] == true) releases += verified }
+            }
+            val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet), { cancel }, openSession = { printer },
+                now = { 0L }, pause = {}, protocol = protocol)
+            assertEquals(if (lostRead) "unknown_after_print_command" else "cancelled", result.outcome)
+            assertEquals(true, result.protocolDiagnostics["releaseAcknowledged"])
+            assertEquals(if (lostRead) emptyList() else listOf(true), releases)
+            assertEquals(P.GET_EXTENDED_STATUS, printer.commands.last())
+        }
+    }
+
+    @Test fun earlierAdvanceAndResetCannotBecomeAStablePaperBoundary() {
+        for (inputPending in listOf(true, false)) {
+            var samples = 0
+            val printer = Printer().apply {
+                stalledPage = 1
+                statusOverride = { frame ->
+                    if (starts.isNotEmpty()) {
+                        if (++samples == 1) {
+                            frame[20] = 1
+                            if (inputPending) frame[5] = 0x8a.toByte()
+                        } else {
+                            frame[4] = 0x16
+                            frame[13] = 0x40
+                            frame[14] = 0
+                        }
+                    }
+                }
+            }
+            val result = run(printer)
+            assertEquals("unknown_after_print_command", result.outcome)
+            assertEquals("PRINTER_STATUS", result.failureCode)
+            assertNull(result.printerConfirmedPages)
+            assertEquals(listOf(1), printer.starts)
+            assertFalse(P.RELEASE_UNIT in printer.commands)
+        }
+    }
+
+    @Test fun alreadyPrintedOrFutureCountersCannotStartThisPage() {
+        for (offset in listOf(18, 20, 22, 24, 38)) {
+            val printer = Printer().apply {
+                statusOverride = { frame ->
+                    if (descriptors > 0) frame[offset] = if (offset in listOf(18, 38)) 2 else 1
+                }
+            }
+            val result = run(printer)
+            assertEquals("PRINTER_STATUS", result.failureCode)
+            assertTrue(printer.starts.isEmpty())
+            assertNull(result.printerConfirmedPages)
+        }
+    }
+
+    @Test fun unexpectedDeliveryInSetupStopsBeforeNextMutation() {
+        val printer = Printer().apply {
+            statusOverride = { frame -> if (P.DISCARD_DATA in commands) frame[12] = 4 }
+        }
+        val result = run(printer)
+        assertEquals("PRINTER_STATUS", result.failureCode)
+        assertEquals(listOf(P.DISCARD_DATA, P.GET_EXTENDED_STATUS), printer.commands.takeLast(2))
+        assertEquals(0, printer.descriptors)
     }
 }

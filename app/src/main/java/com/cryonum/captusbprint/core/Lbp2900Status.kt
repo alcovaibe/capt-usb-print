@@ -42,13 +42,16 @@ internal object Lbp2900Status {
         val deadline = now() + 5_000L
         repeat(21) { index ->
             val s = readExtended()
+            if (now() > deadline) throw CaptRecoveryFailure("CAPT_INPUT_STATUS_TIMEOUT")
             observe(s)
             if (stopOnPaperOut && CaptPrinterRecovery.isPaperOut(s)) return s
             if ((s.secondaryByte and 2) == 0) return s
-            if (s.engineFlags != 0 || (s.engineCommunicationByte and 0xbf) != 0 ||
+            if (s.engineFlags != 0 || s.pageReceived == null ||
+                (s.engineCommunicationByte != 0 && !CaptPrinterRecovery.isPaperOut(s)) ||
                 (s.basicStatusByte and 0x80) != 0) throw CaptRecoveryFailure("PRINTER_STATUS")
             if (index == 20 || now() >= deadline) throw CaptRecoveryFailure("CAPT_INPUT_STATUS_TIMEOUT")
             readInput()
+            if (now() > deadline) throw CaptRecoveryFailure("CAPT_INPUT_STATUS_TIMEOUT")
             pause(minOf(250L, (deadline - now()).coerceAtLeast(0L)))
         }
         error("Unreachable status budget")

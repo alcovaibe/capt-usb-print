@@ -72,6 +72,7 @@ class StageCRasterSmoke : Instrumentation() {
                 pdf.outputStream().use { doc.writeTo(it) }
             } finally { doc.close() }
             verifyRendererDeath(pdf)
+            verifyRendererLifecycle(pdf)
             for (file in listOf(png,jpeg,pdf)) {
                 val uri = FileProvider.getUriForFile(context,"${context.packageName}.reportprovider",file)
                 DocumentInspector.openSession(context,uri).use { source ->
@@ -132,6 +133,42 @@ class StageCRasterSmoke : Instrumentation() {
             result.putString("stream", "CAPT_STAGE_C_RASTER_SMOKE_FAILED: ${error.stackTraceToString()}")
             finish(Activity.RESULT_CANCELED,result)
         }
+    }
+
+    private fun verifyRendererLifecycle(file: File) {
+        fun descriptors(): Int = File("/proc/self/fd").listFiles().orEmpty().count { fd ->
+            runCatching { android.system.Os.readlink(fd.path).contains("pdf-tile") }.getOrDefault(false)
+        }
+        val before = descriptors()
+        var cancelled = false
+        IsolatedPdf.open(file, cancelled = { cancelled }).use { pdf ->
+            val closed = pdf.openPage(0)
+            check(runCatching { pdf.openPage(1) }.exceptionOrNull() is IllegalStateException)
+            closed.close()
+            closed.close()
+            pdf.openPage(1).use { page ->
+                // First two tiles share a byte count but have different row strides.
+                for ((width, height) in listOf(128 to 64, 64 to 128, 160 to 80, 128 to 64)) {
+                    val tile = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    try {
+                        val clip = Rect(0, 0, width, height)
+                        check(runCatching { closed.render(tile, clip, Matrix(), true) }
+                            .exceptionOrNull() is IllegalStateException)
+                        page.render(tile, clip, Matrix(), true)
+                        check(tile.getPixel(20, 20) == Color.BLACK)
+                        check(tile.getPixel(0, 0) == Color.WHITE)
+                        check(descriptors() <= before + 1)
+                    } finally { tile.recycle() }
+                }
+                val tile = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
+                try {
+                    cancelled = true
+                    check(runCatching { page.render(tile, Rect(0, 0, 128, 64), Matrix(), true) }
+                        .exceptionOrNull() is java.util.concurrent.CancellationException)
+                } finally { tile.recycle() }
+            }
+        }
+        check(descriptors() == before)
     }
 
     private fun verifyRendererDeath(file: File) {
