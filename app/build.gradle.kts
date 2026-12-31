@@ -1,3 +1,8 @@
+import java.security.MessageDigest
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.xpath.XPathFactory
+
 plugins {
     id("com.android.application")
 }
@@ -34,15 +39,12 @@ android {
             if (!splitApks) abiFilters += officeAbis
         }
         targetSdk = 36
-        // The GitHub Actions run number is monotonically increasing for private CI APKs.
-        // Local debug builds are deliberately not a stable upgrade channel.
-        val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER")
-            .orNull?.toIntOrNull()?.takeIf { it > 0 }
-        val signedVersionCode = providers.environmentVariable("APP_VERSION_CODE")
-            .orNull?.toIntOrNull()
-        // Keep CI debug APKs installable over previously tested builds (a2.22 used 1022).
-        // The signed-release job supplies the same 1000 + run-number value explicitly.
-        versionCode = signedVersionCode ?: ciRunNumber?.let { 1000 + it } ?: 1
+        // A release build number is versionCode - 1000, independent of PR/CI runs.
+        val configuredCode = rootProject.file("config/release-code.txt").readText().trim().toInt()
+        val signedVersionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toInt()
+        versionCode = signedVersionCode ?: configuredCode
+        if (releaseKeystorePath != null) require(requireNotNull(signedVersionCode) >= configuredCode)
+        val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
         val configuredVersion = rootProject.file("config/release-version.txt").readText().trim()
         require(configuredVersion == "legacy" || Regex("(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})").matches(configuredVersion)) {
             "Expected legacy or MAJOR.MINOR.PATCH"
@@ -144,4 +146,74 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coroutines.android)
     testImplementation(libs.junit)
+}
+
+// Capture exactly the release classpath that R8 receives. A resolved dependency
+// is a build input, not a claim that every class survives shrinking.
+tasks.register("recordReleaseInputs") {
+    val directory = layout.buildDirectory.dir("release-inputs")
+    val runtime = configurations.named("releaseRuntimeClasspath")
+    doLast {
+        val dir = directory.get().asFile.apply { mkdirs() }
+        // Artifact-only Gradle requests can resolve a POM without loading its parent.
+        // Resolve each inherited license POM explicitly through the same repositories.
+        val coordinate = Regex("[A-Za-z0-9_][A-Za-z0-9._+-]*:[A-Za-z0-9_][A-Za-z0-9._+-]*:[A-Za-z0-9_][A-Za-z0-9._+-]*")
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "")
+            setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "")
+        }
+        val xpath = XPathFactory.newInstance().newXPath()
+        val parentDirectory = dir.resolve("license-parents")
+        if (parentDirectory.exists()) check(parentDirectory.deleteRecursively())
+        val resolved = mutableMapOf<String, File>()
+        fun resolvePom(module: String): File {
+            require(module.matches(coordinate)) { "Invalid license POM coordinate: $module" }
+            return resolved.getOrPut(module) {
+                configurations.detachedConfiguration(dependencies.create("$module@pom"))
+                    .apply { isTransitive = false }.singleFile
+            }
+        }
+        fun recordLicenseParents(module: String, pom: File) {
+            var current = pom
+            val visited = mutableSetOf(module)
+            repeat(8) { depth ->
+                val document = factory.newDocumentBuilder().parse(current)
+                if (xpath.evaluate("boolean(/project/licenses/license/name[normalize-space(.) != ''])", document) == "true") return
+                require(depth < 7) { "License parent chain too deep for $module" }
+                val parts = listOf("groupId", "artifactId", "version").map {
+                    xpath.evaluate("/project/parent/$it", document).trim()
+                }
+                val parent = parts.joinToString(":")
+                require(parent.matches(coordinate) && visited.add(parent)) {
+                    "Missing, invalid or cyclic license POM parent for $module"
+                }
+                current = resolvePom(parent)
+                val target = parentDirectory.resolve(parts.joinToString("/") + "/resolved/" + parts[1] + "-" + parts[2] + ".pom")
+                target.parentFile.mkdirs()
+                current.copyTo(target, overwrite = true)
+            }
+        }
+        val rows = runtime.get().resolvedConfiguration.resolvedArtifacts.map { artifact ->
+            val name = artifact.moduleVersion.id.toString()
+            val pom = resolvePom(name)
+            val metadata = "$name.pom".replace(':', '_')
+            pom.copyTo(dir.resolve(metadata), overwrite = true)
+            recordLicenseParents(name, pom)
+            val digest = MessageDigest.getInstance("SHA-256")
+            artifact.file.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            listOf(name, artifact.file.name, hash, metadata).joinToString("\t")
+        }
+        require(rows.isNotEmpty())
+        dir.resolve("index.tsv").writeText(rows.sorted().joinToString("\n", postfix = "\n"))
+    }
 }

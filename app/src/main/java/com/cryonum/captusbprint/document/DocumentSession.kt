@@ -8,9 +8,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
-import android.os.ParcelFileDescriptor
 import com.cryonum.captusbprint.core.Orientation
 import com.cryonum.captusbprint.core.CaptTestPage
 import com.cryonum.captusbprint.core.JobSpecification
@@ -79,10 +77,7 @@ class DocumentSession internal constructor(
         check(!closed)
         if (overview.format != DocumentFormat.PDF)
             return listOf(PageOrientationChoice.AUTO.resolve(overview.width, overview.height))
-        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
-            descriptor.close(); throw error
-        }
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         return renderer.use { pdf ->
             check(pdf.pageCount == overview.pageCount)
             (0 until pdf.pageCount).map { index ->
@@ -112,13 +107,7 @@ class DocumentSession internal constructor(
 
     private fun renderPdf(index: Int, width: Int, height: Int,
                           orientation: Orientation, rotation: Int): Bitmap {
-        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try {
-            PdfRenderer(descriptor)
-        } catch (error: Exception) {
-            descriptor.close()
-            throw error
-        }
+        val renderer = IsolatedPdf.open(source)
         return renderer.use { pdf ->
             require(index < pdf.pageCount) { "PDF page index out of range" }
             pdf.openPage(index).use { page ->
@@ -136,9 +125,9 @@ class DocumentSession internal constructor(
                         ceil(target.right).toInt().coerceAtMost(layout.width),
                         ceil(target.bottom).toInt().coerceAtMost(layout.height)
                     )
-                    page.render(bitmap, clip, transform, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    page.render(bitmap, clip, transform, print = false)
                     bitmap
-                } catch (error: Exception) {
+                } catch (error: Throwable) {
                     bitmap.recycle()
                     throw error
                 }
@@ -163,7 +152,7 @@ class DocumentSession internal constructor(
             ?: throw IOException("Image decoder returned no preview")
         val oriented = try {
             applyExifOrientation(decoded)
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
             decoded.recycle()
             throw error
         }
@@ -182,7 +171,7 @@ class DocumentSession internal constructor(
                     sourceToDestination(oriented.width, oriented.height,
                         layout.content.asRectF(), rotation), Paint(Paint.FILTER_BITMAP_FLAG))
                 return paper
-            } catch (error: Exception) {
+            } catch (error: Throwable) {
                 paper.recycle()
                 throw error
             }
@@ -209,13 +198,7 @@ class DocumentSession internal constructor(
         require(preparedPdfLayout == null) { "Prepared PDF cannot use the legacy FIT pilot" }
         require(overview.format == DocumentFormat.PDF) { "Only PDF is supported by this offline band prototype" }
         require(pageIndex in 0 until overview.pageCount && (rotation == 0 || rotation == 90))
-        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try {
-            PdfRenderer(descriptor)
-        } catch (error: Exception) {
-            descriptor.close()
-            throw error
-        }
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         renderer.use { pdf ->
             pdf.openPage(pageIndex).use { page ->
                 val placement = A4PageGeometry.fit(page.width, page.height,
@@ -223,8 +206,8 @@ class DocumentSession internal constructor(
                 val width = CaptTestPage.WIDTH
                 val height = CaptTestPage.HEIGHT
                 val band = Bitmap.createBitmap(width, CaptTestPage.BAND_LINES, Bitmap.Config.ARGB_8888)
-                val pixels = IntArray(width * CaptTestPage.BAND_LINES)
                 try {
+                    val pixels = IntArray(width * CaptTestPage.BAND_LINES)
                     var y = 0
                     while (y < height) {
                         if (cancelled() || Thread.currentThread().isInterrupted) {
@@ -240,7 +223,7 @@ class DocumentSession internal constructor(
                         )
                         val transform = sourceToDestination(page.width, page.height, target, rotation)
                         page.render(band, Rect(0, 0, width, lines), transform,
-                            PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            print = true)
                         band.getPixels(pixels, 0, width, 0, 0, width, lines)
                         val currentPixels = if (lines == CaptTestPage.BAND_LINES) pixels
                                             else pixels.copyOf(width * lines)
@@ -303,7 +286,8 @@ class DocumentSession internal constructor(
         pdfTileRows: Int = if (Runtime.getRuntime().maxMemory() >= 64L * 1024 * 1024) 256 else 64,
         scalePercent: Int = 0, tonerSaver: Boolean = false, contrastPercent: Int = 100,
         margins: com.cryonum.captusbprint.core.PrintMargins? = null,
-        includeNominalForBlankCheck: Boolean = false) {
+        includeNominalForBlankCheck: Boolean = false,
+        observePdfRss: ((Long) -> Unit)? = null) {
         check(!closed)
         require(pageIndex in 0 until overview.pageCount)
         val preserve = preservePdfLayout || preparedPdfLayout != null
@@ -317,8 +301,8 @@ class DocumentSession internal constructor(
         val tileRows = if (overview.format == DocumentFormat.PDF) pdfTileRows else 64
         fun emit(width: Int, height: Int, draw: (Bitmap, Rect, Matrix) -> Unit) {
             val bitmap = Bitmap.createBitmap(4960, tileRows, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(4960 * 64)
             try {
+                val pixels = IntArray(4960 * 64)
                 var y = 0
                 while (y < 7016) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
@@ -349,13 +333,10 @@ class DocumentSession internal constructor(
             } finally { bitmap.recycle() }
         }
         if (overview.format == DocumentFormat.PDF) {
-            val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
-                descriptor.close(); throw error
-            }
+            val renderer = IsolatedPdf.open(source, cancelled = cancelled)
             renderer.use { pdf -> pdf.openPage(pageIndex).use { page ->
                 emit(page.width, page.height) { bitmap, clip, matrix ->
-                    page.render(bitmap, clip, matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                    page.render(bitmap, clip, matrix, print = true, observeRss = observePdfRss)
                 }
             } }
         } else {
@@ -418,14 +399,11 @@ class DocumentSession internal constructor(
         val printable = A4PageGeometry.printableBox(Orientation.PORTRAIT, margins)
         val width = CaptTestPage.WIDTH
         val height = CaptTestPage.HEIGHT
-        val descriptor = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
-            descriptor.close(); throw error
-        }
+        val renderer = IsolatedPdf.open(source, cancelled = cancelled)
         renderer.use { pdf ->
             val tile = Bitmap.createBitmap(width, tileRows, Bitmap.Config.ARGB_8888)
-            val pixels = IntArray(width * 64)
             try {
+                val pixels = IntArray(width * 64)
                 for (y in 0 until height step tileRows) {
                     if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
                     val lines = minOf(tileRows, height - y)
@@ -447,7 +425,7 @@ class DocumentSession internal constructor(
                             val t = (top + bottom - h) / 2f - y
                             val matrix = sourceToDestination(page.width, page.height, RectF(x, t, x+w, t+h), 0)
                             page.render(tile, Rect(left, maxOf(0, top-y), right, minOf(lines, bottom-y)),
-                                matrix, PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                matrix, print = true, preserve = true)
                         }
                     }
                     for (offset in 0 until lines step 64) {
@@ -463,7 +441,7 @@ class DocumentSession internal constructor(
         }
     }
 
-    /** Preview samples the actual PRINT-mode monochrome raster, including paper rotation. */
+    /** Preview integrates the actual PRINT-mode monochrome raster, including paper rotation. */
     fun renderPrintPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         cancelled: () -> Boolean): Bitmap =
         renderLayoutPreview(pageIndex, orientation, rotation, listOf(pageIndex), 1, 0, cancelled = cancelled)
@@ -471,33 +449,26 @@ class DocumentSession internal constructor(
     fun renderLayoutPreview(pageIndex: Int, orientation: Orientation, rotation: Int,
         group: List<Int>, pagesPerSheet: Int, scalePercent: Int,
         lowMemory: Boolean = false, tonerSaver: Boolean = false, contrastPercent: Int = 100,
-        margins: com.cryonum.captusbprint.core.PrintMargins? = null, cancelled: () -> Boolean): Bitmap {
+        margins: com.cryonum.captusbprint.core.PrintMargins? = null,
+        detail: Pair<Float, Float>? = null, observePdfRss: ((Long) -> Unit)? = null,
+        cancelled: () -> Boolean): Bitmap {
         val tileRows = RasterMemoryPolicy.pdfRows(lowMemory, Runtime.getRuntime().maxMemory())
-        val raw = ByteArray(620 * 7016)
-        val accept: (Int, ByteArray) -> Unit = { y, band -> band.copyInto(raw, y * 620) }
+        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        val input = PreviewRaster.Input(orientation == Orientation.LANDSCAPE, detail)
+        val accept = input::accept
         if (pagesPerSheet > 1) forEachNUpBand(group, pagesPerSheet, cancelled, accept, pdfTileRows = tileRows, tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
         else forEachPrintBand(pageIndex, orientation, rotation, cancelled, accept,
-            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent, tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins)
-        val landscape = orientation == Orientation.LANDSCAPE
-        val logicalWidth = if (landscape) 7016 else 4960
-        val logicalHeight = if (landscape) 4960 else 7016
-        val size = PreviewSizing.fit(logicalWidth, logicalHeight)
-        // API 29 devices may have only a 16 MiB managed heap. Keep the
-        // packed print raster and one scanline, not a second full ARGB image.
-        val row = IntArray(size.first)
-        val preview = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
+            preservePdfLayout = preparedPdfLayout != null, pdfTileRows = tileRows, scalePercent = scalePercent,
+            tonerSaver = tonerSaver, contrastPercent = contrastPercent, margins = margins, observePdfRss = observePdfRss)
+        if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
+        val raster = input.raster()
+        val row = IntArray(raster.width)
+        val preview = Bitmap.createBitmap(raster.width, raster.height, Bitmap.Config.ARGB_8888)
         try {
-            for (y in 0 until size.second) {
+            for (y in 0 until raster.height) {
                 if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException()
-                val ly = (y.toLong() * logicalHeight / size.second).toInt()
-                for (x in 0 until size.first) {
-                    val lx = (x.toLong() * logicalWidth / size.first).toInt()
-                    val px = if (landscape) 4959 - ly else lx
-                    val py = if (landscape) lx else ly
-                    row[x] = if ((raw[py * 620 + px / 8].toInt() and
-                            (0x80 ushr (px and 7))) != 0) Color.BLACK else Color.WHITE
-                }
-                preview.setPixels(row, 0, size.first, 0, y, size.first, 1)
+                raster.row(y, row)
+                preview.setPixels(row, 0, raster.width, 0, y, raster.width, 1)
             }
             return preview
         } catch (error: Throwable) {
@@ -507,10 +478,13 @@ class DocumentSession internal constructor(
     }
 
     fun renderPreparedPrintPreview(pageIndex: Int, cancelled: () -> Boolean): Bitmap =
-        renderPreparedPrintPreview(pageIndex, false, 100, cancelled)
-    fun renderPreparedPrintPreview(pageIndex: Int, tonerSaver: Boolean, contrastPercent: Int = 100, cancelled: () -> Boolean): Bitmap =
+        renderPreparedPrintPreview(pageIndex, false, 100, cancelled = cancelled)
+    fun renderPreparedPrintPreview(pageIndex: Int, tonerSaver: Boolean, contrastPercent: Int = 100,
+        lowMemory: Boolean = false, detail: Pair<Float, Float>? = null, observePdfRss: ((Long) -> Unit)? = null,
+        cancelled: () -> Boolean): Bitmap =
         renderLayoutPreview(pageIndex, requireNotNull(preparedPdfLayout).orientations[pageIndex], 0,
-            listOf(pageIndex), 1, 0, tonerSaver = tonerSaver, contrastPercent = contrastPercent, cancelled = cancelled)
+            listOf(pageIndex), 1, 0, lowMemory = lowMemory, tonerSaver = tonerSaver,
+            contrastPercent = contrastPercent, detail = detail, observePdfRss = observePdfRss, cancelled = cancelled)
 
     /** Affine source-to-A4 mapping, identical for PDF and decoded image content.
      * 90 degrees clockwise: (x,y) -> (H-y,x), then FIT into target.

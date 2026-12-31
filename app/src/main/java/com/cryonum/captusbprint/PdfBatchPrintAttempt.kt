@@ -30,6 +30,7 @@ internal object PdfBatchPrintAttempt {
         cancelled: () -> Boolean,
         progress: (String) -> Unit
     ): String {
+        val attachment = com.cryonum.captusbprint.usb.UsbAttachmentEpoch.session()
         val lease = PdfHardwareAttemptLock.tryAcquire()
             ?: return "Другая PDF-попытка уже выполняется. Новое задание не запущено."
         try {
@@ -47,7 +48,7 @@ internal object PdfBatchPrintAttempt {
                 val report = linkedMapOf<String, Any?>(
                     "schemaVersion" to 1,
                     "generatedAtMillis" to System.currentTimeMillis(),
-                    "appVersion" to BuildConfig.VERSION_NAME,
+                    "appVersion" to BuildConfig.VERSION_NAME, "usbSession" to attachment,
                     "sourceRevision" to BuildConfig.SOURCE_REVISION,
                     "operation" to "explicit_two_to_three_portrait_pdf_sheets",
                     "phase" to phase,

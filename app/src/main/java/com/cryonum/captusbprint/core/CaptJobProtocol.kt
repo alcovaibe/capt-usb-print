@@ -36,9 +36,7 @@ object CaptJobProtocol {
     fun parseReservedJob(frame: ByteArray): Int {
         val payload = CaptFrame.parseReply(RESERVE_UNIT, frame)
         require(payload.size >= 4) { "ReserveUnit reply has no JobID" }
-        require((payload[0].toInt() and 0xff) == 0) {
-            "ReserveUnit signaled an error; no automatic recovery"
-        }
+        if (u8(payload[0]) != 0) throw CaptReserveRejected(u8(payload[0]))
         val jobId = u8(payload[2]) or (u8(payload[3]) shl 8)
         require(jobId != 0) { "ReserveUnit returned zero JobID" }
         return jobId

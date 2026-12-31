@@ -92,7 +92,16 @@ class OfficePreviewUiSmoke : Instrumentation() {
             check(copiedPages()==4)
             stage = "all-and-fit-off"
             click("office-all"); click("office-fit")
+            check(ui {
+                val root = current().findViewById<View>(android.R.id.content)
+                val range = root.findViewWithTag<EditText>("office-range")
+                !range.isEnabled && range.text.toString() == "2-3"
+            })
             await { snapshot().ready && snapshot().pages==10 }
+            check(snapshot().page == 1 && ui {
+                current().findViewById<View>(android.R.id.content)
+                    .findViewWithTag<EditText>("office-range").text.toString() == "2-3"
+            })
             check(snapshot().sheets==listOf(0,1,2) && !snapshot().fit && !checkBox("office-reviewed"))
             check(copiedPages()==4) // The queue still owns the reviewed earlier PDF snapshot.
             PrintQueueRuntime.cancel(requireNotNull(held)); held=null
@@ -104,14 +113,43 @@ class OfficePreviewUiSmoke : Instrumentation() {
             click("office-fit"); click("office-cancel")
             await { ui { current().findViewById<View>(android.R.id.content).findViewWithTag<TextView>("office-status").text.toString() } == targetContext.getString(R.string.document_import_cancelled) }
             click("office-retry"); await { snapshot().ready && snapshot().pages==6 }
-            stage = "recreate"
-            click("office-sheet-0"); click("office-sheet-1")
-            await { snapshot().ready && snapshot().pages==4 }
+            stage = "rotate-before-shorter-conversion"
             val previous = current()
-            ui { previous.recreate() }
-            await { current()!==previous && snapshot().ready && snapshot().pages==4 }
+            val blocked = ui {
+                val root = previous.findViewById<View>(android.R.id.content)
+                val range = root.findViewWithTag<EditText>("office-range")
+                range.setText("5-6")
+                root.findViewWithTag<View>("office-sheet-0").performClick()
+                root.findViewWithTag<View>("office-sheet-1").performClick()
+                previous.recreate()
+                !range.isEnabled && range.text.toString() == "5-6"
+            }
+            check(blocked)
+            await { ui { current() !== previous && current().snapshot().let { it.ready && it.pages == 4 } } }
             activity=current()
             check(snapshot().sheets==listOf(2) && snapshot().fit && !checkBox("office-reviewed"))
+            check(ui {
+                val root = current().findViewById<View>(android.R.id.content)
+                val range = root.findViewWithTag<EditText>("office-range")
+                range.isEnabled && range.text.toString() == "5-6" &&
+                    !root.findViewWithTag<View>("office-reviewed").isEnabled &&
+                    !root.findViewWithTag<View>("office-print").isEnabled
+            })
+            ui { current().findViewById<View>(android.R.id.content)
+                .findViewWithTag<EditText>("office-range").setText("2-3") }
+            await { snapshot().ready && snapshot().page == 1 }
+            stage = "rotate-reviewed-range"
+            click("office-reviewed")
+            check(checkBox("office-reviewed"))
+            val reviewed = current()
+            ui { reviewed.recreate() }
+            await { ui { current() !== reviewed && current().snapshot().let { it.ready && it.pages == 4 } } }
+            activity=current()
+            check(!checkBox("office-reviewed"))
+            check(snapshot().page == 1 && ui {
+                current().findViewById<View>(android.R.id.content)
+                    .findViewWithTag<EditText>("office-range").text.toString() == "2-3"
+            })
             stage = "close-while-preparing"
             click("office-fit"); ui { current().finish() }
             await { files("office-ui")==sources && files("office-work")==work }

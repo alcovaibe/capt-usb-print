@@ -2,10 +2,8 @@ package com.cryonum.captusbprint.document
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.graphics.pdf.PdfRenderer
 import android.media.ExifInterface
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import android.os.StatFs
 import java.io.File
 import java.io.FileInputStream
@@ -72,7 +70,7 @@ object DocumentInspector {
             val format = DocumentSignature.detect(header.copyOf(maxOf(0, read)))
                 ?: throw PrivateDocumentImport.Failure(PrivateDocumentImport.Reason.UNSUPPORTED)
             val overview = when (format) {
-                DocumentFormat.PDF -> inspectPdf(temp, total)
+                DocumentFormat.PDF -> inspectPdf(temp, total, cancelled)
                 DocumentFormat.JPEG, DocumentFormat.PNG -> inspectImage(temp, format, total)
             }
             checkCancelled()
@@ -83,14 +81,8 @@ object DocumentInspector {
         }
     }
 
-    internal fun inspectPdf(file: File, bytes: Long): DocumentOverview {
-        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer = try {
-            PdfRenderer(descriptor)
-        } catch (failure: Exception) {
-            descriptor.close()
-            throw failure
-        }
+    internal fun inspectPdf(file: File, bytes: Long, cancelled: () -> Boolean = { false }): DocumentOverview {
+        val renderer = IsolatedPdf.open(file, cancelled = cancelled)
         return renderer.use { pdf ->
             require(pdf.pageCount in 1..1000) { "Invalid or unsupported PDF page count" }
             pdf.openPage(0).use { page ->
@@ -122,10 +114,7 @@ object DocumentInspector {
             { checkpoint(); cancelled() }, { StatFs(directory.absolutePath).availableBytes })
         var complete = false
         try {
-            val descriptor = ParcelFileDescriptor.open(temp, ParcelFileDescriptor.MODE_READ_ONLY)
-            val renderer = try { PdfRenderer(descriptor) } catch (error: Throwable) {
-                descriptor.close(); throw error
-            }
+            val renderer = IsolatedPdf.open(temp, cancelled = cancelled)
             val sizes = renderer.use { pdf ->
                 require(pdf.pageCount in 1..1000) { "PREPARED_PDF_PAGE_LIMIT" }
                 (0 until pdf.pageCount).map { index ->

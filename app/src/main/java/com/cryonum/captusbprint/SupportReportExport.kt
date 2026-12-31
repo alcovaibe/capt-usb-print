@@ -79,6 +79,8 @@ internal object SupportReportExport {
             "CANCELLED" -> R.string.support_report_cancelled
             "WAITING_FOR_PAPER", "WAITING_PAPER" -> R.string.support_report_paper
             else -> when {
+                current.optString("outcomeError") == "CAPT_RESERVE_REJECTED" -> R.string.reserve_rejected
+                current.optString("outcomeError") == "CAPT_WRITE_UNCERTAIN" -> R.string.write_uncertain
                 current.optString("outcomeError") == "QUEUE_PAUSED" -> R.string.support_report_paused
                 !current.isNull("outcomeError") || current.optString("outcomeStage") == "ERROR" ->
                     R.string.support_report_error
@@ -101,6 +103,8 @@ internal object SupportReportExport {
             }
             sheet.addView(CaptUi.label(c, date + " · " + c.getString(source), bold = true))
         }
+        if (current?.optString("reportRole") == "ARCHIVE")
+            sheet.addView(CaptUi.label(c, c.getString(R.string.report_archived), tone = R.color.ui_warning, small = true))
         val error = status in setOf(R.string.support_report_error, R.string.support_report_uncertain,
             R.string.support_report_not_started)
         val paused = status == R.string.support_report_paused || status == R.string.support_report_paper
@@ -137,6 +141,12 @@ internal object SupportReportExport {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             setLayout(-1, -2)
         }
+        val lifecycle = (activity as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_DESTROY) dialog.cancel()
+        }
+        lifecycle?.addObserver(observer)
+        dialog.setOnDismissListener { lifecycle?.removeObserver(observer) }
         dialog.show()
     }
 

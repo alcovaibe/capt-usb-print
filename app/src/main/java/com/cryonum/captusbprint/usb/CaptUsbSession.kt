@@ -11,6 +11,7 @@ import com.cryonum.captusbprint.core.BulkChannel
 import com.cryonum.captusbprint.core.BulkIo
 import com.cryonum.captusbprint.BuildConfig
 import com.cryonum.captusbprint.core.CaptFrame
+import com.cryonum.captusbprint.core.TransferUncertainException
 import com.cryonum.captusbprint.core.CaptProtocolTrace
 import com.cryonum.captusbprint.core.CaptReplyReader
 import com.cryonum.captusbprint.engine.EndpointFact
@@ -56,10 +57,8 @@ internal class CaptUsbSession private constructor(
         writingCommand = (frame[0].toInt() and 255) or ((frame[1].toInt() and 255) shl 8)
         if (!queryInProgress) protocol.beginWrite(writingCommand, frame.size)
         try { writer.writeExactly(frame, timeoutMillis = 15000, perCallTimeoutMillis = 2000) }
-        catch (error: Exception) {
-            protocol.event("WRITE_FAILED", mapOf("command" to writingCommand,
-                "type" to error.javaClass.simpleName,
-                "acceptedBytes" to (error as? com.cryonum.captusbprint.core.TransferUncertainException)?.acceptedBytes))
+        catch (error: TransferUncertainException) {
+            protocol.writeFailed(writingCommand, frame.size, error)
             throw error
         }
     }
@@ -91,7 +90,7 @@ internal class CaptUsbSession private constructor(
         fun open(context: Context, key: String, cancelled: () -> Boolean,
                  protocol: CaptProtocolTrace = CaptProtocolTrace(), owner: String = "CAPT_PRINT"): CaptUsbSession {
             protocol.context(mapOf("owner" to owner, "sourceRevision" to BuildConfig.SOURCE_REVISION,
-                "appVersion" to BuildConfig.VERSION_NAME, "openedAtEpochMillis" to System.currentTimeMillis(),
+                "usbSession" to UsbAttachmentEpoch.session(), "appVersion" to BuildConfig.VERSION_NAME, "openedAtEpochMillis" to System.currentTimeMillis(),
                 "pid" to android.os.Process.myPid(),
                 "threadId" to Thread.currentThread().id))
             protocol.event("USB_LEASE_REQUESTED")
@@ -105,8 +104,8 @@ internal class CaptUsbSession private constructor(
                 protocol.event("USB_LEASE_REJECTED", mapOf("type" to error.javaClass.simpleName))
                 throw error
             }
-            protocol.event("USB_LEASE_ACQUIRED")
             try {
+            protocol.event("USB_LEASE_ACQUIRED")
             val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
             val printers = usb.deviceList.values.filter {
                 UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"

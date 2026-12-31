@@ -16,6 +16,21 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Match the failure and the phase. A parent-side refusal cannot prove worker errno handling. */
+internal class ResourceProbeMismatch(val detail: String) : IllegalStateException()
+
+internal fun verifyResourceFailure(expected: OfficeFailure, error: Throwable?,
+                                  expectDispatch: Boolean, dispatched: Boolean) {
+    val failure = error as? OfficeConversionFailure
+    if (failure?.reason != expected || dispatched != expectDispatch) {
+        val actual = failure?.reason?.name ?: error?.javaClass?.simpleName ?: "NO_FAILURE"
+        val observation = failure?.observation?.name ?: "NONE"
+        throw ResourceProbeMismatch("expected=$expected actual=$actual observation=$observation " +
+            "expectedDispatch=$expectDispatch dispatched=$dispatched")
+    }
+    check(!failure.toString().contains("PRIVATE_RESOURCE"))
+}
+
 /** Bounded real files/processes + explicitly injected system/errno states. Never fill device RAM/disk. */
 class OfficeResourceStressSmoke : Instrumentation() {
     override fun onCreate(arguments: Bundle?) { super.onCreate(arguments); start() }
@@ -42,11 +57,10 @@ class OfficeResourceStressSmoke : Instrumentation() {
                     onWorkerStarted={ pid.set(it);started(it) },serviceClass=OfficeFaultWorkerService::class.java,
                     resourceMonitor=monitor ?: OfficeResourceMonitor(context)).close()
             }.exceptionOrNull()
-            check(error is OfficeConversionFailure && error.reason==expected) {
-                "RESOURCE_RESULT_${(error as? OfficeConversionFailure)?.reason?.name ?: error?.javaClass?.simpleName}"
-            }
-            check(!error.toString().contains("PRIVATE_RESOURCE"))
-            check(workers()==before && PrintQueueRuntime.snapshot()==queue)
+            // Mode 6 is the valid document used only for the pre-bind refusal cases here.
+            verifyResourceFailure(expected, error, expectDispatch = mode != 6, dispatched = pid.get() != 0)
+            check(workers()==before)
+            check(PrintQueueRuntime.snapshot()==queue)
             check(queueFolders()==queueBefore)
             if(pid.get()!=0) {
                 check(pid.get()!=Process.myPid())
@@ -75,9 +89,14 @@ class OfficeResourceStressSmoke : Instrumentation() {
             val pressure=AtomicBoolean(false)
             failed(OfficeFailure.MEMORY_LIMIT,mode=1,monitor=OfficeResourceMonitor(context,
                 sample={healthy.copy(low=pressure.get())})) { pressure.set(true) }
-            stage="typed-resource-errno"
-            for((mode,expected) in listOf(11 to OfficeFailure.NO_SPACE,12 to OfficeFailure.NO_SPACE,
-                    13 to OfficeFailure.MEMORY_LIMIT,14 to OfficeFailure.FILE_LIMIT)) failed(expected,mode)
+            // Both sequences are mandatory. Fail immediately on the first mismatch.
+            repeat(2) { round ->
+                for ((mode, expected) in listOf(11 to OfficeFailure.NO_SPACE, 12 to OfficeFailure.NO_SPACE,
+                        13 to OfficeFailure.MEMORY_LIMIT, 14 to OfficeFailure.FILE_LIMIT)) {
+                    stage = "typed-resource-errno-round-${round + 1}-mode-$mode"
+                    failed(expected, mode)
+                }
+            }
             stage="success-after-resource-failures"
             source.writeBytes(byteArrayOf(6))
             OfficeWorkerClient.prepare(context,source,OfficeOptions(OfficeKind.DOCX),
@@ -124,7 +143,13 @@ class OfficeResourceStressSmoke : Instrumentation() {
             result.putString("stream","CAPT_OFFICE_RESOURCE_STRESS_PASSED (shared roots, growth reserve, injected system pressure/errno, process exit/cleanup/next job; no USB)")
             code=Activity.RESULT_OK
         } catch(error:Throwable) {
-            result.putString("stream","OFFICE_RESOURCE_STRESS_FAILED:$stage:${(error as? OfficeConversionFailure)?.reason?.name ?: error.javaClass.simpleName}")
+            val detail = when (error) {
+                is ResourceProbeMismatch -> error.detail
+                is OfficeConversionFailure -> error.reason.name
+                else -> error.javaClass.simpleName
+            }
+            val frame = error.stackTrace.firstOrNull { it.className.startsWith("com.cryonum.captusbprint.") }
+            result.putString("stream","OFFICE_RESOURCE_STRESS_FAILED:$stage:$detail at $frame")
         } finally { OfficePrivateFiles.deleteTree(ui);OfficePrivateFiles.deleteTree(preview);OfficePrivateFiles.deleteTree(copy);source.delete() }
         finish(code,result)
     }

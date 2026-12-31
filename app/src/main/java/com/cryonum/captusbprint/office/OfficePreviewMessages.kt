@@ -31,6 +31,7 @@ internal object OfficePreviewMessages {
         OfficeFailure.QUEUE_FULL -> R.string.document_queue_full
         OfficeFailure.QUEUE_DUPLICATE -> R.string.queue_duplicate_intent
         OfficeFailure.QUEUE_STORAGE_LIMIT -> R.string.queue_storage_limit
+        OfficeFailure.QUEUE_HISTORY_FULL -> R.string.history_full
         OfficeFailure.QUEUE_FAILED -> R.string.document_queue_failed
     }
 }

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="detail_tap">Нажмите на нужное место, чтобы увидеть его в масштабе 1:1</string>
+    <string name="detail_title">Фрагмент печатного растра 1:1</string>
+    <string name="detail_failed">Не удалось показать фрагмент. Нажмите ещё раз.</string>
+    <string name="source_reselect">Временная копия документа недоступна. Выберите файл заново.</string>
+    <string name="office_selected_pages">Страницы PDF в порядке печати — %1$s. Всего сторон с учётом копий — %2$d.</string>
+    <string name="office_review_range">Проверьте диапазон страниц и первый лист после изменения документа.</string>
+    <string name="document_show_first">Показать первый лист</string>
+</resources>

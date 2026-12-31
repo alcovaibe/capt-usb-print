@@ -23,12 +23,33 @@ internal data class QueueRecord(val id: Long, val format: String, val sheets: In
 }
 
 /** FIFO intent, not automatic replay. Uncertain/failed USB jobs pause the queue. */
-internal class DocumentQueue {
+internal class DocumentQueue(
+    private val isBackPass: (QueueRecord) -> Boolean = { false },
+    private val protectedFile: (Long) -> Boolean = { false }
+) {
+    // Session-local approval. Restoring a snapshot always requires a new decision.
+    private var approvedOnly: Long? = null
+    private fun eligible(row: QueueRecord) = row.phase == QueuePhase.QUEUED && row.ready &&
+        !row.duplexAwaitingTurn && (approvedOnly == null || approvedOnly == row.id)
+
+    /** Execution priority is independent of history age. Reserve a slot BEFORE mutation. */
+    private fun reserveHistorySlot(parent: Long?) {
+        if (records.size < 50) return
+        val victim = records.asSequence().filter { row ->
+            row.phase.terminal && row.id != parent && !row.historyRetained &&
+                (row.phase != QueuePhase.OUTCOME_UNKNOWN || row.outcomeReviewed) && !protectedFile(row.id)
+        }.minWithOrNull(compareBy({ it.completedAtMillis ?: it.id }, { it.id }))
+        check(victim != null) { "QUEUE_HISTORY_FULL" }
+        records.remove(victim)
+    }
+
     private val records = ArrayList<QueueRecord>()
     var paused = false; private set
     private var active: Long? = null
     @Synchronized fun snapshot() = records.toList()
-    @Synchronized fun hasRunnableWork() = records.any { it.phase == QueuePhase.QUEUED && it.ready }
+    @Synchronized fun candidate() = records.firstOrNull(::eligible)
+    @Synchronized fun singleApproval() = approvedOnly != null
+    @Synchronized fun hasRunnableWork() = candidate() != null
     @Synchronized fun add(record: QueueRecord) {
         require(record.id > 0 && record.sheets in 1..2000)
         check(records.none { it.id == record.id })
@@ -36,10 +57,8 @@ internal class DocumentQueue {
             "DUPLICATE_SUBMISSION"
         }
         check(records.count { !it.phase.terminal } < 4) { "Queue full" }
+        reserveHistorySlot(record.recoveredFromId)
         records.add(record)
-        while (records.size > 50) records.removeAt(records.indexOfFirst {
-            it.phase.terminal && it.id != record.recoveredFromId
-        }.also { check(it >= 0) })
     }
     /** Publish the child and consume its parent in the same queue snapshot. */
     @Synchronized fun addRecovery(parentId: Long, child: QueueRecord) {
@@ -62,11 +81,12 @@ internal class DocumentQueue {
         check(records.none { it.id == child.id })
         check(child.format == records.single { it.id == id }.format && !child.isSystemPrint)
         check(child.recoveryChildId == null && !child.historyRetained)
+        reserveHistorySlot(id)
         val at = records.indexOfFirst { it.id == id }
         val parent = records[at]
         records[at] = child
         records.add(parent.copy(phase = QueuePhase.CANCELLED, failure = "JOB_EDITED", recoveryChildId = child.id))
-        while (records.size > 50) records.removeAt(records.indexOfFirst { it.phase.terminal && it.id != id })
+
     }
     @Synchronized fun addPriority(record: QueueRecord) {
         check(active == null)
@@ -94,11 +114,14 @@ internal class DocumentQueue {
     @Synchronized fun activate(id: Long) {
         val index = records.indexOfFirst { it.id == id }
         check(index >= 0 && records[index].phase == QueuePhase.QUEUED && !records[index].ready)
-        records[index] = records[index].copy(ready = true)
+        val row = records[index].copy(ready = true)
+        records[index] = row
+        // A reprint may itself be the suffix that starts on a back side.
+        if (row.manualDuplex && isBackPass(row)) pauseForPrinter()
     }
     @Synchronized fun next(): QueueRecord? {
         if (paused || active != null) return null
-        val record = records.firstOrNull { it.phase == QueuePhase.QUEUED && it.ready } ?: return null
+        val record = candidate() ?: return null
         active = record.id
         return update(record.id, QueuePhase.PREPARING)
     }
@@ -126,13 +149,18 @@ internal class DocumentQueue {
         if (phase == QueuePhase.COUNTER_CONFIRMED) check((confirmed ?: old.confirmed) == old.sheets)
         require(confirmed == null || confirmed in old.confirmed..old.sheets)
         val next = old.copy(phase = phase, confirmed = confirmed ?: old.confirmed,
+            duplexAwaitingTurn = false,
             usbStarted = old.usbStarted || usbStarted == true, failure = failure, outcomeReviewed = false,
-            completedAtMillis = if (phase == QueuePhase.COUNTER_CONFIRMED) System.currentTimeMillis() else null,
+            completedAtMillis = if (phase.terminal) System.currentTimeMillis() else null,
             preparationEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.preparationEtaSeconds,
             totalEtaSeconds = if (phase.terminal || phase == QueuePhase.WAITING_PAPER) null else old.totalEtaSeconds)
         records[at] = next
         if (phase.terminal || phase == QueuePhase.WAITING_PAPER) {
             if (active == id) active = null
+            if (approvedOnly == id) {
+                approvedOnly = null
+                paused = true
+            }
             if (phase == QueuePhase.WAITING_PAPER ||
                 (next.usbStarted && phase !in setOf(QueuePhase.COUNTER_CONFIRMED, QueuePhase.CANCELLED))) paused = true
         }
@@ -160,7 +188,7 @@ internal class DocumentQueue {
         check(old.phase == QueuePhase.WAITING_CONFIRMATION && old.usbStarted && !old.cancelRequested)
         require(confirmed == old.confirmed && confirmed in 1 until old.sheets)
         val parked = old.copy(phase = QueuePhase.QUEUED, preparationEtaSeconds = null, totalEtaSeconds = null,
-            duplexAwaitingTurn = paperTurn)
+            duplexAwaitingTurn = paperTurn || (old.manualDuplex && isBackPass(old)))
         records.removeAt(at); records.add(0, parked); active = null
         return parked
     }
@@ -213,10 +241,13 @@ internal class DocumentQueue {
     @Synchronized fun unreviewed(): Set<Long> =
         records.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed }.map { it.id }.toSet()
 
-    @Synchronized fun resumeAfterInspection(turned: Boolean = false, reviewed: Set<Long> = emptySet()) {
+    @Synchronized fun resumeAfterInspection(turned: Boolean = false, reviewed: Set<Long> = emptySet(), only: Long? = null) {
         check(active == null && records.none { it.phase == QueuePhase.WAITING_PAPER })
         val turning = records.indices.filter { records[it].phase == QueuePhase.QUEUED && records[it].duplexAwaitingTurn }
         check(turning.isEmpty() || turned) { "PAPER_TURN_REQUIRED" }
+        if (only != null) check(records.any { it.id == only && it.ready && it.phase == QueuePhase.QUEUED })
+        check(turning.size <= 1 && (only == null || turning.all { records[it].id == only }))
+        approvedOnly = only ?: turning.singleOrNull()?.let { records[it].id }
         turning.forEach { records[it] = records[it].copy(duplexAwaitingTurn = false) }
         records.indices.forEach { index ->
             val row = records[index]
@@ -225,18 +256,47 @@ internal class DocumentQueue {
         }
         paused = false
     }
-    @Synchronized fun pauseForPrinter() { paused = true }
+    @Synchronized fun pauseForPrinter() {
+        paused = true
+        // A pause invalidates a prior stack acknowledgement, even if a service
+        // start failed before the worker got a chance to take the approved job.
+        records.indices.forEach { index ->
+            val row = records[index]
+            if (row.phase == QueuePhase.QUEUED && row.manualDuplex && !row.duplexAwaitingTurn &&
+                isBackPass(row)) records[index] = row.copy(duplexAwaitingTurn = true)
+        }
+    }
     @Synchronized fun resumePaper(id: Long) {
         check(active == null)
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0)
         val old = records[at]
         check(old.phase == QueuePhase.WAITING_PAPER && old.confirmed < old.sheets)
+        approvedOnly = id
         // The resumed segment has priority over later queued documents.
         records.removeAt(at)
         records.add(0, old.copy(phase = QueuePhase.QUEUED, cancelRequested = false, failure = null, ready = true))
         paused = false
     }
+    @Synchronized fun requireStackCheck(id: Long) {
+        val at = records.indexOfFirst { it.id == id }
+        val row = records[at]
+        check(row.manualDuplex && row.phase == QueuePhase.QUEUED)
+        records[at] = row.copy(duplexAwaitingTurn = true)
+        paused = true
+    }
+
+    /** No new USB admission after a checkpoint that was not durably acknowledged. */
+    @Synchronized fun persistenceFailed(id: Long) {
+        val at = records.indexOfFirst { it.id == id }
+        val row = records[at]
+        records[at] = row.copy(phase = if (row.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
+            failure = "QUEUE_PERSIST_FAILED", outcomeReviewed = false)
+        if (active == id) active = null
+        approvedOnly = null
+        paused = true
+    }
+
     @Synchronized fun markHistoryRetained(id: Long, retained: Boolean) {
         val at = records.indexOfFirst { it.id == id }
         check(at >= 0 && records[at].phase == QueuePhase.COUNTER_CONFIRMED)
@@ -251,7 +311,7 @@ internal class DocumentQueue {
     }
     @Synchronized fun clearTerminal() {
         check(active == null && records.all { it.phase.terminal })
-        records.clear(); paused = false
+        records.clear(); approvedOnly = null; paused = false
     }
     @Synchronized fun restore(old: List<QueueRecord>, wasPaused: Boolean = false, resumable: Set<Long> = emptySet(),
                               publishedQueued: Set<Long> = emptySet()) {
@@ -267,8 +327,9 @@ internal class DocumentQueue {
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
                 failure = "PROCESS_INTERRUPTED", outcomeReviewed = false, preparationEtaSeconds = null, totalEtaSeconds = null))
         }
-        paused = wasPaused || bounded.any { !it.phase.terminal } || publishedQueued.isNotEmpty() ||
-            records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER }
+        if (wasPaused || bounded.any { !it.phase.terminal } || publishedQueued.isNotEmpty() ||
+            records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER })
+            pauseForPrinter()
     }
 }
 
@@ -435,7 +496,7 @@ internal fun retainedSourceDigest(id: Long, schema: Int, storedId: Long,
 internal const val PAPER_PREFLIGHT = "PAPER_OUT_PREFLIGHT"
 
 /** Captured once, before the async service hand-off. Late cancellation must win. */
-internal data class RecoveryTicket(val id: Long, val generation: Long) {
+internal data class RecoveryTicket(val id: Long, val generation: Long, val lastPrinted: Int = 0) {
     fun checkCurrent(parent: Long, current: Long) {
         if (parent != id || generation != current) throw java.util.concurrent.CancellationException()
     }

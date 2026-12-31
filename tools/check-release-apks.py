@@ -4,9 +4,14 @@ from pathlib import Path
 import subprocess
 import sys
 from release_apks import built_apks, verify_native_layout
+from release_inventory import write_inventory
 
 root = Path(__file__).resolve().parents[1]
-for variant, apk in built_apks(root / "app/build/outputs/apk/release", signed=False).items():
+apks = built_apks(root / "app/build/outputs/apk/release", signed=False)
+write_inventory(root, root / "office-release-dependencies.json", apks,
+                (root / "config/release-version.txt").read_text().strip(),
+                int((root / "config/release-code.txt").read_text().strip()))
+for variant, apk in apks.items():
     verify_native_layout(apk, variant)
     subprocess.run([sys.executable, str(root / "tools/measure-office-probe-apk.py"), str(apk),
                     f"office-release-{variant}-apk-size.json"], check=True)

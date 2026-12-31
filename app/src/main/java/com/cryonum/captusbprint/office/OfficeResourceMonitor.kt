@@ -26,6 +26,8 @@ internal class OfficeResourceMonitor(
     private val roots = arrayOf(File(context.noBackupFilesDir, "office-work"),
         File(context.noBackupFilesDir, "office-ui"), File(context.cacheDir, "stage-c-inspection"),
         File(context.noBackupFilesDir, "print-queue"))
+    var preferSmallTiles = true
+        private set
     private var observedAt = Long.MIN_VALUE
     private var ownedBytes = 0L
 
@@ -45,6 +47,8 @@ internal class OfficeResourceMonitor(
         if (!force && observedAt != Long.MIN_VALUE && now - observedAt < 500) return
         try {
             val memory = sample()
+            preferSmallTiles = memory.low ||
+                memory.available - memory.threshold <= 4 * OfficeResourcePolicy.SYSTEM_HEADROOM
             val mainRss = File("/proc/${Process.myPid()}/status").inputStream().use { stream ->
                 val bytes = ByteArray(16 * 1024)
                 val count = stream.read(bytes)

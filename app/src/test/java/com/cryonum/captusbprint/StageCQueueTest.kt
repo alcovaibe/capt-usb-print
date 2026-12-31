@@ -748,6 +748,10 @@ class StageCQueueTest {
         assertThrows(IllegalArgumentException::class.java) { q.update(1, QueuePhase.WAITING_CONFIRMATION, 1) }
         q.update(1, QueuePhase.WAITING_CONFIRMATION, 10)
         q.update(1, QueuePhase.COUNTER_CONFIRMED, 10)
+        assertTrue(q.paused)
+        assertNull(q.next())
+        assertEquals(QueuePhase.QUEUED, q.snapshot().single { it.id == 2L }.phase)
+        q.resumeAfterInspection()
         assertEquals(2L, q.next()!!.id)
     }
     @Test fun restartRetainsOnlyValidatedPaperPauseAndNeverStartsItAutomatically() {

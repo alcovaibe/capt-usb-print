@@ -12,6 +12,7 @@ import com.cryonum.captusbprint.queue.PrintQueueRuntime
 import com.cryonum.captusbprint.printservice.CaptPrintService
 import com.cryonum.captusbprint.usb.CaptStatusProbe
 import com.cryonum.captusbprint.usb.UsbRow
+import com.cryonum.captusbprint.usb.UsbAttachmentEpoch
 import java.time.Instant
 import java.util.UUID
 
@@ -28,12 +29,13 @@ internal object PrinterDiagnostics {
                 "abis" to Build.SUPPORTED_ABIS.toList()),
             "device" to mapOf("vendorId" to row.vendorId, "productId" to row.productId,
                 "permissionAtSelection" to row.permissionGranted, "profile" to row.profile?.modelName),
+            "usbSession" to UsbAttachmentEpoch.session(),
             "printService" to printServiceState(context),
             "queueAtStart" to queueState())
         val session = CaptDiagnosticSession(UUID.randomUUID().toString(),
             { Instant.now().toString() }, { SystemClock.elapsedRealtime() }, { Thread.sleep(it) },
             cancelled, facts, progress)
-        return session.collect { block ->
+        return session.collect(readPaperEvidence = row.profile?.modelName == "Canon LBP2900") { block ->
             val lease = try { PrintQueueRuntime.acquireAuxiliaryUsb() } catch (_: IllegalStateException) {
                 throw CaptDiagnosticException("USB занят другой операцией. Повтори диагностику после её завершения.",
                     stage = "ownership")

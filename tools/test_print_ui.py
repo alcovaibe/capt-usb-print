@@ -56,10 +56,34 @@ class PrintUiTests(unittest.TestCase):
         document = source("DocumentActivity")
         self.assertIn("R.string.rd_apply, true) { settingsPage(false) }", document)
         navigation = document.split("private fun settingsPage(", 1)[1].split("private fun showMenu(", 1)[0]
-        self.assertIn("requestPreview(first)", navigation)
-        for forbidden in ("confirmPrint(", "activate(", "enqueue(", "startService(", "performClick("):
-            self.assertNotIn(forbidden, navigation)
+        refresh = document.split("private val refreshFirst = Runnable {", 1)[1].split("\n    }", 1)[0]
+        preview = document.split("private fun requestPreview(", 1)[1].split("\n    }", 1)[0]
+        self.assertIn("refreshFirst.run()", navigation)
+        self.assertIn("requested?.let(::firstOutput)", refresh)
+        self.assertIn("requestPreview(first)", refresh)
+        self.assertIn("source.renderLayoutPreview(", preview)
+        for stage in (navigation, refresh, preview):
+            for forbidden in ("confirmPrint(", "confirmTestPrint(", "activate(", "enqueue(",
+                              "enqueueChecked(", "startService(", "startForegroundService(", "performClick("):
+                self.assertNotIn(forbidden, stage)
         self.assertIn("print.isEnabled = previewReady && !copying && !editing", document)
+
+    def test_import_never_persists_provider_permissions(self):
+        for screen in ("DocumentActivity", "SelectedDocument", "office/OfficePreviewPreparation"):
+            code = source(screen)
+            self.assertNotIn("takePersistableUriPermission(", code)
+            self.assertNotIn("releasePersistableUriPermission(", code)
+
+    def test_pdf_renderer_only_runs_in_a_private_isolated_service(self):
+        android = "{http://schemas.android.com/apk/res/android}"
+        services = ET.parse(ROOT / "AndroidManifest.xml").findall("./application/service")
+        service, = [s for s in services if s.get(android + "name") == ".document.PdfRenderService"]
+        self.assertEqual(service.get(android + "isolatedProcess"), "true")
+        self.assertEqual(service.get(android + "exported"), "false")
+        self.assertIn("check(Process.isIsolated())", source("document/PdfRenderService"))
+        for path in APP.rglob("*.kt"):
+            if path.name != "PdfRenderService.kt":
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"\bPdfRenderer\s*\(", str(path))
 
     def test_paper_turn_and_unknown_outcome(self):
         queue = source("queue/PrintQueueActivity")

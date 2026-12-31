@@ -120,11 +120,12 @@ def read_optional(endpoint):
 # Use its exact run ID first; manual recovery can supply the same ID.
 RELEASE_WORKFLOW = ".github/workflows/android.yml"
 SIGNED_JOB = "Permanent-key signed APK and in-place upgrade"
+FIRST_ALLOCATED_BUILD = 389
+PUBLICATION = "Publish verified signed APK only after both emulator checks succeed"
 REQUIRED_STEPS = {
     "Verify APK signature, stable package, prior release and versionCode",
     "Verify initial install or in-place upgrade on Android 16",
     "Verify initial install or in-place upgrade on Android 17 QPR2",
-    "Publish verified signed APK only after both emulator checks succeed",
 }
 RETRY_DELAYS = (0, 5, 10, 20, 40, 60)
 
@@ -138,23 +139,31 @@ def trusted_release_run(run, commit, build):
         and (run.get("head_repository") or {}).get("full_name") == REPO
         and run.get("head_sha") == commit
         and run.get("head_branch") == "main"
-        and run.get("run_number") == build
+        and type(run.get("run_number")) is int and run["run_number"] > 0
+        # The two-job workflow binds the build in its publication job name.
+        and (build >= FIRST_ALLOCATED_BUILD or run["run_number"] == build)
         and run.get("event") in {"push", "workflow_dispatch"}
         and run.get("status") == "completed"
         and run.get("conclusion") == "success"
     )
 
 
-def signed_job_succeeded(run):
+def signed_job_succeeded(run, build):
     result = api(f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    required = {SIGNED_JOB: REQUIRED_STEPS}
+    if build < FIRST_ALLOCATED_BUILD:
+        required[SIGNED_JOB] = REQUIRED_STEPS | {PUBLICATION}
+    else:
+        required[f"Publish verified build {build}"] = {PUBLICATION}
     for job in result["jobs"]:
-        if (job.get("name") == SIGNED_JOB and job.get("run_id") == run["id"]
+        name = job.get("name")
+        if (name in required and job.get("run_id") == run["id"]
                 and job.get("status") == "completed" and job.get("conclusion") == "success"):
             successful = {step.get("name") for step in (job.get("steps") or [])
                           if step.get("status") == "completed" and step.get("conclusion") == "success"}
-            if REQUIRED_STEPS <= successful:
-                return True
-    return False
+            if required[name] <= successful:
+                del required[name]
+    return not required
 
 
 def verify_release_provenance(commit, build):
@@ -170,7 +179,7 @@ def verify_release_provenance(commit, build):
             candidates = []
             if hint:
                 run = api(f"actions/runs/{hint}")
-                if trusted_release_run(run, commit, build) and signed_job_succeeded(run):
+                if trusted_release_run(run, commit, build) and signed_job_succeeded(run, build):
                     print(f"Verified trusted signed release run {run['id']} (attempt {run['run_attempt']})")
                     return
             # The triggering run may be older than the newest published release.
@@ -181,7 +190,7 @@ def verify_release_provenance(commit, build):
                 if not trusted_release_run(row, commit, build):
                     continue
                 run = api(f"actions/runs/{row['id']}")
-                if trusted_release_run(run, commit, build) and signed_job_succeeded(run):
+                if trusted_release_run(run, commit, build) and signed_job_succeeded(run, build):
                     print(f"Verified trusted signed release run {run['id']} (attempt {run['run_attempt']})")
                     return
         except subprocess.CalledProcessError:

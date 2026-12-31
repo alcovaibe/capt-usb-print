@@ -18,19 +18,22 @@ import com.cryonum.captusbprint.R
 
 internal object CanonUsbAvailability {
     const val LOCAL_ID = "canon-lbp2900-usb"
-    fun devices(context: Context): List<UsbDevice> =
-        (context.getSystemService(Context.USB_SERVICE) as UsbManager).deviceList.values.filter {
+    fun devices(context: Context): List<UsbDevice> = try {
+        context.getSystemService(UsbManager::class.java)?.deviceList?.values.orEmpty().filter {
             it.vendorId == 0x04A9 && it.productId == 0x2676
         }
-    fun grantedDevice(context: Context): UsbDevice? = devices(context).singleOrNull()?.takeIf {
-        (context.getSystemService(Context.USB_SERVICE) as UsbManager).hasPermission(it)
-    }
+    } catch (_: SecurityException) { emptyList() }
+    fun hasPermission(context: Context, device: UsbDevice): Boolean = try {
+        context.getSystemService(UsbManager::class.java)?.hasPermission(device) == true
+    } catch (_: SecurityException) { false }
+    fun grantedDevice(context: Context): UsbDevice? =
+        devices(context).singleOrNull()?.takeIf { hasPermission(context, it) }
     fun reason(context: Context): Int {
         val devices = devices(context)
         return when {
             devices.isEmpty() -> R.string.system_usb_missing
             devices.size != 1 -> R.string.system_usb_multiple
-            grantedDevice(context) == null -> R.string.system_usb_permission
+            !hasPermission(context, devices.single()) -> R.string.system_usb_permission
             else -> R.string.system_usb_ready
         }
     }
@@ -82,6 +85,8 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
             Intent(service, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val reason = if (!ready) CanonUsbAvailability.reason(service) else if (paused) {
             when (com.cryonum.captusbprint.queue.PrintQueueRuntime.maintenanceState()) {
+                "CLEAR_REJECTED" -> R.string.clear_rejected
+                "WRITE_UNCERTAIN" -> R.string.write_uncertain
                 "REQUIRED" -> R.string.queue_clear_required
                 "BUSY" -> R.string.queue_clear_busy
                 else -> R.string.system_queue_paused

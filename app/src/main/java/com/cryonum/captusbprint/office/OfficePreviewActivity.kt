@@ -66,7 +66,8 @@ internal abstract class OfficePreviewActivity : Activity() {
     private lateinit var reviewHint: TextView
     private lateinit var queueMessage: TextView
     private var failedRenderPage: Int? = null
-    private var foregroundVersion = 0L
+    private var dialog: AlertDialog? = null
+    @Volatile private var foregroundVersion = 0L
     private var preparationAttempt: DocumentSubmission? = null
     private var queueAttempt: DocumentSubmission? = null
     private var bitmap: Bitmap? = null
@@ -95,7 +96,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (!sourceAvailable) {
             DocumentSubmission(this, "OFFICE_PREPARATION").event("REJECTED", "OFFICE_SOURCE_EXPIRED")
-            AlertDialog.Builder(this).setMessage(R.string.office_source_expired)
+            dialog = AlertDialog.Builder(this).setMessage(R.string.office_source_expired)
                 .setPositiveButton(android.R.string.ok) { _, _ -> finish() }
                 .setOnCancelListener { finish() }.show()
             return
@@ -149,6 +150,7 @@ internal abstract class OfficePreviewActivity : Activity() {
         body.addView(retry)
         preview = DocumentPreviewPanel(this).apply {
             tag = "office-preview"
+            onDetail = { focus -> showDetail(focus) }
             onPrevious = { render(page - 1) }; onNext = { render(page + 1) }
         }
         body.addView(preview, CaptUi.gap(this))
@@ -156,6 +158,9 @@ internal abstract class OfficePreviewActivity : Activity() {
         settings.addView(CaptUi.label(this, getString(R.string.rd_range), bold = true))
         range = EditText(this).apply {
             setSingleLine(true); hint = getString(R.string.document_all_pages); tag = "office-range"
+            isEnabled = false
+            isSaveEnabled = false
+            setText(savedInstanceState?.getString("range").orEmpty())
             minimumHeight = CaptUi.dp(context, 48)
             contentDescription = getString(R.string.document_pages)
         }
@@ -281,15 +286,17 @@ internal abstract class OfficePreviewActivity : Activity() {
                         // Publish the list before attempting any sheet's print layout. Keep it
                         // usable even if the subsequent all-sheet Fit/PDF conversion fails.
                         preparationAttempt?.event("OFFICE_SHEETS_READY")
-                        reprepare(clearRange = false)
+                        reprepare(resetPosition = false)
                         return@OfficePreviewPreparation
                     }
                     preparationAttempt?.event("OFFICE_CONVERTED")
                     metadata = next
                     message.text = getString(R.string.office_ready, next.pageCount)
                     val saved = restored; restored = null
-                    muted = true; range.setText(saved?.getString("range") ?: ""); muted = false
-                    render((saved?.getInt("page") ?: 0).coerceIn(0,next.pageCount-1))
+                    // Validate the exact field value against this conversion, without an
+                    // all-pages fallback. Invalid text remains visible for correction.
+                    val first = runCatching { plan().pageIndices.first() }.getOrNull()
+                    render((first ?: saved?.getInt("page") ?: 0).coerceIn(0, next.pageCount - 1))
                     if (saved != null) scroll.post { scroll.scrollTo(0, saved.getInt("scroll")) }
                 }
                 LatestPreparation.Phase.CANCELLED -> {
@@ -361,7 +368,7 @@ internal abstract class OfficePreviewActivity : Activity() {
                 updateActions()
             }
         }
-        if (officeKind.spreadsheet) inspectSheets() else reprepare(clearRange = false)
+        if (officeKind.spreadsheet) inspectSheets() else reprepare(resetPosition = false)
     }
     private fun invalidatePreview() {
         ++renderToken; previewReady = false
@@ -405,18 +412,18 @@ internal abstract class OfficePreviewActivity : Activity() {
         preparation.cancel()
         token = preparation.version
         invalidatePreview(); metadata = null; lastFailure = null; loading = true
-        muted = true; range.setText(""); muted = false; page = 0; restored = null
+        page = 0; restored = null
         preview.showDocument(); preview.setLoading()
         message.setText(R.string.document_loading)
         updateActions()
         sheetHandler.postDelayed(prepareSelectedSheets, 200L)
     }
-    private fun reprepare(clearRange: Boolean = true) {
+    private fun reprepare(resetPosition: Boolean = true) {
         if (!::preparation.isInitialized || enqueuing) return
         cancelPendingSheetPreparation()
         if (officeKind.spreadsheet && names.isEmpty()) { inspectSheets(); return }
         invalidatePreview(); metadata = null; lastFailure = null; loading = true
-        if (clearRange) { muted = true; range.setText(""); muted = false; page = 0; restored = null }
+        if (resetPosition) { page = 0; restored = null }
         preparationAttempt = DocumentSubmission(this, "OFFICE_PREPARATION")
         if (officeKind.spreadsheet && !initialAll && selected.isEmpty()) {
             preparationAttempt?.event("REJECTED", "OFFICE_NO_SHEETS")
@@ -434,16 +441,29 @@ internal abstract class OfficePreviewActivity : Activity() {
         message.setText(R.string.office_loading_sheets)
         preview.showDocument(); preview.setLoading(); updateActions()
     }
+    private fun showDetail(focus: Pair<Float, Float>) {
+        if (!previewReady || enqueuing || !visible) return
+        val version = token
+        val draw = renderToken
+        val foreground = foregroundVersion
+        preview.beginDetail()
+        fun deliver(detail: Bitmap?) {
+            if (!visible || foregroundVersion != foreground || isFinishing || isDestroyed ||
+                draw != renderToken || version != token) detail?.recycle()
+            else preview.finishDetail(detail)
+        }
+        val accepted = preparation.render(version, page, { draw != renderToken || foregroundVersion != foreground },
+            { deliver(it) }, { deliver(null) }, tonerSaver.isChecked, selectedContrast(), detail = focus)
+        if (!accepted) deliver(null)
+    }
+
     private fun render(index: Int) {
         val meta = metadata ?: return
         if (enqueuing || index !in 0 until meta.pageCount) return
-        val draw = ++renderToken
+        invalidatePreview()
+        val draw = renderToken
         val version = token
-        previewReady = false
-        failedRenderPage = null
         lastFailure = null
-        acknowledge.isChecked = false
-        queueMessage.text = ""
         page = index
         preview.setLoading()
         updateActions()
@@ -461,8 +481,6 @@ internal abstract class OfficePreviewActivity : Activity() {
             if (draw != renderToken || version != token || isDestroyed || isFinishing) {
                 next.recycle()
             } else {
-                preview.clearImage()
-                bitmap?.recycle()
                 bitmap = next
                 previewReady = true
                 preparationAttempt?.event("OFFICE_PREVIEW_READY")
@@ -496,7 +514,8 @@ internal abstract class OfficePreviewActivity : Activity() {
             firstSelected.text = getString(R.string.office_first_selected, requireNotNull(first) + 1)
         reviewHint.text = when (review) {
             OfficeReview.INVALID_PLAN -> getString(R.string.document_plan_invalid)
-            OfficeReview.ACKNOWLEDGE -> getString(R.string.rd_review)
+            OfficeReview.ACKNOWLEDGE -> getString(if (range.text.isNotBlank())
+                R.string.office_review_range else R.string.rd_review)
             OfficeReview.WAIT -> getString(if (enqueuing) R.string.document_enqueuing else R.string.document_loading)
             OfficeReview.RETRY_CONVERSION, OfficeReview.RETRY_RENDER -> getString(R.string.office_retry)
             OfficeReview.SHOW_FIRST ->
@@ -513,7 +532,8 @@ internal abstract class OfficePreviewActivity : Activity() {
             }
         }
         fit.isEnabled = !enqueuing
-        range.isEnabled = !enqueuing; copies.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing; tonerSaver.isEnabled = !enqueuing; contrast.isEnabled = !enqueuing
+        range.isEnabled = !enqueuing && !loading && !pendingSheetPreparation && metadata != null
+        copies.isEnabled = !enqueuing; parity.isEnabled = !enqueuing; reverse.isEnabled = !enqueuing; collate.isEnabled = !enqueuing; tonerSaver.isEnabled = !enqueuing; contrast.isEnabled = !enqueuing
         for (i in 0 until sheetRows.childCount) sheetRows.getChildAt(i).isEnabled = !enqueuing
     }
     private fun confirmPrint() {
@@ -529,8 +549,11 @@ internal abstract class OfficePreviewActivity : Activity() {
         val device = attempt.printer(queueMessage) ?: return
         val version = token
         attempt.event("AWAITING_CONFIRMATION")
-        AlertDialog.Builder(this).setTitle(R.string.document_print)
-            .setMessage(getString(R.string.office_print_confirm,frozen.outputPageOrder.size,frozen.copies) +
+        dialog = AlertDialog.Builder(this).setTitle(R.string.document_print)
+            .setOnDismissListener { if (dialog === it) dialog = null }
+            .setMessage(getString(R.string.office_selected_pages, OfficeReview.selectedPages(frozen.pageIndices),
+                frozen.outputPageOrder.size) + "\n" +
+                getString(R.string.office_print_confirm,frozen.outputPageOrder.size,frozen.copies) +
                 (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
                 (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else ""))
             .setNegativeButton(android.R.string.cancel) { _, _ -> attempt.cancel() }
@@ -594,6 +617,11 @@ internal abstract class OfficePreviewActivity : Activity() {
     override fun onStop() {
         visible = false
         foregroundVersion++
+        if (::preview.isInitialized) {
+            preview.cancelDetail()
+            dialog?.takeIf { it.isShowing }?.cancel()
+            dialog = null
+        }
         super.onStop()
     }
     override fun onSaveInstanceState(out: Bundle) {
@@ -613,6 +641,8 @@ internal abstract class OfficePreviewActivity : Activity() {
         out.putInt("contrast", contrast.selectedItemPosition)
     }
     override fun onDestroy() {
+        dialog?.dismiss()
+        dialog = null
         cancelPendingSheetPreparation()
         queueAttempt?.event("CANCELLED", "SCREEN_STOPPED")
         if (loading) preparationAttempt?.event("CANCELLED", "SCREEN_STOPPED")

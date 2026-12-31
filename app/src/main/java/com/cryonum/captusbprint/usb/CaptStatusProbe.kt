@@ -15,6 +15,11 @@ import com.cryonum.captusbprint.core.CaptInputStatusParser
 import com.cryonum.captusbprint.core.CaptPrinterInfoParser
 import com.cryonum.captusbprint.core.CaptStatusFlagDecoder
 import com.cryonum.captusbprint.core.CaptFrame
+import com.cryonum.captusbprint.core.BulkChannel
+import com.cryonum.captusbprint.core.Lbp2900Status
+import com.cryonum.captusbprint.core.CaptProtocolTrace
+import com.cryonum.captusbprint.core.CaptReplyReader
+import com.cryonum.captusbprint.core.CaptReplyReadFailure
 import com.cryonum.captusbprint.engine.EndpointFact
 import com.cryonum.captusbprint.engine.InterfaceFact
 import com.cryonum.captusbprint.engine.LinkSelection
@@ -34,7 +39,6 @@ object CaptStatusProbe {
     private const val GET_INPUT_STATUS = CaptInputStatusParser.GET_INPUT_STATUS
     private const val GET_PRINTER_INFO = CaptPrinterInfoParser.GET_PRINTER_INFO
     private const val MAX_STATUS_FRAME_BYTES = 1024
-    private const val CAPT_HEADER_BYTES = 6
     private const val USB_TIMEOUT_MS = 3000
 
     fun query(context: Context, deviceKey: String): CaptStatusProbeResult =
@@ -111,6 +115,8 @@ object CaptStatusProbe {
         val iface = interfaces.singleOrNull {
             it.id == unique.interfaceId && it.alternateSetting == unique.alternateSetting
         } ?: throw CaptStatusProbeException("Интерфейс не удалось однозначно сопоставить.")
+        if (iface.interfaceClass != UsbConstants.USB_CLASS_PRINTER || iface.interfaceSubclass != 1)
+            throw CaptStatusProbeException("Выбранный интерфейс не принадлежит принтеру.")
         val inEndpoint = findEndpoint(iface, unique.inAddress, UsbConstants.USB_DIR_IN)
         val outEndpoint = findEndpoint(iface, unique.outAddress, UsbConstants.USB_DIR_OUT)
 
@@ -131,7 +137,14 @@ object CaptStatusProbe {
                 "interfaceProtocol" to iface.interfaceProtocol, "claimForced" to false,
                 "input" to endpointDetails(inEndpoint), "output" to endpointDetails(outEndpoint),
                 "usbTimeoutMs" to USB_TIMEOUT_MS, "maxResponseBytes" to MAX_STATUS_FRAME_BYTES))
-            return action { command -> exchange(connection, inEndpoint, outEndpoint, command) }
+            return action { command ->
+                try { exchange(connection, inEndpoint, outEndpoint, command) }
+                catch (failure: CaptStatusProbeException) {
+                    if (failure.stage == "write")
+                        runCatching { CaptPrinterStateStore.requireClear(context, "CAPT_WRITE_UNCERTAIN") }
+                    throw failure
+                }
+            }
         } finally {
             if (claimed) runCatching { connection.releaseInterface(iface) }
             runCatching { connection.close() }
@@ -145,22 +158,20 @@ object CaptStatusProbe {
 
     private fun exchange(connection: UsbDeviceConnection, inEndpoint: UsbEndpoint,
         outEndpoint: UsbEndpoint, commandToSend: Int): CaptStatusProbeResult {
+        require(commandToSend in setOf(GET_BASIC_STATUS, GET_EXTENDED_STATUS, GET_INPUT_STATUS, GET_PRINTER_INFO))
         val request = CaptFrame.encode(commandToSend)
         val written = try {
             connection.bulkTransfer(outEndpoint, request, request.size, USB_TIMEOUT_MS)
-        } catch (_: Exception) {
-            throw CaptStatusProbeException(
-                "Ошибка отправки read-only CAPT запроса 0x${hexCommand(commandToSend)}; повтор не выполнялся.",
-                    stage = "write", transport = mapOf("requestedBytes" to request.size)
-            )
-        }
+        } catch (_: Exception) { null }
         if (written != request.size) {
+            val accepted = written?.takeIf { it in 1 until request.size } ?: 0
             throw CaptStatusProbeException(
-                "CAPT запрос 0x${hexCommand(commandToSend)} передан не полностью; автоматический повтор отключён.",
-                    stage = "write", transport = mapOf("requestedBytes" to request.size, "writtenBytes" to written)
-            )
+                "Запись команды CAPT 0x${hexCommand(commandToSend)} прервалась. Часть команды могла дойти до принтера.",
+                stage = "write", transport = mapOf("failureCode" to "CAPT_WRITE_UNCERTAIN",
+                    "command" to commandToSend, "requestedBytes" to request.size, "transferReturnCode" to written,
+                    "acceptedBytes" to accepted, "uncertainBytes" to request.size - accepted,
+                    "frameBoundaryKnown" to false))
         }
-
         val response = readResponseFrame(connection, inEndpoint, commandToSend)
         return try {
             when (commandToSend) {
@@ -226,6 +237,7 @@ object CaptStatusProbe {
             "rawResponseDataHexTruncated=$truncated; no document/page data sent."
         return CaptStatusProbeResult(summary, report, frameHex(frame), mapOf(
             "rawResponseDataBytes" to payload.size,
+            "lbp2900InputHint" to Lbp2900Status.inputHint(payload),
             "payloadDecoded" to false
         ))
     }
@@ -379,50 +391,34 @@ object CaptStatusProbe {
         endpoint: UsbEndpoint,
         expectedCommand: Int
     ): ByteArray {
-        // CAPT's documented exchange reads the 6-byte command/length header first,
-        // then reads only the remaining bytes declared by that header.
-        val frame = ByteArray(MAX_STATUS_FRAME_BYTES)
-        var received = 0
-        var expectedLength: Int? = null
-        fun fail(message: String, stage: String, extra: Map<String, Any?> = emptyMap()): Nothing {
-            throw CaptStatusProbeException(message, frameHex(frame.copyOf(received.coerceIn(0, frame.size))),
-                stage = stage, transport = linkedMapOf<String, Any?>(
-                    "receivedBytes" to received, "expectedBytes" to expectedLength,
-                    "expectedCommand" to expectedCommand, "timeoutMs" to USB_TIMEOUT_MS
-                ).apply { putAll(extra) })
+        val channel = object : BulkChannel {
+            override fun write(data: ByteArray, offset: Int, length: Int, timeoutMillis: Int): Int =
+                error("Diagnostic response reader cannot write")
+            override fun read(data: ByteArray, offset: Int, length: Int, timeoutMillis: Int): Int =
+                connection.bulkTransfer(endpoint, data, offset, length, timeoutMillis)
         }
-        val firstCount = try {
-            connection.bulkTransfer(endpoint, frame, 0, CAPT_HEADER_BYTES, USB_TIMEOUT_MS)
-        } catch (_: Exception) { fail("Ошибка чтения заголовка ответа CAPT.", "read_header") }
-        received = firstCount.coerceIn(0, CAPT_HEADER_BYTES)
-        if (firstCount != CAPT_HEADER_BYTES) fail(
-            "Заголовок CAPT получен не полностью; " + headerDetails(frame, received),
-            "read_header", mapOf("transferReturnCode" to firstCount))
-        val command = (frame[0].toInt() and 0xff) or ((frame[1].toInt() and 0xff) shl 8)
-        if (command != expectedCommand) fail(
-            "Неожиданный CAPT command ID; receivedCommand=${hexCommand(command)}; " + headerDetails(frame, received),
-            "validate_command", mapOf("receivedCommand" to command))
-        val length = try {
-            CaptFrame.preferredReplyLength(frame, MAX_STATUS_FRAME_BYTES)
-        } catch (_: IllegalArgumentException) {
-            fail("Длина ответа CAPT не распознана или превышает лимит; " + headerDetails(frame, received), "validate_length")
-        }
-        expectedLength = length
-        val deadline = SystemClock.elapsedRealtime() + USB_TIMEOUT_MS
-        while (true) {
-            if (received == length) return frame.copyOf(received)
-            if (received > length) fail("Фактическая длина ответа CAPT не совпала с заголовком.", "validate_length")
-            val remaining = (deadline - SystemClock.elapsedRealtime()).toInt()
-            if (remaining <= 0) fail("Истёк тайм-аут чтения ответа CAPT.", "read_payload")
-            val requested = minOf(length - received, frame.size - received)
-            val count = try {
-                connection.bulkTransfer(endpoint, frame, received, requested, minOf(1000, remaining))
-            } catch (_: Exception) { fail("Ошибка чтения продолжения ответа CAPT.", "read_payload") }
-            if (count <= 0 || count > requested) fail("Ответ CAPT получен не полностью.", "read_payload",
-                mapOf("requestedBytes" to requested, "transferReturnCode" to count))
-            received += count
-        }
+        return readDiagnosticFrame(channel, expectedCommand) { SystemClock.elapsedRealtime() }
     }
+
+    /** The send has already happened exactly once. Keep the same header and body
+     * budgets and partial-frame evidence as the production print exchange. */
+    internal fun readDiagnosticFrame(channel: BulkChannel, expectedCommand: Int, now: () -> Long): ByteArray =
+        try {
+            CaptReplyReader(channel, CaptProtocolTrace(recordEvents = false), now) { false }.read(expectedCommand)
+        } catch (failure: CaptReplyReadFailure) {
+            val partial = failure.partialFrame
+            val message = when (failure.stage) {
+                "read_header" -> "Заголовок CAPT получен не полностью."
+                "validate_command" -> "Неожиданный код команды CAPT."
+                "validate_length" -> "Недопустимая длина ответа CAPT."
+                else -> "Ответ CAPT получен не полностью."
+            }
+            throw CaptStatusProbeException("$message ${headerDetails(partial, partial.size)}",
+                frameHex(partial), stage = failure.stage, transport = mapOf(
+                    "receivedBytes" to partial.size, "expectedBytes" to failure.expectedBytes,
+                    "expectedCommand" to expectedCommand, "reason" to failure.message,
+                    "transferReturnCode" to failure.lastCount))
+        }
 
     /**
      * Logs only the four framing bytes and derived lengths, never the status

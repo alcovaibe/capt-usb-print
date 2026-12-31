@@ -36,6 +36,16 @@ def release_tag(build, name):
     raise ValueError("Invalid release version")
 
 
+def next_version_code(root, tags):
+    """Use the declared code once, then advance for subsequent signed rebuilds."""
+    floor = int((Path(root) / "config/release-code.txt").read_text().strip())
+    previous = max((release_identity(tag)[0] for tag in tags if recognized_release(tag)), default=0)
+    code = max(floor, 1001 + previous)
+    if not 1001 <= floor <= code <= 1000 + 999999999:
+        raise ValueError("Invalid versionCode for release tags")
+    return code
+
+
 def configured_version(root, build):
     name = (Path(root) / "config/release-version.txt").read_text().strip()
     if name == "legacy":

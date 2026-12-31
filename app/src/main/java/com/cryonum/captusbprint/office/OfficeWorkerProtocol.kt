@@ -45,7 +45,7 @@ internal enum class OfficeFailure {
     SOURCE_ACCESS, SOURCE_FAILED, FIT_WIDTH_UNSUPPORTED,
     // Parent-only codes are appended to preserve existing worker wire ordinals.
     STARTUP_UNKNOWN, STARTUP_WORKER_ACTIVE, STARTUP_CLEANUP_FAILED,
-    QUEUE_FULL, QUEUE_DUPLICATE, QUEUE_STORAGE_LIMIT, QUEUE_FAILED
+    QUEUE_FULL, QUEUE_DUPLICATE, QUEUE_STORAGE_LIMIT, QUEUE_FAILED, QUEUE_HISTORY_FULL
 }
 
 /** Fixed categories only: diagnostics must never expose paths, URIs or document contents. */

@@ -12,7 +12,7 @@ test -n "${ANDROID_HOME:?Android SDK required}"
 test -d "$ANDROID_HOME/ndk/$ndk_version"
 python3 "$capt_root/tools/office/patch-libreoffice.py" "$source_dir"
 cd "$source_dir"
-./autogen.sh --enable-release-build --with-vendor='CAPT build probe' \
+./autogen.sh --enable-release-build --with-vendor='CAPT USB Print' \
   --with-android-package-name=org.documentfoundation.libreoffice \
   --with-android-sdk="$ANDROID_HOME" --with-android-ndk="$ANDROID_HOME/ndk/$ndk_version" \
   --with-distro="$distro" --with-parallelism=3 --without-junit
@@ -45,4 +45,4 @@ git diff -- desktop/source/lib/init.cxx external/hsqldb/ExternalProject_hsqldb.m
 python3 "$capt_root/tools/office/collect-provenance.py" "$source_dir" capt-office-package
 python3 "$capt_root/tools/office/inspect-package.py" capt-office-package "$abi"
 tar -czf "capt-office-$abi.tar.gz" -C capt-office-package .
-echo "CAPT_OFFICE_NATIVE_SOURCE_BUILD_PASSED $abi (not integrated into app)"
+echo "CAPT_OFFICE_NATIVE_SOURCE_BUILD_PASSED $abi (runtime package, APK verification pending)"

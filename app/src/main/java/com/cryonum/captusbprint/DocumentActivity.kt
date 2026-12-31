@@ -1,6 +1,7 @@
 package com.cryonum.captusbprint
 
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
@@ -22,13 +23,13 @@ import java.util.UUID
 import com.cryonum.captusbprint.queue.PrintQueueActivity
 import com.cryonum.captusbprint.queue.PrintQueueRuntime
 import java.io.File
-import java.util.concurrent.Executors
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Normal documents use the foreground queue; the explicit one-sheet PDF pilot is cancellable. */
 class DocumentActivity : ComponentActivity() {
-    private val worker = Executors.newSingleThreadExecutor()
+    private val selectionState by viewModels<SelectedDocument>()
+    private val worker get() = selectionState.worker
     private lateinit var message: TextView
     private lateinit var status: TextView
     private lateinit var pageRange: EditText
@@ -82,9 +83,23 @@ class DocumentActivity : ComponentActivity() {
     private lateinit var preview: DocumentPreviewPanel
     private lateinit var reportButton: Button
     private lateinit var print: Button
+    private lateinit var showFirst: Button
+    private val refreshFirst = Runnable {
+        val source = session ?: return@Runnable
+        if (isFinishing || isDestroyed || copying) return@Runnable
+        val requested = runCatching { plan(source) }.getOrNull()
+        val first = requested?.let(::firstOutput)
+        if (first != null) requestPreview(first)
+        else preview.showError(getString(if (requested == null) R.string.document_plan_invalid else R.string.document_blank_all))
+    }
     private lateinit var pick: Button
     private lateinit var pickMultiple: Button
-    private var foregroundVersion = 0L
+    @Volatile private var foregroundVersion = 0L
+    private var activeDialog: AlertDialog? = null
+        set(value) {
+            field = value
+            value?.setOnDismissListener { if (field === it) activeDialog = null }
+        }
     private var batchDialog: AlertDialog? = null
     private var importAttempt: String? = null
     private lateinit var cancelImport: Button
@@ -101,6 +116,7 @@ class DocumentActivity : ComponentActivity() {
     @Volatile private var generation = 0
     @Volatile private var previewGeneration = 0
     private var previewReady = false
+    private var previewFailed = false
     private var copying = false
     private var importing = false
     private var visible = false
@@ -170,6 +186,7 @@ class DocumentActivity : ComponentActivity() {
                 }
                 importAttempt?.let { PrintAttempts.record(this@DocumentActivity, it, "CANCELLED", "USER_CANCELLED") }
                 importAttempt = null
+                selectionState.cancel()
                 ++generation; ++previewGeneration
                 importing = false; sourceUri = null; restoring = null
                 preview.showError(getString(R.string.document_import_cancelled))
@@ -188,12 +205,13 @@ class DocumentActivity : ComponentActivity() {
         preview = DocumentPreviewPanel(this).apply {
             onPrevious = { navigatePreview(-1) }
             onNext = { navigatePreview(1) }
+            onDetail = { if (previewReady && !copying) requestPreview(displayedPage, it) }
         }
         layout.addView(preview)
         showSource = CheckBox(this).apply {
             setText(R.string.document_preview_source)
             visibility = View.GONE
-            setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+            setOnCheckedChangeListener { _, _ -> refreshSheets() }
         }
         layout.addView(showSource)
         val pageOptions = CaptUi.card(this)
@@ -202,6 +220,7 @@ class DocumentActivity : ComponentActivity() {
         CaptUi.divider(pageOptions)
         label(pageOptions, R.string.rd_pages)
         pageRange = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages) }
+        pageRange.tag = "document-range"
         pageRange.minimumHeight = CaptUi.dp(this, 48)
         pageRange.contentDescription = getString(R.string.document_pages)
         pageOptions.addView(pageRange)
@@ -220,7 +239,7 @@ class DocumentActivity : ComponentActivity() {
                 listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
         }
         order.addView(parity)
-        reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
+        reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages); tag = "document-reverse" }
         order.addView(reverse)
         skipBlank = CheckBox(this).apply { setText(R.string.document_skip_blank); isEnabled = false }
         quality.addView(skipBlank)
@@ -309,12 +328,6 @@ class DocumentActivity : ComponentActivity() {
             text = getString(R.string.rd_profiles) + "\n" + getString(R.string.rd_usual)
         }
         advanced.addView(folds, CaptUi.gap(this))
-        fun refreshSheets() {
-            if (::print.isInitialized) updatePrintActions()
-            if (nUp.selectedItemPosition <= 0 || showSource.isChecked) return
-            val source = session ?: return
-            requestPreview(runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0))
-        }
         val selectionWatcher = object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -322,6 +335,7 @@ class DocumentActivity : ComponentActivity() {
         }
         listOf(pageRange, startPage, copies, scaleValue).forEach { it.addTextChangedListener(selectionWatcher) }
         reverse.setOnCheckedChangeListener { _, _ -> refreshSheets() }
+        skipBlank.setOnCheckedChangeListener { _, _ -> refreshSheets() }
         manualDuplex.setOnCheckedChangeListener { _, checked -> if (checked) skipBlank.isChecked = false; refreshSheets() }
         parity.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refreshSheets()
@@ -337,24 +351,21 @@ class DocumentActivity : ComponentActivity() {
                 rotation.isChecked = false
                 (orientation.getChildAt(1) as RadioButton).isChecked = true
             }
-            session?.let { source ->
-                val first = runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0)
-                requestPreview(first)
-            }
+            refreshSheets()
         }
         scaleMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 scaleValue.visibility = if (position == 2) View.VISIBLE else View.GONE
-                if (session != null) requestPreview(displayedPage)
+                refreshSheets()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
-        orientation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
-        rotation.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
-        tonerSaver.setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        orientation.setOnCheckedChangeListener { _, _ -> refreshSheets() }
+        rotation.setOnCheckedChangeListener { _, _ -> refreshSheets() }
+        tonerSaver.setOnCheckedChangeListener { _, _ -> refreshSheets() }
         contrast.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (session != null) requestPreview(displayedPage)
+                refreshSheets()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
@@ -380,9 +391,14 @@ class DocumentActivity : ComponentActivity() {
         pageScroll = ScrollView(this).apply { isFillViewport = true; addView(layout) }
         total = CaptUi.label(this, "", small = true, bold = true).apply { gravity = android.view.Gravity.CENTER }
         applySettings = CaptUi.action(this, R.string.rd_apply, true) { settingsPage(false) }
+        showFirst = CaptUi.action(this, R.string.document_show_first) {
+            showSource.isChecked = false
+            refreshFirst.run()
+        }
         printActions = CaptUi.column(this).apply {
             setPadding(inset, 0, inset, CaptUi.dp(this@DocumentActivity, 8))
             addView(total)
+            addView(showFirst)
             addView(print)
             addView(applySettings)
             addView(cancelTestPrint)
@@ -401,12 +417,30 @@ class DocumentActivity : ComponentActivity() {
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
-        val restored = savedInstanceState?.getString("uri")?.let { Uri.parse(it) }
+        selectionState.pending?.let { pending ->
+            sourceUri = pending.uri
+            importAttempt = pending.attempt
+            restoring = null
+            importing = true
+            message.setText(R.string.document_loading)
+            updatePrintActions()
+            return
+        }
+        selectionState.retained?.let { retained ->
+            sourceUri = retained.uri
+            bindSession(retained.source, retained.uri, retained.orientations, retained.name)
+            return
+        }
+        if (savedInstanceState != null) {
+            restoring = null
+            if (savedInstanceState.getBoolean("hadSource") || savedInstanceState.containsKey("uri"))
+                message.setText(R.string.source_reselect)
+        }
         val shared = if (savedInstanceState == null && intent?.action == Intent.ACTION_SEND) {
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else { @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
         } else null
-        val uri = restored ?: shared ?: intent?.clipData?.takeIf {
+        val uri = shared ?: intent?.clipData?.takeIf {
             savedInstanceState == null && it.itemCount > 0
         }?.getItemAt(0)?.uri
         if (uri != null) inspect(uri)
@@ -428,8 +462,7 @@ class DocumentActivity : ComponentActivity() {
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
                 ?.hideSoftInputFromWindow(pageScroll.windowToken, 0)
             showSource.isChecked = false
-            val first = runCatching { plan(requireNotNull(session)).outputPageOrder.first() }.getOrDefault(displayedPage)
-            requestPreview(first)
+            refreshFirst.run()
         }
     }
 
@@ -452,10 +485,18 @@ class DocumentActivity : ComponentActivity() {
         popup.show()
     }
 
-    override fun onStart() { super.onStart(); visible = true }
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        selectionState.observe(::acceptImport)
+    }
     override fun onStop() {
         visible = false
+        selectionState.pending?.handoff?.detach()
         foregroundVersion++
+        preview.cancelDetail()
+        activeDialog?.takeIf { it.isShowing }?.cancel()
+        activeDialog = null
         batchDialog?.dismiss()
         saveRange()
         if (testRunning) testCancelled.set(true)
@@ -630,134 +671,107 @@ class DocumentActivity : ComponentActivity() {
         sourceUri = uri
         documentName = null
         blankSelection = null
-        val request = ++generation
+        ++generation
         ++previewGeneration
         previewReady = false
-        val old = session; session = null
+        session = null
         showSource.isChecked = false
         displayedSheet = null
         importing = true
         updatePrintActions()
-        preview.clearImage(); bitmap?.recycle(); bitmap = null
+        clearPreviewBitmap()
         preview.setLoading(); message.setText(R.string.document_loading)
-        worker.execute {
-            old?.close()
-            var officeSource: File? = null
-            var officeKind: OfficeKind? = null
-            var candidateSession: DocumentSession? = null
-            var candidateOrientations = emptyList<Orientation>()
-            // A name is optional, local-only and untrusted. Never query the provider
-            // (including DISPLAY_NAME): a granted stream need not support metadata.
-            val name = com.cryonum.captusbprint.queue.documentNameHint(uri.lastPathSegment)
-            val result = runCatching {
-                OfficeWorkerClient.importSource(applicationContext, uri,
-                    cancelled = { request != generation }, allowStandard = true).use { imported ->
-                    val kind = imported.importedKind
-                    if (kind != null) {
-                        val directory = File(noBackupFilesDir, "office-ui/intake-${UUID.randomUUID()}")
-                        officeSource = directory
-                        check(directory.mkdirs())
-                        java.nio.file.Files.move(imported.file.toPath(), File(directory, "source.bin").toPath())
-                        officeKind = kind
-                        null
-                    } else {
-                        val directory = File(cacheDir, "stage-c-inspection").apply { check(isDirectory || mkdirs()) }
-                        val target = File(directory, "${UUID.randomUUID()}.bin")
-                        java.nio.file.Files.move(imported.file.toPath(), target.toPath())
-                        DocumentInspector.openCopiedSession(applicationContext, target) { request != generation }.also {
-                            candidateSession = it
-                            candidateOrientations = it.readPageOrientations { request != generation }
-                        }
-                    }
-                }
-            }
-            if (result.isFailure) {
-                candidateSession?.close()
-                officeSource?.let { OfficePrivateFiles.deleteTree(it) }; officeSource = null
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing || request != generation) {
-                    if (importAttempt == attempt.id) attempt.event("CANCELLED", "IMPORT_INTERRUPTED")
-                    result.getOrNull()?.close()
-                    officeSource?.let { directory -> Thread { OfficePrivateFiles.deleteTree(directory) }.start() }
-                    return@runOnUiThread
-                }
-                importing = false
-                updatePrintActions()
-                result.fold({ source ->
-                    if (source == null) {
-                        val directory = requireNotNull(officeSource)
-                        sourceUri = null; restoring = null
-                        runCatching {
-                            startActivity(Intent(this, OfficeDocumentActivity::class.java)
-                                .putExtra("office-source", directory.name.removePrefix("intake-"))
-                                .putExtra("document-name", name)
-                                .putExtra("office-kind", requireNotNull(officeKind).name))
-                        }.onSuccess {
-                            attempt.event("OFFICE_IMPORTED")
-                            // The Office screen owns the private snapshot; the provider-facing
-                            // intake screen no longer needs to remain in the activity stack.
-                            finish()
-                        }.onFailure {
-                            worker.execute { OfficePrivateFiles.deleteTree(directory) }
-                            attempt.reject(message, "OFFICE_SCREEN_FAILED", R.string.document_open_failed)
-                        }
-                        return@fold
-                    }
-                    runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                    attempt.event("IMPORTED")
-                    session = source
-                    sourceOrientations = candidateOrientations
-                    documentName = name
-                    val meta = source.overview
-                    message.text = name ?: meta.format.label
-                    val saved = restoring; restoring = null
-                    val prefs = getPreferences(MODE_PRIVATE)
-                    val key = rangeKey(uri)
-                    val remembered = prefs.contains(key)
-                    pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
-                    startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
-                    parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
-                    reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
-                    copies.setText(saved?.getString("copies") ?: "1")
-                    collate.isChecked = saved?.getBoolean("collate", true) ?: true
-                    tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
-                    contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
-                    manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
-                    manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
-                    skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
-                    skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
-                    nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
-                    nUp.isEnabled = source.overview.format == DocumentFormat.PDF
-                    scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
-                    scaleValue.setText(saved?.getString("scaleValue") ?: "100")
-                    scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
-                    scaleValue.isEnabled = scaleMode.isEnabled
-                    margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
-                    updateMarginsLabel()
-                    // Keep an invalid remembered selection visible; never silently
-                    // replace it with an all-pages print. ConfirmPrint validates again.
-                    val invalidSelection = runCatching { plan(source) }.isFailure
-                    if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
-                    val choice = if (nUp.selectedItemPosition > 0) 1 else (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
-                    (orientation.getChildAt(choice) as RadioButton).isChecked = true
-                    rotation.isChecked = nUp.selectedItemPosition == 0 && (saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false))
-                    val initial = if (nUp.selectedItemPosition > 0)
-                        runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0) else 0
-                    requestPreview((saved?.getInt("page") ?: initial).coerceIn(0, meta.pageCount - 1))
-                    if (saved != null) pageScroll.post { pageScroll.scrollTo(0, saved.getInt("scroll")) }
-                }, {
-                    sourceUri = null
-                    attempt.event("IMPORT_FAILED", importCode(it))
-                    val text = getString(importFailure(it))
-                    message.text = text
-                    preview.showError(text)
-                })
-            }
-        }
+        selectionState.start(applicationContext, uri, attempt.id)
+        if (visible) selectionState.observe(::acceptImport)
     }
-    internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean)
-    internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing)
+
+    private fun acceptImport(attempt: String, result: Result<SelectedDocument.Imported>) {
+        if (isFinishing || isDestroyed) {
+            result.getOrNull()?.let { source -> worker.execute { source.close() } }
+            return
+        }
+        importing = false
+        updatePrintActions()
+        result.fold({ source ->
+            when (source) {
+                is SelectedDocument.Office -> {
+                    sourceUri = null
+                    restoring = null
+                    runCatching {
+                        startActivity(Intent(this, OfficeDocumentActivity::class.java)
+                            .putExtra("office-source", source.directory.name.removePrefix("intake-"))
+                            .putExtra("document-name", source.name)
+                            .putExtra("office-kind", source.kind.name))
+                    }.onSuccess {
+                        PrintAttempts.record(this, attempt, "OFFICE_IMPORTED")
+                        finish()
+                    }.onFailure {
+                        worker.execute { source.close() }
+                        PrintAttempts.record(this, attempt, "REJECTED", "OFFICE_SCREEN_FAILED")
+                        message.setText(R.string.document_open_failed)
+                    }
+                }
+                is SelectedDocument.Snapshot -> {
+                    selectionState.retained = source
+                    PrintAttempts.record(this, attempt, "IMPORTED")
+                    bindSession(source.source, source.uri, source.orientations, source.name)
+                }
+            }
+        }, { failure ->
+            sourceUri = null
+            PrintAttempts.record(this, attempt, "IMPORT_FAILED", importCode(failure))
+            val text = getString(importFailure(failure))
+            message.text = text
+            preview.showError(text)
+        })
+    }
+
+    private fun bindSession(source: DocumentSession, uri: Uri, candidateOrientations: List<Orientation>, name: String?) {
+        session = source
+        sourceOrientations = candidateOrientations
+        documentName = name
+        val meta = source.overview
+        message.text = name ?: meta.format.label
+        val saved = restoring; restoring = null
+        val prefs = getPreferences(MODE_PRIVATE)
+        val key = rangeKey(uri)
+        val remembered = prefs.contains(key)
+        pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
+        startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
+        parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
+        reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
+        copies.setText(saved?.getString("copies") ?: "1")
+        collate.isChecked = saved?.getBoolean("collate", true) ?: true
+        tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
+        contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
+        manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
+        manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
+        skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
+        skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
+        nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
+        nUp.isEnabled = source.overview.format == DocumentFormat.PDF
+        scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
+        scaleValue.setText(saved?.getString("scaleValue") ?: "100")
+        scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
+        scaleValue.isEnabled = scaleMode.isEnabled
+        margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
+        updateMarginsLabel()
+        // Keep an invalid remembered selection visible; never silently
+        // replace it with an all-pages print. ConfirmPrint validates again.
+        val invalidSelection = runCatching { plan(source) }.isFailure
+        if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
+        val choice = if (nUp.selectedItemPosition > 0) 1 else (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
+        (orientation.getChildAt(choice) as RadioButton).isChecked = true
+        rotation.isChecked = nUp.selectedItemPosition == 0 && (saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false))
+        // The last displayed page may predate a pending range edit at rotation.
+        refreshSheets()
+        if (saved != null) pageScroll.post { pageScroll.scrollTo(0, saved.getInt("scroll")) }
+    }
+
+    internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean,
+                                       val displayedPage: Int, val printEnabled: Boolean)
+    internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing,
+        displayedPage, print.isEnabled)
 
     private fun orientationMode() = findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0
     private fun selectedOrientation(page: Int = 0): Orientation {
@@ -778,11 +792,37 @@ class DocumentActivity : ComponentActivity() {
         requestPreview(target)
     }
 
-    private fun requestPreview(requestedPage: Int) {
+    private fun clearPreviewBitmap() {
+        preview.clearImage()
+        bitmap?.recycle()
+        bitmap = null
+    }
+
+    private fun invalidatePreview() {
+        previewReady = false
+        previewFailed = false
+        clearPreviewBitmap()
+        preview.setLoading()
+        updatePrintActions()
+    }
+
+    private fun refreshSheets() {
+        if (session == null || copying) return
+        // Every layout option shares the same debounce. A later spinner event
+        // must never replace a pending range change with the old displayed page.
+        ++previewGeneration
+        invalidatePreview()
+        preview.removeCallbacks(refreshFirst)
+        preview.postDelayed(refreshFirst, 200L)
+    }
+
+    private fun requestPreview(requestedPage: Int, detail: Pair<Float, Float>? = null) {
+        preview.removeCallbacks(refreshFirst)
         val source = session ?: return
         if (copying || requestedPage !in 0 until source.overview.pageCount) return
         val request = generation
         val render = ++previewGeneration
+        val foreground = foregroundVersion
         val degrees = if (rotation.isChecked) 90 else 0
         val currentPlan = runCatching { plan(source) }.getOrNull()
         val layoutMode = nUp.selectedItemPosition > 0 && !showSource.isChecked
@@ -802,17 +842,22 @@ class DocumentActivity : ComponentActivity() {
         val toner = tonerSaver.isChecked
         val contrastValue = selectedContrast()
         val marginValue = margins
-        previewReady = false; preview.setLoading()
-        updatePrintActions()
+        if (detail == null) invalidatePreview() else preview.beginDetail()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue) {
-                request != generation || render != previewGeneration } }
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue, detail = detail) {
+                request != generation || render != previewGeneration ||
+                    (detail != null && foreground != foregroundVersion) } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
                     result.getOrNull()?.recycle(); return@runOnUiThread
                 }
+                if (detail != null) {
+                    if (!visible || foregroundVersion != foreground) result.getOrNull()?.recycle()
+                    else preview.finishDetail(result.getOrNull())
+                    return@runOnUiThread
+                }
                 result.fold({ next ->
-                    preview.clearImage(); bitmap?.recycle(); bitmap = next
+                    bitmap = next
                     displayedPage = page; previewReady = true
                     reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue; reviewedOrientation = orientation; reviewedRotation = degrees
                     displayedSheet = sheet
@@ -825,6 +870,7 @@ class DocumentActivity : ComponentActivity() {
                     status.text = ""
                 }, {
                     importAttempt?.let { id -> PrintAttempts.record(this, id, "PREVIEW_FAILED", "RENDER_FAILED") }
+                    previewFailed = true
                     preview.showError(getString(R.string.document_open_failed))
                 })
                 updatePrintActions()
@@ -839,9 +885,9 @@ class DocumentActivity : ComponentActivity() {
             getString(R.string.document_profile_slot,slot) +
                 if (prefs.contains("slot-$slot")) " •" else ""
         }.toTypedArray()
-        AlertDialog.Builder(this).setTitle(R.string.document_profiles).setItems(labels) { _, index ->
+        activeDialog = AlertDialog.Builder(this).setTitle(R.string.document_profiles).setItems(labels) { _, index ->
             val key = "slot-${index+1}"
-            AlertDialog.Builder(this).setTitle(labels[index]).setItems(arrayOf(
+            activeDialog = AlertDialog.Builder(this).setTitle(labels[index]).setItems(arrayOf(
                 getString(R.string.document_profile_load),getString(R.string.document_profile_save),
                 getString(R.string.document_profile_delete))) { _, action ->
                 when (action) {
@@ -941,7 +987,7 @@ class DocumentActivity : ComponentActivity() {
         val dialog = AlertDialog.Builder(this).setTitle(R.string.document_margins_title).setView(panel)
             .setNegativeButton(android.R.string.cancel, null)
             .setNeutralButton(R.string.document_margins_reset) { _, _ ->
-                margins = null; updateMarginsLabel(); requestPreview(displayedPage)
+                margins = null; updateMarginsLabel(); refreshSheets()
             }.setPositiveButton(android.R.string.ok, null).create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -949,9 +995,10 @@ class DocumentActivity : ComponentActivity() {
                 if (value == null) {
                     fields.first().error = getString(R.string.document_margins_invalid); return@setOnClickListener
                 }
-                margins = value; updateMarginsLabel(); dialog.dismiss(); requestPreview(displayedPage)
+                margins = value; updateMarginsLabel(); dialog.dismiss(); refreshSheets()
             }
         }
+        activeDialog = dialog
         dialog.show()
     }
 
@@ -983,6 +1030,18 @@ class DocumentActivity : ComponentActivity() {
                 sourceOrientations.also { require(it.size == source.overview.pageCount) } else null)
     }
 
+    private fun firstOutput(plan: JobSpecification): Int? {
+        val skipped = blankSelection?.takeIf { skipBlank.isChecked && it.first == plan }?.second.orEmpty()
+        return plan.outputPageOrder.firstOrNull { it !in skipped }
+    }
+
+    private fun reviewedFirst(plan: JobSpecification, first: Int): Boolean =
+        displayedPage == first && reviewedGroup == plan.sourceGroup(first) &&
+            reviewedNUp == plan.pagesPerSheet && reviewedScale == plan.scalePercent &&
+            reviewedTonerSaver == plan.tonerSaver && reviewedContrast == plan.contrastPercent &&
+            reviewedMargins == plan.margins && reviewedOrientation == plan.orientationForPage(first) &&
+            reviewedRotation == plan.contentRotationDegrees
+
     private fun updatePrintActions() {
         pick.isEnabled = !copying && !importing
         pickMultiple.isEnabled = pick.isEnabled
@@ -1004,14 +1063,17 @@ class DocumentActivity : ComponentActivity() {
         nUpNote.text = if (grouped) getString(R.string.rd_nup, 1 shl nUp.selectedItemPosition) else ""
         nUpNote.visibility = visible(grouped)
         val pdf = source?.overview?.format == DocumentFormat.PDF
+        val expected = source?.let { runCatching { plan(it) }.getOrNull() }
         if (source != null) {
-            val p = runCatching { plan(source) }.getOrNull()
+            val p = expected
             val count = p?.outputPageOrder?.size ?: 0
             val sheets = if (p?.manualDuplex == true) count / 2 else count
             val copyLabel = p?.let { resources.getQuantityString(R.plurals.rd_copies, it.copies, it.copies) }
             total.text = when {
                 copying -> getString(R.string.document_enqueuing)
                 p == null -> getString(R.string.document_plan_invalid)
+                firstOutput(p) == null -> getString(R.string.document_blank_all)
+                previewFailed -> getString(R.string.document_open_failed)
                 !previewReady -> getString(R.string.preview_loading)
                 else -> resources.getQuantityString(R.plurals.rd_sheets, sheets, sheets) + " · " + copyLabel
             }
@@ -1033,7 +1095,11 @@ class DocumentActivity : ComponentActivity() {
             (nUp.parent as View).visibility = visible(pdf)
             listOf(manualDuplex, skipBlank).forEach { it.visibility = visible(pdf) }
         }
-        print.isEnabled = previewReady && !copying && !editing
+        val first = expected?.let(::firstOutput)
+        val firstVisible = expected != null && first != null && reviewedFirst(expected, first)
+        showFirst.visibility = visible(!editing && first != null && (previewFailed || previewReady && !firstVisible))
+        showFirst.isEnabled = !copying
+        print.isEnabled = previewReady && !copying && !editing && firstVisible
         testPrint.visibility = if (session?.overview?.format == DocumentFormat.PDF) View.VISIBLE else View.GONE
         testPrint.isEnabled = previewReady && !copying && !editing
         cancelTestPrint.visibility = if (testRunning) View.VISIBLE else View.GONE
@@ -1085,7 +1151,7 @@ class DocumentActivity : ComponentActivity() {
         val device = attempt.printer(status) ?: return
         val request = generation
         val page = displayedPage
-        AlertDialog.Builder(this).setTitle(R.string.document_test_print)
+        activeDialog = AlertDialog.Builder(this).setTitle(R.string.document_test_print)
             .setMessage(getString(R.string.document_test_confirm, page + 1))
             .setNegativeButton(android.R.string.cancel) { _, _ -> attempt.cancel() }
             .setOnCancelListener { attempt.cancel() }
@@ -1196,9 +1262,7 @@ class DocumentActivity : ComponentActivity() {
         val frozen = if (skipping) runCatching { raw.withoutBlankPages(skipped) }.getOrElse {
             return attempt.reject(status, "ALL_PAGES_BLANK", R.string.document_blank_all)
         } else raw
-        val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
-        if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins ||
-            reviewedOrientation != frozen.orientationForPage(frozen.outputPageOrder.first()) || reviewedRotation != frozen.contentRotationDegrees) {
+        if (!reviewedFirst(frozen, frozen.outputPageOrder.first())) {
             showSource.isChecked = false
             requestPreview(frozen.outputPageOrder.first())
             return attempt.reject(status, "FIRST_SHEET_REVIEW_REQUIRED", R.string.document_preview_first)
@@ -1214,7 +1278,7 @@ class DocumentActivity : ComponentActivity() {
         val request = generation
         val submission = attempt.id
         attempt.event("AWAITING_CONFIRMATION")
-        AlertDialog.Builder(this).setTitle(R.string.document_print)
+        activeDialog = AlertDialog.Builder(this).setTitle(R.string.document_print)
             .setMessage(getString(R.string.document_print_confirm, frozen.outputPageOrder.size,
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
                     (if (frozen.pageIndices.size > 20) ", …" else ""),
@@ -1233,7 +1297,8 @@ class DocumentActivity : ComponentActivity() {
             .setOnCancelListener { attempt.cancel() }
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
-                    !visible || skipBlank.isChecked != skipping ||
+                    !visible || !reviewedFirst(frozen, frozen.outputPageOrder.first()) ||
+                    skipBlank.isChecked != skipping ||
                     runCatching { plan(source) }.getOrNull() != raw) {
                     attempt.reject(status, "PLAN_CHANGED", R.string.document_plan_invalid)
                     return@setPositiveButton
@@ -1296,7 +1361,7 @@ class DocumentActivity : ComponentActivity() {
         outState.putBoolean("orderOpen", orderHeading.isSelected)
         outState.putBoolean("qualityOpen", qualityHeading.isSelected)
         outState.putInt("scroll", pageScroll.scrollY)
-        sourceUri?.let { outState.putString("uri", it.toString()) }
+        outState.putBoolean("hadSource", sourceUri != null)
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
         outState.putString("startPage", startPage.text.toString())
         outState.putInt("parity", parity.selectedItemPosition)
@@ -1310,16 +1375,19 @@ class DocumentActivity : ComponentActivity() {
         outState.putInt("nUp", nUp.selectedItemPosition)
         outState.putInt("scaleMode", scaleMode.selectedItemPosition)
         outState.putString("scaleValue", scaleValue.text.toString())
-        outState.putInt("page", displayedPage)
         outState.putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
         outState.putBoolean("rotation", rotation.isChecked)
     }
     override fun onDestroy() {
         testCancelled.set(true)
+        if (!isChangingConfigurations && importing) {
+            importAttempt?.let { PrintAttempts.record(this, it, "CANCELLED", "IMPORT_INTERRUPTED") }
+            selectionState.cancel()
+        }
         ++generation; ++previewGeneration
-        preview.clearImage(); bitmap?.recycle(); bitmap = null
-        val source = session; session = null
-        worker.execute { source?.close() }; worker.shutdown()
+        preview.removeCallbacks(refreshFirst)
+        clearPreviewBitmap()
+        session = null // SelectedDocument disposes the snapshot after all readers on final close.
         super.onDestroy()
     }
 }

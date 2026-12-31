@@ -21,6 +21,7 @@ class PreparedPdfSmoke : Instrumentation() {
 
     override fun onStart() {
         val result = Bundle()
+        var pageNumber = 0
         try {
             waitForIdleSync()
             val context = targetContext
@@ -35,6 +36,7 @@ class PreparedPdfSmoke : Instrumentation() {
                     // A subsequent replacement of the conversion output must not change this snapshot.
                     input.writeText("Replaced after successful handoff")
                     for (index in orientations.indices) {
+                        pageNumber = index + 1
                         val orientation = orientations[index]
                         val raw = ByteArray(620 * 7016)
                         source.forEachPrintBand(index, orientation, 0, { false }, { y, bytes ->
@@ -47,19 +49,8 @@ class PreparedPdfSmoke : Instrumentation() {
                         check(!black(if (landscape) 4626 else 42, if (landscape) 42 else 333))
                         val preview = source.renderPreparedPrintPreview(index) { false }
                         try {
-                            check((preview.width > preview.height) == landscape)
-                            val row = IntArray(preview.width)
-                            val width = if (landscape) 7016 else 4960
-                            val height = if (landscape) 4960 else 7016
-                            for (y in 0 until preview.height) {
+                            PreparedPreviewCheck.verify(raw, landscape, preview.width, preview.height) { y, row ->
                                 preview.getPixels(row, 0, preview.width, 0, y, preview.width, 1)
-                                for (x in 0 until preview.width) {
-                                    val lx = (x.toLong() * width / preview.width).toInt()
-                                    val ly = (y.toLong() * height / preview.height).toInt()
-                                    val px = if (landscape) 4959 - ly else lx
-                                    val py = if (landscape) lx else ly
-                                    check((row[x] == Color.BLACK) == black(px, py))
-                                }
                             }
                         } finally { preview.recycle() }
                         val spool = File(directory, "page-$index.bin")
@@ -69,6 +60,7 @@ class PreparedPdfSmoke : Instrumentation() {
                             cancelled = { false }, reserve = {}).validate { false }
                         check(spool.length() > 0)
                     }
+                    pageNumber = 0
                     val badPlan = JobSpecification.create(3, "", 1)
                     check(runCatching { source.validatePlan(badPlan) }.exceptionOrNull() is IllegalArgumentException)
                     val plan = JobSpecification.preparedPdf(orientations, "2-3", 2)
@@ -100,7 +92,10 @@ class PreparedPdfSmoke : Instrumentation() {
             result.putString("stream", "CAPT_PREPARED_PDF_LAYOUT_SMOKE_PASSED (Office engine not invoked)")
             finish(Activity.RESULT_OK, result)
         } catch (error: Throwable) {
-            result.putString("stream", "PREPARED_PDF_SMOKE_FAILED:${error.javaClass.simpleName}")
+            val frame = error.stackTrace.firstOrNull { it.className.startsWith("com.cryonum.captusbprint.") }
+            val page = if (pageNumber > 0) " page=$pageNumber" else ""
+            val detail = if (error is PreparedPreviewCheck.Mismatch) " ${error.message}" else ""
+            result.putString("stream", "PREPARED_PDF_SMOKE_FAILED:${error.javaClass.simpleName}$page$detail at $frame")
             finish(Activity.RESULT_CANCELED, result)
         }
     }
