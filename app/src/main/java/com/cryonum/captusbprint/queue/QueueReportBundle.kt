@@ -6,12 +6,12 @@ import com.cryonum.captusbprint.BuildConfig
 import com.cryonum.captusbprint.FirstPdfPrintAttempt
 import com.cryonum.captusbprint.LocalCrashJournal
 import com.cryonum.captusbprint.PrintAttempts
+import com.cryonum.captusbprint.SupportReportJson
 import com.cryonum.captusbprint.printservice.SystemPrintDiagnostics
 import com.cryonum.captusbprint.usb.CaptPrinterMaintenance
 import com.cryonum.captusbprint.usb.CaptPrinterStateStore
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
 
@@ -27,31 +27,6 @@ internal object QueueReportBundle {
 
     data class Export(val file: File, val current: JSONObject?, val omissions: Int)
     fun create(context: Context): File = capture(context).file
-
-    /** Restrict legacy reports to non-content telemetry even when older writers had extra fields. */
-    private val privateFields = setOf("documentname", "documenttitle", "filename", "file", "uri",
-        "sourceuri", "contenturi", "path", "filepath", "devicepath", "devicekey", "serial",
-        "serialnumber", "serialno", "deviceid", "androidid", "url", "downloadid", "sha256", "sourcesha256",
-        "compressedsha256", "sourcedigest", "documenthash", "payload", "raster", "exceptionmessage",
-        "sourcefile", "sourcepath", "documentpath", "documenturi", "sheetnames", "account", "email")
-    private val sensitiveText = Regex("""(?i)(?:://|/(?:sdcard|storage|mnt|data|dev/bus/usb)/|@)""")
-    private fun sanitize(value: Any?, depth: Int = 0): Any {
-        check(depth <= 32)
-        when (value) {
-            is JSONObject -> {
-                for (key in value.keys().asSequence().toList()) {
-                    if (key.lowercase().replace("_", "") in privateFields || sensitiveText.containsMatchIn(key)) {
-                        value.remove(key)
-                    } else value.put(key, sanitize(value.get(key), depth + 1))
-                }
-            }
-            is JSONArray -> {
-                for (i in 0 until value.length()) value.put(i, sanitize(value.get(i), depth + 1))
-            }
-            is String -> if (sensitiveText.containsMatchIn(value)) return "[REDACTED]"
-        }
-        return value ?: JSONObject.NULL
-    }
 
     private fun summary(record: QueueRecord) = JSONObject().apply {
         put("jobId", record.id); put("format", record.format); put("phase", record.phase.name)
@@ -105,7 +80,6 @@ internal object QueueReportBundle {
 
     fun capture(context: Context): Export {
         val journal = PrintAttempts.snapshot(context)
-        sanitize(journal)
         val generatedAt = System.currentTimeMillis()
         val (records, paused, maintenance) = synchronized(PrintQueueRuntime) {
             Triple(PrintQueueRuntime.snapshot().asReversed(), PrintQueueRuntime.isPaused(),
@@ -113,7 +87,16 @@ internal object QueueReportBundle {
         }
         val attempts = journal.getJSONArray("attempts")
         val current = currentEntry(attempts, records, paused)
-        val currentJob = current?.optLong("jobId", -1L) ?: -1L
+        val currentIds = mutableSetOf<Long>()
+        current?.getJSONArray("queueRecords")?.let { linked ->
+            for (i in 0 until linked.length()) currentIds.add(linked.getJSONObject(i).getLong("jobId"))
+        }
+        // Only the detached export snapshot receives role labels. The local journal is read-only.
+        for (i in 0 until attempts.length()) {
+            val item = attempts.getJSONObject(i)
+            val role = if (item.getString("attemptId") == current?.getString("attemptId")) "CURRENT" else "ARCHIVE"
+            item.put("reportRole", role)
+        }
         val omissions = JSONArray()
         var used = 0
         var incomplete = 0
@@ -126,32 +109,21 @@ internal object QueueReportBundle {
         if (journal.optBoolean("readFailed")) omit("attemptJournal", "READ_FAILED")
         if (journal.optBoolean("writeFailed")) omit("attemptJournal", "IN_MEMORY_ONLY")
         if (current == null) omit("currentAttempt", if (attempts.length() == 0) "NOT_AVAILABLE" else "OTHER_BUILD")
+        else if (!current.isNull("jobId") && current.isNull("queueRecord")) {
+            omit("currentQueueRecord", "NOT_AVAILABLE", current.getLong("jobId"))
+        }
         fun report(source: File, kind: String, id: Long? = null, limit: Int = MAX_PART_BYTES,
                    ordinal: Int? = null): String? {
             fun omitted(reason: String) = omit(kind, reason, id, ordinal)
             if (!source.isFile) return omitted("NOT_AVAILABLE")
             if (source.length() !in 1..limit.toLong()) return omitted("SIZE_LIMIT")
             return try {
-                // AtomicFile.openRead could rename an active writer's backup. Export is read-only.
-                val bytes = source.inputStream().buffered().use { input ->
-                    val output = ByteArrayOutputStream()
-                    val block = ByteArray(8192)
-                    while (true) {
-                        val count = input.read(block)
-                        if (count < 0) break
-                        check(output.size() + count <= limit)
-                        output.write(block, 0, count)
-                    }
-                    output.toByteArray()
-                }
-                val item = JSONObject(String(bytes, Charsets.UTF_8))
+                val item = SupportReportJson.read(source, limit)
                 if (id != null && item.optLong("jobId", -1L) != id) return omitted("JOB_ID_MISMATCH")
-                sanitize(item)
-                if (kind == "latestPdfPrint") {
+                if (kind == "latestPdfPrint" || kind == "job") {
                     val linked = current != null && (
                         current.getString("attemptId") == item.optString("attemptId", "") ||
-                            currentJob > 0 && currentJob == item.optLong("jobId", -1L) &&
-                            records.any { it.id == currentJob } &&
+                            item.optLong("jobId", -1L) in currentIds &&
                             item.optLong("generatedAtMillis", -1L) >= current.getLong("startedAtMillis"))
                     val sameBuild = item.optString("sourceRevision") == BuildConfig.SOURCE_REVISION &&
                         item.optString("appVersion") == BuildConfig.VERSION_NAME
@@ -206,11 +178,12 @@ internal object QueueReportBundle {
                 parts("sessions", QueueSessionJournal.files(context), QueueSessionJournal.MAX_ENTRY_BYTES)
                 writer.write(",\"jobs\":[")
                 var separator = ""
-                records.sortedByDescending { it.id == currentJob }.forEach { record ->
+                records.sortedByDescending { it.id in currentIds }.forEach { record ->
                     val source = PrintQueueRuntime.reportFile(record.id)
                     val existing = report(source, "job", record.id)
                     val json = existing ?: if (!source.exists() && !record.usbStarted && record.phase.terminal) {
                         summary(record).put("schemaVersion", 2).put("reportType", "queue_metadata_only")
+                            .put("reportRole", if (record.id in currentIds) "CURRENT" else "ARCHIVE")
                             .put("requestedSheets", record.sheets).put("automaticRetry", false)
                             .put("result", JSONObject.NULL).toString()
                     } else null

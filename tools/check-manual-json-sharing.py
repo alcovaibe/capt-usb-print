@@ -14,7 +14,8 @@ screens = {
 for path, button in screens.items():
     screen = (root / path).read_text()
     assert screen.count("R.string.support_report_share") == 1, path
-    assert screen.count("SupportReportExport.share(") == 1, path
+    without_imports = re.sub(r"^import .*SupportReportExport$", "", screen, flags=re.MULTILINE)
+    assert without_imports.count("SupportReportExport") == 1, path
     assert button + " { SupportReportExport.share(this@" + Path(path).stem + ") }" in screen, path
 for path in root.rglob("*"):
     if path.suffix not in (".kt", ".java"):
@@ -29,8 +30,8 @@ for path in root.rglob("*"):
         assert "Intent.createChooser(" not in source and "QueueReportBundle.capture(" not in source, path
         assert not re.search(r"putExtra\s*\(\s*Intent.EXTRA_STREAM", source), path
         if name == "DocumentActivity.kt":  # An incoming document, never an outbound intent.
-            assert source.count("Intent.ACTION_SEND") == 1
-            assert "intent?.action == Intent.ACTION_SEND" in source
+            incoming = "intent?.action == Intent.ACTION_SEND"
+            assert incoming in source and "Intent.ACTION_SEND" not in source.replace(incoming, ""), path
         else:
             assert "Intent.ACTION_SEND" not in source, path
 

@@ -265,7 +265,7 @@ internal class DocumentQueue {
                 phase = if (record.usbStarted) QueuePhase.OUTCOME_UNKNOWN else QueuePhase.ERROR,
                 failure = "PROCESS_INTERRUPTED", outcomeReviewed = false, preparationEtaSeconds = null, totalEtaSeconds = null))
         }
-        paused = wasPaused || publishedQueued.isNotEmpty() ||
+        paused = wasPaused || bounded.any { !it.phase.terminal } || publishedQueued.isNotEmpty() ||
             records.any { (it.phase == QueuePhase.OUTCOME_UNKNOWN && !it.outcomeReviewed) || it.phase == QueuePhase.WAITING_PAPER }
     }
 }
@@ -410,7 +410,6 @@ internal fun isCompletionEvent(row: QueueRecord): Boolean =
 internal enum class PaperEvent { WAITING, UNCERTAIN }
 internal fun paperEvent(row: QueueRecord, observed: Boolean): PaperEvent? = when {
     row.phase == QueuePhase.WAITING_PAPER -> PaperEvent.WAITING
-    row.phase == QueuePhase.ERROR && row.failure == "PAPER_OUT" -> PaperEvent.WAITING
     row.phase == QueuePhase.OUTCOME_UNKNOWN && (observed || row.failure in setOf("PAPER_OUT","PAPER_BOUNDARY_UNKNOWN")) -> PaperEvent.UNCERTAIN
     else -> null
 }
@@ -420,6 +419,15 @@ internal fun canOfferPauseNotification(rows: List<QueueRecord>, paused: Boolean)
     paused && rows.any { it.phase == QueuePhase.QUEUED && it.ready } &&
         rows.none { !it.phase.terminal && it.phase != QueuePhase.QUEUED }
 
+
+/** Metadata is only an expected value. Compare the private source against it
+ * on a worker before allowing retention or starting a new USB session. */
+internal fun retainedSourceDigest(id: Long, schema: Int, storedId: Long,
+                                  bytes: Long, storedBytes: Long, digest: String): String {
+    check(schema == 1 && storedId == id && bytes > 0 && bytes == storedBytes &&
+        digest.matches(Regex("[0-9A-F]{64}"))) { "RESUME_SOURCE_INVALID" }
+    return digest
+}
 
 /** No side effects have started in the current segment. A prior batch may be complete. */
 internal const val PAPER_PREFLIGHT = "PAPER_OUT_PREFLIGHT"
@@ -431,6 +439,16 @@ internal data class RecoveryTicket(val id: Long, val generation: Long) {
     }
 }
 
+
+/** Never let a failed durable intent escape as a still-active service request. */
+internal fun persistMaintenanceIntent(write: () -> Unit, rollback: () -> Unit) {
+    try {
+        write()
+    } catch (error: Throwable) {
+        rollback()
+        throw IllegalStateException("QUEUE_PERSIST_FAILED", error)
+    }
+}
 
 internal fun QueuePhase.isActivePrint(): Boolean = when (this) {
     QueuePhase.PREPARING, QueuePhase.WAITING_PRINTER, QueuePhase.TRANSMITTING, QueuePhase.WAITING_CONFIRMATION -> true

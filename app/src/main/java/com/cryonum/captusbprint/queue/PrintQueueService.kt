@@ -42,7 +42,15 @@ class PrintQueueService : Service() {
                                     notification((if (record.phase == QueuePhase.PREPARING && record.preparationTotal > 0)
                                         getString(R.string.queue_preparation_progress, record.preparedPages, record.preparationTotal)
                                     else if (record.phase == QueuePhase.WAITING_PRINTER) getString(R.string.queue_waiting_printer)
-                                    else getString(R.string.queue_progress, record.confirmed, record.sheets)) +
+                                    else {
+                                        val count = getString(if (record.manualDuplex) R.string.queue_duplex_sides
+                                            else R.string.queue_progress, record.confirmed, record.sheets)
+                                        when (record.phase) {
+                                            QueuePhase.WAITING_CONFIRMATION -> getString(R.string.queue_waiting_confirmation) + " · " + count
+                                            QueuePhase.TRANSMITTING -> getString(R.string.queue_transmitting) + " · " + count
+                                            else -> count
+                                        }
+                                    }) +
                                         record.etaText(this).let { if (it.isEmpty()) "" else " · " + it }))
                             }
                         }
@@ -99,8 +107,8 @@ class PrintQueueService : Service() {
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
         private const val RECOVER = "com.cryonum.captusbprint.RECOVER_MANUAL"
         fun clearPrinter(context: Context) {
-            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-            PrintQueueRuntime.requestPrinterClear()
+            val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+            PrintQueueRuntime.requestPrinterClear(key)
             runCatching { start(context, PRINTER_CLEAR) }.onFailure {
                 PrintQueueRuntime.maintenanceStartFailed()
                 throw it
@@ -109,8 +117,8 @@ class PrintQueueService : Service() {
         fun clear(context: Context) {
             // Do not cancel jobs or change persistent recovery state without a usable USB grant.
             // A later detach is still handled conservatively by the maintenance worker.
-            com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-            PrintQueueRuntime.requestClear()
+            val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
+            PrintQueueRuntime.requestClear(key)
             runCatching { start(context, CLEAR) }.onFailure {
                 PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
             }

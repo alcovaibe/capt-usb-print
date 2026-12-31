@@ -4,7 +4,7 @@ import com.cryonum.captusbprint.core.JobSpecification
 
 /** A layout appears once, regardless of how many copies will be printed.
  * The spool and both navigation arrows use the same group keys. */
-internal data class PreviewSheet(
+internal data class PreviewGroup(
     val pages: List<Int>, val position: Int, val total: Int,
     val previous: Int?, val next: Int?
 ) {
@@ -13,10 +13,10 @@ internal data class PreviewSheet(
         else pages.joinToString(", ") { (it + 1).toString() }
 
     companion object {
-        fun forPage(plan: JobSpecification, requestedPage: Int): PreviewSheet {
+        fun forPage(plan: JobSpecification, requestedPage: Int): PreviewGroup {
             val groups = plan.sheetGroups
             val index = groups.indexOfFirst { requestedPage in it }.coerceAtLeast(0)
-            return PreviewSheet(groups[index], index, groups.size,
+            return PreviewGroup(groups[index], index, groups.size,
                 groups.getOrNull(index - 1)?.first(), groups.getOrNull(index + 1)?.first())
         }
     }

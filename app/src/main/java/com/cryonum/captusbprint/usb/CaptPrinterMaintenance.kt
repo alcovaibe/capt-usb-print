@@ -17,8 +17,7 @@ internal object CaptPrinterMaintenance {
         val devices = usb.deviceList.values.filter {
             UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
         }
-        check(devices.size <= 1) { "PRINTER_MULTIPLE" }
-        val device = devices.singleOrNull() ?: error("PRINTER_DISCONNECTED")
+        val device = UsbDeviceProfiles.requireSingle(devices, null) { it.deviceName }
         check(usb.hasPermission(device)) { "USB_PERMISSION" }
         return device.deviceName
     }
@@ -28,6 +27,7 @@ internal object CaptPrinterMaintenance {
                    cancelled: () -> Boolean) {
         check(!CaptPrinterStateStore.requiresClear(context)) { "PRINTER_CLEAR_REQUIRED" }
         check(!CaptUsbOwnership.isOccupied()) { "USB_BUSY" }
+        val started = SystemClock.elapsedRealtime()
         val trace = CaptProtocolTrace(phase = { "CAPT_READ_ONLY_PREFLIGHT" }, now = { SystemClock.elapsedRealtime() })
         try {
             CaptUsbSession.open(context, key, { Thread.currentThread().isInterrupted },
@@ -57,11 +57,11 @@ internal object CaptPrinterMaintenance {
         } finally {
             // Save both success and failure after releasing the read-only USB lease.
             // No print operation is inferred from this exchange.
-            capture(trace.snapshot())
+            capture(trace.snapshot() + ("elapsedMillis" to SystemClock.elapsedRealtime() - started))
         }
     }
 
-    fun run(context: Context): Result {
+    fun run(context: Context, selectedDevice: () -> String = { deviceKey(context) }): Result {
         val trace = CaptProtocolTrace(phase = { "USER_REQUESTED_CLEAR" }, now = { SystemClock.elapsedRealtime() })
         // Do not persist a successful clear merely because a probe released its ID.
         // The final fresh status must also pass, including after a process crash.
@@ -72,7 +72,7 @@ internal object CaptPrinterMaintenance {
             // A cancelled test may be finishing its aligned exchange on the Activity worker.
             val deadline = SystemClock.elapsedRealtime() + 12_000
             while (CaptUsbOwnership.isOccupied() && SystemClock.elapsedRealtime() < deadline) Thread.sleep(100)
-            CaptUsbSession.open(context, deviceKey(context),
+            CaptUsbSession.open(context, selectedDevice(),
                 { Thread.currentThread().isInterrupted }, trace, "EXPLICIT_PRINTER_CLEAR").use { usb ->
                 val cleared = CaptPrinterRecovery.clearAndVerify(query = { command, payload ->
                     val raw = usb.query(command, payload)

@@ -54,7 +54,14 @@ internal object DocumentContinuation {
     class RasterBudget(private val plan: JobSpecification, private val staged: Boolean,
                        private val limit: Int, first: Int) {
         private val remaining = HashMap<Int, Int>()
+        private val firstAt = HashMap<Int, Int>()
+        private val prefix = IntArray(plan.outputPageOrder.size + 1)
         init {
+            require(first in 0..plan.outputPageOrder.size && limit in batchChoices)
+            plan.outputPageOrder.forEachIndexed { index, page ->
+                firstAt.putIfAbsent(page, index)
+                prefix[index + 1] = firstAt.size
+            }
             var offset = first
             var count = 0
             while (offset < plan.outputPageOrder.size) {
@@ -65,6 +72,9 @@ internal object DocumentContinuation {
             }
             remaining.keys.toList().forEach { remaining[it] = count - remaining.getValue(it) }
         }
+        fun prepared(base: Int, cached: Set<Int>): Int =
+            prefix[base] + cached.count { firstAt.getValue(it) >= base }
+
         fun tasks(base: Int, cached: Set<Int>): Int = remaining.getValue(base) -
             segment(plan, base, staged, limit).distinct().count { it in cached }
     }

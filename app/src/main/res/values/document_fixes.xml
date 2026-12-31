@@ -17,4 +17,5 @@
     <string name="office_render_failed">Не удалось показать страницу %1$d. Повторите предпросмотр.</string>
     <string name="office_render_retry">Показать страницу ещё раз</string>
     <string name="document_blank_pages_confirm">Исключено пустых страниц — %1$d. Номера страниц — %2$s. Проверьте выбор перед печатью.</string>
+    <string name="document_queue_wake_failed">Задание принято, но повторный запуск службы не удался. Проверьте очередь перед новой отправкой.</string>
 </resources>

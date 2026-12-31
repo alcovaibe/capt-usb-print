@@ -22,6 +22,14 @@ object UsbDeviceProfiles {
         )
     )
 
+    /** A stale selection must never silently become a different target. */
+    internal fun <T> requireSingle(devices: List<T>, selectedKey: String?, key: (T) -> String): T {
+        check(devices.size <= 1) { "PRINTER_MULTIPLE" }
+        val only = devices.singleOrNull() ?: error("PRINTER_DISCONNECTED")
+        check(selectedKey == null || key(only) == selectedKey) { "USB_DEVICE_CHANGED" }
+        return only
+    }
+
     fun identify(vendorId: Int, productId: Int): UsbDeviceProfile? =
         profiles.singleOrNull { it.vendorId == vendorId && it.productId == productId }
 }

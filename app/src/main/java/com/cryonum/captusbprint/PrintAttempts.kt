@@ -94,14 +94,16 @@ internal object PrintAttempts {
         dropped = 0L
         if (!path.isFile) return
         try {
-            check(path.length() in 1..MAX_BYTES.toLong())
-            val stored = JSONObject(path.readText(Charsets.UTF_8))
+            val stored = SupportReportJson.read(path, MAX_BYTES)
             check(stored.getInt("schemaVersion") == 1)
             val attempts = stored.getJSONArray("attempts")
             check(attempts.length() <= HISTORY)
             for (i in 0 until attempts.length()) {
                 val item = attempts.getJSONObject(i)
                 check(uuid.matches(item.getString("attemptId")) && item.getJSONArray("events").length() in 1..STEPS)
+                check(item.getLong("startedAtMillis") >= 0L && token.matches(item.getString("stage")))
+                check(token.matches(item.getString("origin")))
+                check(item.isNull("jobId") || item.getLong("jobId") > 0L)
                 entries.add(item)
             }
             dropped = stored.optLong("omittedAttempts").coerceAtLeast(0)

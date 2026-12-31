@@ -51,7 +51,8 @@ class PrintQueueActivity : Activity() {
         // even if the second callback arrives with exactly the same record.
         if (changed.isEmpty()) return records.any { it.phase.isActivePrint() }
         if (changed.any { !progressOnly(rendered[it], records[it]) }) return false
-        if (search.isNotBlank()) return false // search includes the phase name
+        if (search.isNotBlank() && changed.any { progressViews.containsKey(records[it].id) !=
+            filterQueue(listOf(records[it]), filter, search).isNotEmpty() }) return false
         changed.forEach { index ->
             val record = records[index]
             progressViews[record.id]?.let { bindProgress(record, it) }
@@ -407,7 +408,8 @@ class PrintQueueActivity : Activity() {
                                         runCatching {
                                             PrintQueueService.start(this@PrintQueueActivity)
                                             PrintQueueRuntime.activate(id)
-                                            PrintQueueService.start(this@PrintQueueActivity)
+                                            // A worker may already own the new job after activation.
+                                            runCatching { PrintQueueService.start(this@PrintQueueActivity) }
                                             PrintAttempts.record(this@PrintQueueActivity, attempt, "QUEUE_ACCEPTED", jobId = id)
                                         }.onFailure {
                                             PrintAttempts.record(this@PrintQueueActivity, attempt, "REJECTED", "SERVICE_START_FAILED", id)

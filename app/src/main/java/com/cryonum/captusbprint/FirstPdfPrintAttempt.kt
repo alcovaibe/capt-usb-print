@@ -72,16 +72,17 @@ internal object FirstPdfPrintAttempt {
                 stream = atomic.startWrite()
                 stream.write((DiagnosticJson.stringify(record) + "\n").toByteArray(Charsets.UTF_8))
                 atomic.finishWrite(stream)
-                attemptId?.let {
-                    val error = when (phase) {
-                        "FAILED_BEFORE_PRINT", "PREPARATION_FAILED", "OUTCOME_UNKNOWN" -> phase
-                        else -> null
-                    }
-                    PrintAttempts.record(context, it, phase, error)
-                }
             } catch (error: Exception) {
                 if (stream != null) atomic.failWrite(stream)
                 throw IllegalStateException("Could not persist first-PDF print evidence", error)
+            }
+            // The diagnostic journal cannot roll back a committed USB marker.
+            attemptId?.let {
+                val error = when (phase) {
+                    "FAILED_BEFORE_PRINT", "PREPARATION_FAILED", "OUTCOME_UNKNOWN" -> phase
+                    else -> null
+                }
+                runCatching { PrintAttempts.record(context, it, phase, error) }
             }
         }
         var started = false

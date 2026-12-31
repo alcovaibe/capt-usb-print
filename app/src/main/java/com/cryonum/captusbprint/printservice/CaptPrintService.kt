@@ -125,6 +125,7 @@ class CaptPrintService : PrintService() {
                 R.string.system_usb_permission -> "USB_PERMISSION"
                 R.string.queue_clear_required -> "PRINTER_CLEAR_REQUIRED"
                 R.string.queue_clear_busy -> "MAINTENANCE_BUSY"
+                R.string.queue_test_busy -> "USB_BUSY"
                 R.string.system_queue_full -> "SYSTEM_QUEUE_FULL"
                 R.string.queue_waiting_paper_system -> "PAPER_OUT"
                 else -> "QUEUE_PAUSED"
@@ -144,6 +145,7 @@ class CaptPrintService : PrintService() {
             block(handle, when (PrintQueueRuntime.maintenanceState()) {
                 "REQUIRED" -> R.string.queue_clear_required
                 "BUSY" -> R.string.queue_clear_busy
+                "TEST_BUSY" -> R.string.queue_test_busy
                 else -> R.string.system_queue_paused
             }); return
         }
@@ -172,6 +174,7 @@ class CaptPrintService : PrintService() {
                         handle.queueId = id
                         if (!connected || handle.cancelled.get() || handle.generation != PrintQueueRuntime.cancelGeneration()) {
                             PrintQueueRuntime.cancel(id)
+                            trace(handle, "CANCELLED")
                             if (connected) { handle.job.cancel(); jobs.remove(handle.job.id) }
                         } else {
                             try {
@@ -295,6 +298,7 @@ class CaptPrintService : PrintService() {
         main.removeCallbacks(tick)
         PrintQueueRuntime.removeListener(listener)
         jobs.values.forEach { handle ->
+            if (handle.queueId == null) trace(handle, "INTAKE_INTERRUPTED", "SERVICE_INTERRUPTED")
             SystemPrintDiagnostics.record(this, "SERVICE_JOB_DISCONNECTED", handle.request, handle.queueId,
                 when {
                     handle.importing -> "INTAKE_INTERRUPTED"

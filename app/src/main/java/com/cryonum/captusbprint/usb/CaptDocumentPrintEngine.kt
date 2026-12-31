@@ -47,7 +47,8 @@ internal object CaptDocumentPrintEngine {
         progress: (String) -> Unit = {},
         checkpoint: (CaptTestPrintResult) -> Unit = {},
         owner: String = "DOCUMENT_QUEUE",
-        onSheetPhase: (CaptSheetPhase) -> Unit = {}
+        onSheetPhase: (CaptSheetPhase) -> Unit = {},
+        beforeOpen: () -> Unit = {}
     ): CaptTestPrintResult {
         val generation = CaptPrinterStateStore.generation()
         val stop = { cancelled() || CaptPrinterStateStore.generation() != generation }
@@ -57,6 +58,7 @@ internal object CaptDocumentPrintEngine {
             prepared, stop, progress, checkpoint,
             openSession = {
                 check(!CaptPrinterStateStore.requiresClear(context)) { "PRINTER_CLEAR_REQUIRED" }
+                beforeOpen()
                 // A soft cancel must not interrupt a reply or a CAPT frame.
                 val usb = CaptUsbSession.open(context, deviceKey,
                     { Thread.currentThread().isInterrupted }, protocol, owner)
@@ -105,6 +107,12 @@ internal object CaptDocumentPrintEngine {
         var primaryFailureStage: String? = null
         val trace = ArrayList<String>()
 
+        // Preserve only known admission codes. Exception text may include provider details.
+        fun admissionFailure(error: Throwable): String? = when (error.message) {
+            "PRINTER_MULTIPLE", "PRINTER_DISCONNECTED", "USB_DEVICE_CHANGED", "USB_PERMISSION",
+            "USB_BUSY", "PRINTER_CLEAR_REQUIRED", "QUEUE_HAS_WORK" -> error.message
+            else -> null
+        }
         fun note(message: String) {
             if (trace.size < 180) trace.add(message)
             progress(message)
@@ -411,7 +419,7 @@ internal object CaptDocumentPrintEngine {
                 is CaptPreflightFailure -> error.code
                 is CaptCommandAckFailure -> "CAPT_COMMAND_REJECTED"
                 is CaptReplyReadFailure, is java.io.IOException -> "CAPT_TRANSPORT_INVALID"
-                else -> "PRINTER_ERROR"
+                else -> admissionFailure(error) ?: "PRINTER_ERROR"
             }
             protocol.event("PRINT_STOPPED", mapOf("primaryFailureCode" to primaryCode,
                 "primaryStage" to (primaryFailureStage ?: stage), "cleanupFailureCode" to cleanupFailureCode,
@@ -434,7 +442,7 @@ internal object CaptDocumentPrintEngine {
                     is CaptPreflightFailure -> error.code
                     is CaptCommandAckFailure -> "CAPT_COMMAND_REJECTED"
                     is CaptReplyReadFailure -> "CAPT_TRANSPORT_INVALID"
-                    else -> null
+                    else -> admissionFailure(error)
                 }, protocolDiagnostics = protocol.snapshot()
             )
         }

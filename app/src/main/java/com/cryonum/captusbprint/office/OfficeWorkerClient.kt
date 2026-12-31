@@ -52,7 +52,7 @@ internal object OfficeWorkerClient {
     private fun checkStartup(context: Context): OfficeFailure? = startup.check(
         workerRunning = {
             runCatching {
-                val processes = context.getSystemService(ActivityManager::class.java).runningAppProcesses
+                val processes = context.getSystemService(ActivityManager::class.java)?.runningAppProcesses
                 // An absent/incomplete process list does not prove that the old owner exited.
                 processes?.takeIf { list -> list.any { it.pid == Process.myPid() } }?.any {
                     it.uid == Process.myUid() && it.processName == "${context.packageName}:office"

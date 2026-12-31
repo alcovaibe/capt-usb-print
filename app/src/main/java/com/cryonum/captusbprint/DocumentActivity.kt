@@ -21,7 +21,6 @@ import com.cryonum.captusbprint.office.*
 import java.util.UUID
 import com.cryonum.captusbprint.queue.PrintQueueActivity
 import com.cryonum.captusbprint.queue.PrintQueueRuntime
-import com.cryonum.captusbprint.queue.PrintQueueService
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.CancellationException
@@ -57,7 +56,7 @@ class DocumentActivity : Activity() {
     private lateinit var manualDuplex: CheckBox
     private lateinit var nUp: Spinner
     private lateinit var showSource: CheckBox
-    private var displayedSheet: PreviewSheet? = null
+    private var displayedSheet: PreviewGroup? = null
     private lateinit var scaleMode: Spinner
     private lateinit var scaleValue: EditText
     private var reviewedScale = 0
@@ -108,7 +107,10 @@ class DocumentActivity : Activity() {
                     putExtra(Intent.EXTRA_MIME_TYPES, DocumentIntake.MIME_TYPES)
                 }
                 runCatching { @Suppress("DEPRECATION") startActivityForResult(intent, 101) }
-                    .onFailure { message.setText(R.string.document_open_failed) }
+                    .onFailure {
+                        DocumentSubmission(this@DocumentActivity, "DOCUMENT_IMPORT")
+                            .reject(message, "PICKER_UNAVAILABLE", R.string.document_open_failed)
+                    }
             }
         }
         layout.addView(pick)
@@ -122,7 +124,10 @@ class DocumentActivity : Activity() {
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
                 runCatching { @Suppress("DEPRECATION") startActivityForResult(intent, 102) }
-                    .onFailure { message.setText(R.string.document_open_failed) }
+                    .onFailure {
+                        DocumentSubmission(this@DocumentActivity, "DOCUMENT_IMPORT")
+                            .reject(message, "PICKER_UNAVAILABLE", R.string.document_open_failed)
+                    }
             }
         }
         layout.addView(pickMultiple)
@@ -323,7 +328,12 @@ class DocumentActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else { @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
         } else null
-        (restored ?: shared ?: intent?.clipData?.takeIf { savedInstanceState == null && it.itemCount > 0 }?.getItemAt(0)?.uri)?.let { inspect(it) }
+        val uri = restored ?: shared ?: intent?.clipData?.takeIf {
+            savedInstanceState == null && it.itemCount > 0
+        }?.getItemAt(0)?.uri
+        if (uri != null) inspect(uri)
+        else if (savedInstanceState == null && intent?.action == Intent.ACTION_SEND)
+            DocumentSubmission(this, "DOCUMENT_IMPORT").reject(message, "MISSING_URI", R.string.document_open_failed)
     }
     override fun onStart() { super.onStart(); visible = true }
     override fun onStop() {
@@ -445,19 +455,7 @@ class DocumentActivity : Activity() {
                         }
                         if (!attempt.queueAvailable(message) || attempt.printer(message, device.deviceName) == null)
                             return@setPositiveButton
-                        runCatching {
-                            PrintQueueService.start(this)
-                            PrintQueueRuntime.activateAll(held)
-                            submitted = true
-                            attempt.event("QUEUED")
-                            // The foreground worker may have inspected the queue before activation.
-                            PrintQueueService.start(this)
-                        }.onFailure {
-                            if (submitted) {
-                                attempt.event("QUEUED", "QUEUE_WAKE_FAILED")
-                                message.setText(R.string.queue_start_failed)
-                            } else attempt.reject(message, "QUEUE_START_FAILED", R.string.queue_start_failed)
-                        }
+                        submitted = attempt.activate(message, held)
                     }.create()
                 batchDialog = dialog
                 dialog.setOnDismissListener {
@@ -625,7 +623,9 @@ class DocumentActivity : Activity() {
                     val choice = (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
                     (orientation.getChildAt(choice) as RadioButton).isChecked = true
                     rotation.isChecked = saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false)
-                    requestPreview((saved?.getInt("page") ?: 0).coerceIn(0, meta.pageCount-1))
+                    val initial = if (nUp.selectedItemPosition > 0)
+                        runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0) else 0
+                    requestPreview((saved?.getInt("page") ?: initial).coerceIn(0, meta.pageCount - 1))
                 }, {
                     sourceUri = null
                     attempt.event("IMPORT_FAILED", importCode(it))
@@ -672,7 +672,7 @@ class DocumentActivity : Activity() {
             updatePrintActions()
             return
         }
-        val sheet = currentPlan?.takeIf { layoutMode }?.let { PreviewSheet.forPage(it, requestedPage) }
+        val sheet = currentPlan?.takeIf { layoutMode }?.let { PreviewGroup.forPage(it, requestedPage) }
         val page = sheet?.pages?.first() ?: requestedPage
         val orientation = if (currentPlan != null && page in currentPlan.pageIndices) currentPlan.orientationForPage(page)
             else selectedOrientation(page)
@@ -1059,7 +1059,7 @@ class DocumentActivity : Activity() {
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
                 (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
                 (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
-                (if (skipping) "\n" + getString(R.string.document_blank_pages_confirm, skipped.size,
+                (if (skipped.isNotEmpty()) "\n" + getString(R.string.document_blank_pages_confirm, skipped.size,
                     skipped.joinToString(", ") { (it+1).toString() }) else "") +
                 (frozen.margins?.let { "\n" + getString(R.string.document_margins_value, it.left,it.top,it.right,it.bottom) } ?: "") +
                 "\n\n" + storageText)
@@ -1112,17 +1112,9 @@ class DocumentActivity : Activity() {
                                 attempt.discard(listOf(id))
                                 return@fold
                             }
-                            try {
-                                PrintQueueService.start(this)
-                                PrintQueueRuntime.activate(id)
-                            } catch (_: Exception) {
-                                attempt.reject(status, "QUEUE_START_FAILED", R.string.queue_start_failed)
-                                attempt.discard(listOf(id))
-                                return@fold
-                            }
-                            attempt.event("QUEUED", job = id)
-                            status.setText(R.string.document_queued)
-                            startActivity(Intent(this, PrintQueueActivity::class.java))
+                            if (attempt.activate(status, listOf(id))) {
+                                startActivity(Intent(this, PrintQueueActivity::class.java))
+                            } else attempt.discard(listOf(id))
                         }, { error ->
                             val reason = queueFailure(error)
                             attempt.reject(status, reason.name, OfficePreviewMessages.resource(reason))

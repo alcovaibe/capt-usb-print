@@ -24,18 +24,19 @@ internal object CaptUsbOwnership {
     @Synchronized fun isOccupied() = occupied
 
     @Synchronized
-    fun acquire(documentSession: String? = null, auxiliaryProbe: Boolean = false, testPage: Boolean = false): Lease {
+    fun acquire(documentSession: String? = null, auxiliaryProbe: Boolean = false, testPage: Boolean = false,
+                onClose: (() -> Unit)? = null): Lease {
         check(!occupied) { "Canon USB interface is in use by another operation" }
         occupied = true
         queueSession = documentSession
         auxiliary = auxiliaryProbe || testPage
         test = testPage
-        return Lease()
+        return Lease(onClose)
     }
 
     fun <T> withExclusive(action: () -> T): T = acquire().use { action() }
 
-    class Lease internal constructor() : AutoCloseable {
+    class Lease internal constructor(private val onClose: (() -> Unit)?) : AutoCloseable {
         private val released = AtomicBoolean(false)
 
         override fun close() {
@@ -47,6 +48,7 @@ internal object CaptUsbOwnership {
                     auxiliary = false
                     test = false
                 }
+                onClose?.invoke()
             }
         }
     }
