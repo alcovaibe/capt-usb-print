@@ -13,6 +13,9 @@ import java.util.concurrent.atomic.AtomicLong
  * LBP2900 detach/attach was observed. Never persist or export an address. */
 internal object UsbAttachmentEpoch {
     private val counter = AtomicLong()
+    private val process = java.util.UUID.randomUUID().toString()
+    // No persistent device identifier or USB address. Values expire on process death.
+    fun session(): String = "$process-${current()}"
     private var registered = false
     private var changed: (() -> Unit)? = null
     fun current(): Long = counter.get()

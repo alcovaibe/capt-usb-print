@@ -8,7 +8,10 @@ import java.io.File
 class CaptApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // The isolated PDF worker has no app storage or queue responsibilities.
+        if (android.os.Process.isIsolated()) return
         LocalCrashJournal.install(this)
+        com.cryonum.captusbprint.document.IsolatedPdf.install(this)
         // An Office child must not initialize USB/queue or delete a live UI preview.
         if (Application.getProcessName() != packageName) return
         // Only at process startup: no live preview owns these transient files yet.

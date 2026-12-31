@@ -71,12 +71,13 @@ class StageCRasterSmoke : Instrumentation() {
                 }
                 pdf.outputStream().use { doc.writeTo(it) }
             } finally { doc.close() }
+            verifyRendererDeath(pdf)
             for (file in listOf(png,jpeg,pdf)) {
                 val uri = FileProvider.getUriForFile(context,"${context.packageName}.reportprovider",file)
                 DocumentInspector.openSession(context,uri).use { source ->
                     check(source.overview.pageCount == if (file == pdf) 4 else 1)
                     if (file == jpeg) check(source.overview.width == 100 && source.overview.height == 200)
-                    if (file == pdf) verifyPdfTileEquivalence(source)
+                    if (file == pdf) verifyPdfTileEquivalence(source, pdf)
                     var budget = 0L
                     val encoded = File(directory, "fixture-spool")
                     val page = StoredCaptPage.write(encoded,
@@ -133,8 +134,26 @@ class StageCRasterSmoke : Instrumentation() {
         }
     }
 
+    private fun verifyRendererDeath(file: File) {
+        val before = PrintQueueRuntime.snapshot()
+        val tile = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888)
+        try {
+            IsolatedPdf.open(file, PdfExitSmokeService::class.java).use { renderer ->
+                check(renderer.pageCount == 4)
+                renderer.openPage(0).use { page ->
+                    val failure = runCatching {
+                        page.render(tile, Rect(0, 0, 128, 64), Matrix(), print = true)
+                    }.exceptionOrNull()
+                    check(failure is java.io.IOException && failure.message == "PDF_WORKER_DIED")
+                }
+            }
+        } finally { tile.recycle() }
+        check(before == PrintQueueRuntime.snapshot())
+        check(DocumentInspector.inspectPdf(file, file.length()).pageCount == 4)
+    }
+
     /** Compare complete packed raster bytes strip by strip, without retaining full ARGB pages. */
-    private fun verifyPdfTileEquivalence(source: DocumentSession) {
+    private fun verifyPdfTileEquivalence(source: DocumentSession, fixture: File) {
         for ((orientation, rotation) in listOf(Orientation.PORTRAIT to 0, Orientation.LANDSCAPE to 90)) {
             fun render(tile: Int): List<String> {
                 val hashes = ArrayList<String>()
@@ -146,7 +165,32 @@ class StageCRasterSmoke : Instrumentation() {
                 check(hashes.size == 110)
                 return hashes
             }
-            check(render(64) == render(256)) { "PDF tile raster mismatch: $orientation / $rotation" }
+            val isolated = render(64)
+            check(isolated == render(256)) { "PDF tile raster mismatch: $orientation / $rotation" }
+            // Only the debug fixture uses the former in-process renderer as an oracle.
+            val fd = android.os.ParcelFileDescriptor.open(fixture, android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+            android.graphics.pdf.PdfRenderer(fd).use { local ->
+                local.openPage(0).use { page ->
+                    val tile = Bitmap.createBitmap(4960, 64, Bitmap.Config.ARGB_8888)
+                    val pixels = IntArray(4960 * 64)
+                    try {
+                        for (y in 0 until 7016 step 64) {
+                            val lines = minOf(64, 7016 - y)
+                            val matrix = Matrix().apply {
+                                setValues(PrintRasterGeometry.matrix(page.width, page.height, orientation, rotation, y))
+                            }
+                            tile.eraseColor(Color.WHITE)
+                            page.render(tile, Rect(0, 0, 4960, lines), matrix,
+                                android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                            tile.getPixels(pixels, 0, 4960, 0, 0, 4960, lines)
+                            val packed = MonochromeBands.packArgb(
+                                if (lines == 64) pixels else pixels.copyOf(4960 * lines), 4960, y, lines)
+                            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(packed)
+                            check(com.cryonum.captusbprint.core.CaptProtocolTrace.hex(digest) == isolated[y / 64])
+                        }
+                    } finally { tile.recycle() }
+                }
+            }
         }
     }
 
@@ -356,5 +400,14 @@ class StageCRasterSmoke : Instrumentation() {
                 rejected.delete()
             }
         } finally { report.delete() }
+    }
+}
+
+/** Debug-only isolated process. Exit after successful native PDF open and before the first tile reply. */
+internal class PdfExitSmokeService : PdfRenderService() {
+    override fun draw(request: android.os.Message) {
+        check(android.os.Process.isIsolated())
+        android.os.Process.killProcess(android.os.Process.myPid())
+        kotlin.system.exitProcess(1)
     }
 }

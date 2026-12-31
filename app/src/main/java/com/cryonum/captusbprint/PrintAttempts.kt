@@ -50,13 +50,14 @@ internal object PrintAttempts {
                      job: Long?, session: String?, origin: String?) {
         val app = context.applicationContext
         val time = System.currentTimeMillis()
+        val attachment = com.cryonum.captusbprint.usb.UsbAttachmentEpoch.session()
         worker.execute {
             try {
                 val path = file(app)
                 load(path)
                 val entry = if (origin != null) {
                     if (entries.size >= HISTORY) { entries.removeAt(0); dropped++ }
-                    JSONObject().put("attemptId", id).put("origin", origin)
+                    JSONObject().put("attemptId", id).put("origin", origin).put("usbSession", attachment)
                         .put("appVersion", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE)
                         .put("sourceRevision", BuildConfig.SOURCE_REVISION).put("startedAtMillis", time)
                         .put("jobId", JSONObject.NULL).put("sessionId", JSONObject.NULL)

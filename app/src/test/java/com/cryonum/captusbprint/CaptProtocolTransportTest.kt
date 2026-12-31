@@ -3,6 +3,7 @@ package com.cryonum.captusbprint
 import com.cryonum.captusbprint.core.*
 import com.cryonum.captusbprint.core.CaptJobProtocol as P
 import org.junit.Assert.*
+import com.cryonum.captusbprint.usb.CaptStatusProbe
 import org.junit.Test
 
 class CaptProtocolTransportTest {
@@ -45,7 +46,7 @@ class CaptProtocolTransportTest {
         assertEquals(0x88, parsed.statusByte)
         assertEquals(0, parsed.secondaryByte)
         assertNull(parsed.bufferLowByte)
-        trace.reply(P.GET_BASIC_STATUS, raw) // Status bytes are not a control-command ACK.
+        CaptResponseContract(trace).accept(P.GET_BASIC_STATUS, raw) // Status bytes are not a control-command ACK.
         assertEquals(false, trace.snapshot()["releaseAcknowledged"])
     }
 
@@ -133,8 +134,9 @@ class CaptProtocolTransportTest {
 
     @Test fun capturedPowerDownReplyIsPreservedWithoutClaimingPrintAcceptance() {
         val trace = CaptProtocolTrace()
-        trace.reserved(1)
-        trace.reply(P.SET_POWER_DOWN, hex("BA E0 06 00 80 00"))
+        val contract = CaptResponseContract(trace)
+        contract.accept(P.RESERVE_UNIT, hex("A0 A2 08 00 00 00 01 00"))
+        contract.accept(P.SET_POWER_DOWN, hex("BA E0 06 00 80 00"))
         val snapshot = trace.snapshot()
         assertEquals(0x80, snapshot["powerDownResponseWord"])
         assertEquals(false, snapshot["endAcknowledged"])
@@ -143,23 +145,24 @@ class CaptProtocolTransportTest {
         assertEquals(false, events(trace).last()["printAcceptance"])
         assertEquals(true, events(trace).last()["requiresExtendedStateCheck"])
         assertThrows(IllegalArgumentException::class.java) {
-            trace.reply(P.SET_POWER_DOWN, hex("BA E0 06 00 80"))
+            contract.accept(P.SET_POWER_DOWN, hex("BA E0 06 00 80"))
         }
         assertThrows(IllegalArgumentException::class.java) {
-            trace.reply(P.SET_POWER_DOWN, hex("BA E0 08 00 80 00 00 00"))
+            contract.accept(P.SET_POWER_DOWN, hex("BA E0 08 00 80 00 00 00"))
         }
     }
 
     @Test fun negativeReleaseDoesNotErasePageConfirmationOrClaimReleased() {
         var phase = "RESERVING"
         val trace = CaptProtocolTrace(phase = { phase })
-        trace.reserved(42)
+        val contract = CaptResponseContract(trace)
+        contract.accept(P.RESERVE_UNIT, hex("A0 A2 08 00 00 00 2A 00"))
         trace.pagesConfirmed(3)
         phase = "FINALIZING"
-        trace.reply(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
+        contract.accept(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
             P.jobInfo(42, P.END_FLAG))
         assertThrows(CaptCommandAckFailure::class.java) {
-            trace.reply(P.RELEASE_UNIT, hex("A9 E0 06 00 88 00"))
+            contract.accept(P.RELEASE_UNIT, hex("A9 E0 06 00 88 00"))
         }
         val snapshot = trace.snapshot()
         assertEquals(3, snapshot["printerConfirmedPages"])
@@ -186,18 +189,69 @@ class CaptProtocolTransportTest {
     @Test fun directVideoWriteHasItsOwnExchangeAndScalarJobFlagsAreVisible() {
         val trace = CaptProtocolTrace()
         trace.begin(P.GET_BASIC_STATUS)
-        trace.reply(P.GET_BASIC_STATUS, short)
+        CaptResponseContract(trace).accept(P.GET_BASIC_STATUS, short)
         trace.beginWrite(0xc0a0, 100)
         trace.transfer("OUT", 0xc0a0, 0, 100, 100)
         val records = events(trace)
         assertEquals(1L, records.first()["exchange"])
         assertEquals(2L, records.last()["exchange"])
         trace.begin(P.SET_JOB_INFO2)
-        trace.reply(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
+        CaptResponseContract(trace).accept(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)),
             P.jobInfo(42, P.END_FLAG))
         assertEquals(6, events(trace).last()["jobFlag"])
         assertEquals(42, events(trace).last()["jobId"])
         assertFalse(events(trace).last().containsKey("requestPayload"))
     }
 
+
+    @Test fun diagnosticAndPrintReadersAgreeOnIdenticalFragmentationOrTruncation() {
+        for (chunks in listOf(emptyList(), listOf(2, 1, 3, 8, 42))) {
+            val channel = Channel(extended, chunks)
+            assertArrayEquals(extended, CaptStatusProbe.readDiagnosticFrame(channel, P.GET_EXTENDED_STATUS) { 0L })
+            assertEquals(0, channel.writes)
+            assertEquals(56, channel.consumed)
+        }
+        for (chunks in listOf(listOf(2, -1), listOf(2, 1, 3, 8, -1))) {
+            val print = assertThrows(CaptReplyReadFailure::class.java) {
+                CaptReplyReader(Channel(extended, chunks), CaptProtocolTrace(), { 0L }, { false })
+                    .read(P.GET_EXTENDED_STATUS)
+            }
+            val diagnostic = assertThrows(CaptDiagnosticException::class.java) {
+                CaptStatusProbe.readDiagnosticFrame(Channel(extended, chunks), P.GET_EXTENDED_STATUS) { 0L }
+            }
+            assertEquals(print.stage, diagnostic.stage)
+            assertEquals(print.message, diagnostic.transport["reason"])
+            assertEquals(CaptProtocolTrace.hex(print.partialFrame), diagnostic.rawFrameHex)
+            assertEquals(print.expectedBytes, diagnostic.transport["expectedBytes"])
+        }
+    }
+
+    @Test fun statusPollsCollapseWithoutLosingFirstFaultOrLastConsistentCounters() {
+        var phase = "PAGE_1_DESCRIPTOR"
+        val trace = CaptProtocolTrace(phase = { phase })
+        val contract = CaptResponseContract(trace)
+        trace.event("PAGE_ANNOUNCED", mapOf("page" to 1))
+        phase = "PAGE_1_WAITING_CONFIRMATION"
+        repeat(1500) {
+            trace.begin(P.GET_EXTENDED_STATUS)
+            trace.transfer("IN", P.GET_EXTENDED_STATUS, 0, 6, 6, extended.copyOf(6))
+            contract.accept(P.GET_EXTENDED_STATUS, extended)
+        }
+        assertEquals(1499L, trace.snapshot()["collapsedPolls"])
+        assertEquals(1499, events(trace).last()["repeatCount"])
+        trace.consistent(CaptExtendedStatusParser.parse(extended))
+        repeat(120) { trace.event("OTHER") }
+        trace.event("STATUS_CONFLICT", mapOf("failureCode" to "LATE_PAGE_COUNTER_CHANGE"))
+        trace.event("CLEANUP_STARTED")
+        repeat(120) { trace.event("OTHER") }
+        trace.event("CLEANUP_FAILED", mapOf("failureCode" to "CAPT_TRANSPORT_INVALID"))
+        phase = "STOPPING"
+        trace.event("PRINT_STOPPED")
+        val kept = trace.snapshot()["milestones"] as List<*>
+        assertTrue(kept.size + events(trace).size <= 96)
+        val names = kept.map { (it as Map<*, *>)["event"] }
+        assertTrue(names.containsAll(listOf("PAGE_ANNOUNCED", "LAST_CONSISTENT_STATUS", "STATUS_CONFLICT",
+            "CLEANUP_STARTED", "CLEANUP_FAILED", "PRINT_STOPPED")))
+        assertTrue(DiagnosticJson.stringify(kept).contains("LATE_PAGE_COUNTER_CHANGE"))
+    }
 }

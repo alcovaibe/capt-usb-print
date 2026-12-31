@@ -9,8 +9,9 @@ import shutil
 import subprocess
 import sys
 
+from release_inventory import write_inventory, verify_inventory
 from release_apks import (ABIS, VARIANTS, MAX_APK_BYTES, asset_name, built_apks, verify_native_layout,
-                          configured_version, release_identity, release_tag, recognized_release, is_legacy)
+                          configured_version, release_identity, release_tag, recognized_release, is_legacy, next_version_code)
 
 ROOT = Path.cwd()
 OUTPUT = ROOT / "release-output"
@@ -66,10 +67,25 @@ def require_published_bridge(previous_build, previous_version):
             raise RuntimeError("Publish and verify the legacy bridge in both feeds before switching to SemVer")
 
 
+def release_tags():
+    pages = json.loads(call("gh", "api", "--paginate", "--slurp",
+                            "repos/alcovaibe/capt-usb-print/releases?per_page=100"))
+    return [release["tag_name"] for page in pages for release in page if not release["draft"]]
+
+
+def allocate():
+    code = next_version_code(ROOT, release_tags())
+    with open(os.environ["GITHUB_ENV"], "a") as env:
+        print(f"APP_VERSION_CODE={code}", file=env)
+    with open(os.environ["GITHUB_OUTPUT"], "a") as outputs:
+        print(f"code={code}", file=outputs)
+        print(f"build={code - 1000}", file=outputs)
+
+
 def verify():
     OUTPUT.mkdir(exist_ok=True)
-    build = int(os.environ["GITHUB_RUN_NUMBER"])
     code = int(os.environ["APP_VERSION_CODE"])
+    build = code - 1000
     version = configured_version(ROOT, build)
     expected = expected_certificate()
     apks = built_apks(ROOT / "app/build/outputs/apk/release", signed=True)
@@ -87,9 +103,7 @@ def verify():
     if not mapping.is_file() or mapping.stat().st_size == 0:
         raise RuntimeError("R8 mapping is missing")
     shutil.copyfile(mapping, OUTPUT / "mapping.txt")
-    old = json.loads(call("gh", "release", "list", "--limit", "100", "--json", "tagName"))
-    prior = [(release_identity(row["tagName"])[0], row["tagName"]) for row in old
-             if recognized_release(row["tagName"])]
+    prior = [(release_identity(tag)[0], tag) for tag in release_tags() if recognized_release(tag)]
     if prior:
         previous_build, previous_tag = max(prior)
         _, previous_version = release_identity(previous_tag)
@@ -119,6 +133,9 @@ def verify():
         raise RuntimeError("Verified corresponding Office source bundle required")
     shutil.copyfile(sources, OUTPUT / sources.name)
     shutil.copyfile(checksum, OUTPUT / checksum.name)
+    write_inventory(ROOT, OUTPUT / "dependencies.json",
+                    {v: OUTPUT / asset_name(build, v, version) for v in VARIANTS},
+                    version, code, OUTPUT / sources.name)
     (OUTPUT / "release-name.txt").write_text(asset_name(build, version=version) + "\n")
     (OUTPUT / "emulator-release-name.txt").write_text(asset_name(build, "x86_64", version) + "\n")
     (OUTPUT / "SHA256SUMS.txt").write_text("".join(checksums))
@@ -155,7 +172,10 @@ def release_notes(root, version, build):
 
 
 def publish():
-    build = int(os.environ["GITHUB_RUN_NUMBER"])
+    code = int(os.environ["APP_VERSION_CODE"])
+    build = code - 1000
+    if next_version_code(ROOT, release_tags()) != code:
+        raise RuntimeError("Published builds changed during signing")
     version = configured_version(ROOT, build)
     tag = release_tag(build, version)
     require_emulator_upgrades(OUTPUT)
@@ -165,7 +185,7 @@ def publish():
     if set(sums) != {apk.name for apk in apks}:
         raise RuntimeError("Incomplete APK checksums")
     for variant, apk in zip(VARIANTS, apks):
-        if sha(apk) != sums[apk.name] or fingerprint(apk) != expected:
+        if sha(apk) != sums[apk.name] or fingerprint(apk) != expected or badging(apk) != (code, version):
             raise RuntimeError("APK changed since verification")
         verify_native_layout(apk, variant)
     if subprocess.run(["gh", "release", "view", tag], capture_output=True).returncode == 0:
@@ -174,16 +194,20 @@ def publish():
     checksum = sources.with_suffix(sources.suffix + ".sha256")
     if sha(sources) != checksum.read_text().split()[0]:
         raise RuntimeError("Source bundle changed")
+    manifest = OUTPUT / "dependencies.json"
+    verify_inventory(ROOT, manifest, os.environ["INVENTORY_SHA256"],
+                     dict(zip(VARIANTS, apks)), version, code, sources)
     notes = release_notes(ROOT, version, build)
     note_path = OUTPUT / "notes.md"
     note_path.write_text(notes)
-    call("gh", "release", "create", tag, *apks, sources, checksum, OUTPUT / "SHA256SUMS.txt",
+    call("gh", "release", "create", tag, *apks, sources, checksum, manifest, OUTPUT / "SHA256SUMS.txt",
          "--target", os.environ["GITHUB_SHA"], "--title", f"CAPT USB Print {version} · build {build}",
          "--notes-file", note_path, "--latest=true")
     print("PUBLISHED:", call("gh", "release", "view", tag, "--json", "url", "--jq", ".url").strip())
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or sys.argv[1] not in ("verify", "publish"):
-        raise SystemExit("Usage: python3 tools/signed-release.py verify|publish")
-    (verify if sys.argv[1] == "verify" else publish)()
+    commands = {"allocate": allocate, "verify": verify, "publish": publish}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        raise SystemExit("Usage: python3 tools/signed-release.py allocate|verify|publish")
+    commands[sys.argv[1]]()

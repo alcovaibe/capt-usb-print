@@ -38,7 +38,19 @@ internal object PrintQueueRuntime {
     private const val MAX_DISK_BYTES = 256L * 1024 * 1024
     private const val HEADROOM = 8L * 1024 * 1024
     private val ids = AtomicLong(System.currentTimeMillis())
-    private val queue = DocumentQueue()
+    private val queue = DocumentQueue { id -> id in sources || fileLeases.held(id) }
+    private var reportWarning = false
+    private var systemIntakeWaiting = false
+    @Synchronized fun systemIntakePending(pending: Boolean) { systemIntakeWaiting = pending }
+    private val stalledWriters = mutableSetOf<Long>()
+    @Synchronized fun hasReportWarning() = reportWarning
+    @Synchronized fun waitingForWriter() = stalledWriters.isNotEmpty()
+    @Synchronized private fun warnReport() {
+        if (!reportWarning) {
+            reportWarning = true
+            main.post { listeners.forEach { it() } }
+        }
+    }
     private val sources = HashMap<Long, Work>()
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
     private val main = Handler(Looper.getMainLooper())
@@ -115,6 +127,7 @@ internal object PrintQueueRuntime {
             if (f.isFile || File(f.path + ".bak").isFile) {
                 check(f.length() <= 1024 * 1024)
                 val json = JSONObject(AtomicFile(f).openRead().bufferedReader().use { it.readText() })
+                reportWarning = json.optBoolean("reportWarning")
                 if (json.optBoolean("maintenancePending"))
                     CaptPrinterStateStore.requireClear(app, "MAINTENANCE_INTERRUPTED")
                 val items = json.getJSONArray("jobs")
@@ -161,6 +174,10 @@ internal object PrintQueueRuntime {
                 check(allocations.values.sum() <= MAX_DISK_BYTES)
                 // Never replay at boot: all restored, published PDF jobs require explicit resume.
                 queue.restore(records, json.optBoolean("paused"), resumable, parked)
+                records.filter { it.id in parked && it.manualDuplex }.forEach { row ->
+                    if (sources.getValue(row.id).plan.plannedSide(row.confirmed).frontPage != null)
+                        queue.requireStackCheck(row.id)
+                }
             } else if (root().listFiles()?.any { it.isDirectory } == true) {
                 error("HISTORY_MISSING_WITH_SPOOL")
             }
@@ -177,7 +194,7 @@ internal object PrintQueueRuntime {
         // recovery action may create a suffix job after verified maintenance.
         queue.snapshot().filter { it.phase.terminal && it.confirmed < it.sheets && it.recoveryChildId == null }
             .sortedByDescending { it.id }.filter {
-                File(File(root(), it.id.toString()), "manual-recovery.json").isFile
+                hasManifest(File(root(), it.id.toString()))
             }.take(4).forEach { record ->
                 runCatching { readManualRecovery(record) }.onSuccess { work ->
                     val bytes = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
@@ -228,13 +245,18 @@ internal object PrintQueueRuntime {
         }
     }
 
+    private fun hasManifest(directory: File) = File(directory, "manual-recovery.json").isFile ||
+        File(directory, "manual-recovery.json.bak").isFile
+
     private fun manualFile(work: Work) = File(work.directory, "manual-recovery.json")
 
     private fun readManualRecovery(record: QueueRecord): Work {
         val directory = File(root(), record.id.toString())
         val manifest = File(directory, "manual-recovery.json")
-        check(manifest.isFile && manifest.length() in 1..128 * 1024)
-        val json = JSONObject(AtomicFile(manifest).openRead().bufferedReader().use { it.readText() })
+        val json = AtomicFile(manifest).openRead().use {
+            check(it.channel.size() in 1..128 * 1024)
+            JSONObject(it.bufferedReader().readText())
+        }
         check(json.getInt("schemaVersion") == 1 && json.getLong("jobId") == record.id)
         val pages = json.getJSONArray("pages")
         check(pages.length() in 1..JobSpecification.MAX_SOURCE_PAGES)
@@ -295,18 +317,24 @@ internal object PrintQueueRuntime {
             (!record.usbStarted && record.failure !in setOf("SERVICE_INTERRUPTED", "PROCESS_INTERRUPTED",
                 "PRINTER_DISCONNECTED", "PRINTER_MULTIPLE", "USB_PERMISSION", "USB_DEVICE_CHANGED", "USB_BUSY", "USB_PROBE_BUSY",
                 "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID",
-                "CAPT_COMMAND_REJECTED", "PRINTER_CLEAR_REQUIRED", "JOB_EDIT_FAILED")) ||
+                "CAPT_COMMAND_REJECTED", "CAPT_WRITE_UNCERTAIN", "CAPT_RESERVE_REJECTED",
+                "CAPT_INPUT_STATUS_TIMEOUT", "CAPT_STATUS_CONFLICT",
+                "QUEUE_PERSIST_FAILED", "LOOKAHEAD_TIMEOUT", "PRINTER_CLEAR_REQUIRED", "JOB_EDIT_FAILED")) ||
             record.confirmed >= record.sheets ||
             record.phase !in setOf(QueuePhase.OUTCOME_UNKNOWN, QueuePhase.ERROR, QueuePhase.CANCELLED) ||
             record.format !in setOf("PDF", "SYSTEM_PDF")) return false
         val file = File(work.directory, "source.bin")
         if (!file.isFile) return false
         // The worker has stopped; no in-flight raster or USB may read these files.
-        work.directory.listFiles()?.filter { it.name != "source.bin" }?.forEach {
-            check(it.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
+        // Never retire the previous atomic file before the replacement is visible.
+        try {
+            retainSourceFiles(work.directory) { writeManualManifest(id, work) { false } }
+        } catch (_: Exception) {
+            // The import manifest is immutable and already committed before activation.
+            // Retain both files even if storage is full or derived-file cleanup failed.
+            warnReport()
         }
         work.prepared = null
-        writeManualManifest(id, work) { false }
         allocations[id] = work.directory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         sources.filter { (other, item) -> manualFile(item).isFile &&
             queue.snapshot().any { it.id == other && it.phase.terminal && it.confirmed < it.sheets } }.keys
@@ -398,17 +426,20 @@ internal object PrintQueueRuntime {
         cleanup(id); persist()
     }
 
-    @Synchronized fun recoverySlotAvailable(): Boolean = queue.snapshot().let { records ->
+    @Synchronized fun recoverySlotAvailable(): Boolean = !waitingForWriter() && queue.snapshot().let { records ->
         records.count { !it.phase.terminal } < 4 &&
             records.none { !it.phase.terminal && (it.phase != QueuePhase.QUEUED || it.duplexAwaitingTurn) }
     }
     @Synchronized fun requestManualRecovery(id: Long, lastPrinted: Int, approvedDevice: String? = null,
-                                             attemptId: String? = null) {
+                                             attemptId: String? = null, stackReady: Boolean = false) {
         check(!maintenanceBusy && recoverySlotAvailable() && intakes.isEmpty() && canRecover(id))
         val old = queue.snapshot().single { it.id == id }
         require(lastPrinted in 0 until old.sheets)
+        val side = sources.getValue(id).plan.plannedSide(lastPrinted)
+        check(side.frontPage == null || stackReady) { "PAPER_TURN_REQUIRED" }
+        if (old.failure == "CAPT_RESERVE_REJECTED") check(lastPrinted == old.confirmed)
         beginMaintenance(approvedDevice, attemptId) {
-            recoveryTicket = RecoveryTicket(id, cancelVersion)
+            recoveryTicket = RecoveryTicket(id, cancelVersion, lastPrinted)
             CaptPrinterStateStore.requestCancellation()
         }
     }
@@ -425,6 +456,7 @@ internal object PrintQueueRuntime {
         try {
             val work = synchronized(this) {
                 checkRecovery(id)
+                check(recoveryTicket?.lastPrinted == lastPrinted) { "RECOVERY_PLAN_CHANGED" }
                 check(maintenanceBusy && recoverySlotAvailable() && canRecover(id))
                 sources.getValue(id)
             }
@@ -438,12 +470,13 @@ internal object PrintQueueRuntime {
             }
             checkRecovery(id)
             checkedMaintenanceDevice()
-            val result = CaptPrinterMaintenance.run(app) {
+            val result = CaptPrinterMaintenance.verify(app) {
                 checkRecovery(id)
                 checkedMaintenanceDevice()
             }
             synchronized(this) {
                 checkRecovery(id)
+                if (result.reportWarning) warnReport()
                 maintenanceFailure = result.failure ?: if (!result.paperReady) "PAPER_NOT_READY" else null
             }
             if (!result.cleared || !result.paperReady) {
@@ -479,7 +512,7 @@ internal object PrintQueueRuntime {
                     documentName = queue.snapshot().single { it.id == id }.documentName, manualDuplex = plan.manualDuplex,
                     recoveredFromId = id))
                 sources[nextId] = newWork
-                queue.resumeAfterInspection(reviewed = setOf(id))
+                queue.resumeAfterInspection(reviewed = setOf(id), only = nextId)
                 if (queue.unreviewed().isNotEmpty()) queue.pauseForPrinter()
                 persist()
                 committed = true
@@ -526,8 +559,10 @@ internal object PrintQueueRuntime {
     private fun readWork(record: QueueRecord): Work {
         val directory = File(root(), record.id.toString())
         val manifest = File(directory, "resume.json")
-        check(manifest.isFile && manifest.length() in 1..128 * 1024)
-        val json = JSONObject(AtomicFile(manifest).openRead().bufferedReader().use { it.readText() })
+        val json = AtomicFile(manifest).openRead().use {
+            check(it.channel.size() in 1..128 * 1024)
+            JSONObject(it.bufferedReader().readText())
+        }
         check(json.getBoolean("resumeAllowed") && json.getInt("confirmed") == record.confirmed)
         val pages = json.getJSONArray("pages")
         check(pages.length() in 1..JobSpecification.MAX_SOURCE_PAGES)
@@ -617,12 +652,17 @@ internal object PrintQueueRuntime {
     }
 
     private fun atomicWrite(file: File, data: Map<String, Any?>) {
+        val bytes = (DiagnosticJson.stringify(data) + "\n").toByteArray(Charsets.UTF_8)
         val atomic = AtomicFile(file)
         val stream = atomic.startWrite()
         try {
-            stream.write((DiagnosticJson.stringify(data) + "\n").toByteArray(Charsets.UTF_8))
+            stream.write(bytes)
+            stream.fd.sync()
             atomic.finishWrite(stream)
         } catch (error: Throwable) { atomic.failWrite(stream); throw error }
+        // Never call failWrite after finishWrite. A readback error must not delete an API 29 base file.
+        check(atomic.openRead().use { it.channel.size() == bytes.size.toLong() &&
+            it.readBytes().contentEquals(bytes) }) { "QUEUE_PERSIST_FAILED" }
     }
     private fun persist() {
         // Queue history is bounded. An evicted terminal record must release its
@@ -631,7 +671,7 @@ internal object PrintQueueRuntime {
         if (preserveUnknownSpool && !preservationMarker().exists())
             atomicWrite(preservationMarker(), mapOf("schemaVersion" to 1, "preserveUnknownSpool" to true))
         atomicWrite(history(), mapOf("schemaVersion" to 2, "paused" to queue.paused,
-            "maintenancePending" to maintenanceBusy,
+            "maintenancePending" to maintenanceBusy, "reportWarning" to reportWarning,
             "jobs" to queue.snapshot().map { r -> mapOf("id" to r.id, "format" to r.format,
                 "sheets" to r.sheets, "phase" to r.phase.name, "confirmed" to r.confirmed,
                 "usbStarted" to r.usbStarted, "failure" to r.failure, "ready" to r.ready,
@@ -762,13 +802,16 @@ internal object PrintQueueRuntime {
 
     /** Own the delivered PDF directly, sharing the same quota/FIFO; no content URI or second copy. */
     fun enqueueSystem(context: Context, descriptor: ParcelFileDescriptor, request: SystemPrintRequest,
-                      deviceKey: String, documentName: String? = null, cancelled: () -> Boolean): Long {
+                      deviceKey: String, documentName: String? = null,
+                      selectedEpoch: Long = UsbAttachmentEpoch.current(),
+                      observedDevice: () -> String = { deviceKey }, cancelled: () -> Boolean): Long {
         var id: Long? = null
         var directory: File? = null
         var source: DocumentSession? = null
         var generation = 0L
-        val selectedEpoch = UsbAttachmentEpoch.current()
         try {
+            val selected = QueueConnectionGuard(deviceKey, selectedEpoch)
+            selected.observe(observedDevice(), UsbAttachmentEpoch.current())
             synchronized(this) {
                 initialize(context)
                 check(hasRoom()) { "Queue full" }
@@ -794,6 +837,7 @@ internal object PrintQueueRuntime {
             val actualBytes = ownedDirectory.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             synchronized(this) {
                 if (cancelled() || generation != cancelVersion || maintenanceBusy) throw CancellationException()
+                selected.observe(observedDevice(), UsbAttachmentEpoch.current())
                 rejectDuplicate(work)
                 check(orphanBytes + allocations.values.sum() - allocations.getValue(ownedId) + actualBytes <= MAX_DISK_BYTES) { "QUEUE_STORAGE_LIMIT" }
                 allocations[ownedId] = actualBytes
@@ -933,7 +977,7 @@ internal object PrintQueueRuntime {
     @Synchronized fun resumeAfterInspection(turned: Boolean = false, approvedDevice: String? = null,
                                             epoch: Long = UsbAttachmentEpoch.current(),
                                             expected: Set<Long>? = null, reviewed: Set<Long> = emptySet()) {
-        check(!maintenanceBusy && !CaptUsbOwnership.isTest() && !CaptPrinterStateStore.requiresClear(app)) {
+        check(!maintenanceBusy && !waitingForWriter() && !CaptUsbOwnership.isTest() && !CaptPrinterStateStore.requiresClear(app)) {
             "PRINTER_CLEAR_REQUIRED"
         }
         val waiting = queue.snapshot().filter { it.phase == QueuePhase.QUEUED }
@@ -943,8 +987,9 @@ internal object PrintQueueRuntime {
             checkNotNull(approvedDevice)
             QueueConnectionGuard(approvedDevice, epoch).observe(CaptPrinterMaintenance.deviceKey(app), UsbAttachmentEpoch.current())
         }
-        queue.resumeAfterInspection(turned, reviewed)
-        if (approvedDevice != null) waiting.forEach { row ->
+        val only = waiting.singleOrNull { it.duplexAwaitingTurn }?.id
+        queue.resumeAfterInspection(turned, reviewed, only)
+        if (approvedDevice != null) waiting.filter { only == null || it.id == only }.forEach { row ->
             sources[row.id]?.let { it.deviceKey = approvedDevice; it.attachmentEpoch = epoch }
         }
         try { persist() } catch (error: Throwable) {
@@ -956,19 +1001,26 @@ internal object PrintQueueRuntime {
     @Synchronized fun owns(id: Long) = sources.containsKey(id)
     @Synchronized fun maintenanceState(): String = when {
         maintenanceBusy -> "BUSY"
-        maintenanceFailure == "PAPER_NOT_READY" -> "PAPER_NOT_READY"
+        waitingForWriter() -> "WAITING_WRITER"
+        maintenanceFailure == "CAPT_COMMAND_REJECTED" ||
+            CaptPrinterStateStore.snapshot(app).optString("state") == "CLEAR_COMMAND_REJECTED" -> "CLEAR_REJECTED"
+        maintenanceFailure == "CAPT_WRITE_UNCERTAIN" ||
+            CaptPrinterStateStore.snapshot(app).optString("state") == "CAPT_WRITE_UNCERTAIN" -> "WRITE_UNCERTAIN"
+        maintenanceFailure == "PAPER_OUT" -> "PAPER_OUT"
+        maintenanceFailure in setOf("PAPER_NOT_READY", "CAPT_IDLE_VERIFY_FAILED", "PAPER_DELIVERY_UNSETTLED") -> "PAPER_NOT_READY"
         maintenanceFailure == "CAPT_TRANSPORT_INVALID" -> "TRANSPORT_INVALID"
         maintenanceFailure == "MANUAL_RECOVERY_FAILED" -> "MANUAL_RECOVERY_FAILED"
         maintenanceFailure == "QUEUE_PERSIST_FAILED" -> "QUEUE_PERSIST_FAILED"
         CaptUsbOwnership.isTest() -> "TEST_BUSY"
         CaptPrinterStateStore.blocksIntake(app) -> "REQUIRED"
-        CaptPrinterStateStore.snapshot(app).optString("state") == "CLEAR_VERIFIED" -> "CLEARED"
+        CaptPrinterStateStore.snapshot(app).let { it.optString("state") == "CLEAR_VERIFIED" &&
+            it.optBoolean("paperReady") && it.optString("usbSession") == UsbAttachmentEpoch.session() } -> "CLEARED"
         else -> ""
     }
     @Synchronized fun isMaintenanceBusy() = maintenanceBusy
     @Synchronized private fun beginMaintenance(approvedDevice: String? = null,
                                                 attemptId: String? = null, record: () -> Unit) {
-        check(!maintenanceBusy)
+        check(!maintenanceBusy && !waitingForWriter())
         CaptPrinterStateStore.beginMaintenance()
         maintenanceBusy = true
         maintenanceFailure = null
@@ -1012,13 +1064,17 @@ internal object PrintQueueRuntime {
             CaptPrinterStateStore.requestCancellation()
         }
     }
-    fun clearPrinterOnly() {
+    fun clearPrinterOnly(verifyOnly: Boolean = false) {
         try {
-            val result = CaptPrinterMaintenance.run(app, ::checkedMaintenanceDevice)
+            val result = if (verifyOnly) CaptPrinterMaintenance.verify(app, ::checkedMaintenanceDevice)
+                else CaptPrinterMaintenance.run(app, ::checkedMaintenanceDevice)
             synchronized(this) {
+                if (result.reportWarning) warnReport()
                 maintenanceFailure = result.failure ?: if (!result.paperReady) "PAPER_NOT_READY" else null
-                // Deliberately keep paused: the user chooses the next action.
-                persist()
+                // Successful readiness may enable new work, never approve old jobs.
+                if (verifyOnly && result.cleared && result.paperReady && !hasWork() &&
+                    !systemIntakeWaiting && intakes.isEmpty() && queue.unreviewed().isEmpty())
+                    queue.resumeAfterInspection()
             }
         } finally { finishMaintenance() }
     }
@@ -1069,6 +1125,7 @@ internal object PrintQueueRuntime {
             }
             val result = CaptPrinterMaintenance.run(app, ::checkedMaintenanceDevice)
             synchronized(this) {
+                if (result.reportWarning) warnReport()
                 maintenanceFailure = result.failure
                 if (result.cleared) {
                     queue.snapshot().filter { it.phase.terminal }.forEach { cleanup(it.id) }
@@ -1080,8 +1137,10 @@ internal object PrintQueueRuntime {
         } finally { finishMaintenance() }
     }
     @Synchronized fun requestPaperContinuation(id: Long, approvedDevice: String? = null,
-                                               attemptId: String? = null) {
+                                               attemptId: String? = null, stackReady: Boolean = false) {
         val row = queue.snapshot().single { it.id == id && it.phase == QueuePhase.WAITING_PAPER }
+        if (row.manualDuplex) check(stackReady ||
+            sources.getValue(id).plan.plannedSide(row.confirmed).frontPage == null) { "PAPER_TURN_REQUIRED" }
         if (row.failure == PAPER_PREFLIGHT) check(!CaptPrinterStateStore.requiresClear(app)) { "PRINTER_CLEAR_REQUIRED" }
         beginMaintenance(approvedDevice, attemptId) { CaptPrinterStateStore.requestCancellation() }
     }
@@ -1131,6 +1190,7 @@ internal object PrintQueueRuntime {
             if (maintenanceDevice != null) checkedMaintenanceDevice()
             val result = CaptPrinterMaintenance.run(app, ::checkedMaintenanceDevice)
             synchronized(this) {
+                if (result.reportWarning) warnReport()
                 maintenanceFailure = result.failure ?: if (!result.paperReady) "PAPER_NOT_READY" else null
                 if (result.cleared && result.paperReady && queue.snapshot().any {
                         it.id == id && it.phase == QueuePhase.WAITING_PAPER }) {
@@ -1167,7 +1227,14 @@ internal object PrintQueueRuntime {
     }
     @Synchronized private fun finishMaintenance() {
         releaseMaintenance()
-        persist()
+        try {
+            persist()
+        } catch (_: Exception) {
+            queue.pauseForPrinter()
+            maintenanceFailure = "QUEUE_PERSIST_FAILED"
+            runCatching { CaptPrinterStateStore.requireClear(app, "QUEUE_PERSIST_FAILED") }
+            main.post { listeners.forEach { it() } }
+        }
     }
     @Synchronized private fun cancelled(id: Long) = queue.snapshot().firstOrNull { it.id == id }?.let { it.cancelRequested || it.phase.terminal } ?: true
     @Synchronized private fun preparation(id: Long, prepared: Int, total: Int): QueueRecord {
@@ -1210,9 +1277,18 @@ internal object PrintQueueRuntime {
         val previous = queue.snapshot().single { it.id == id }.phase
         queue.update(id, phase, confirmed, usbStarted, failure)
         if (phase == QueuePhase.ERROR && failure in setOf("PRINTER_DISCONNECTED", "PRINTER_MULTIPLE", "USB_PERMISSION", "USB_BUSY", "USB_PROBE_BUSY", "USB_DEVICE_CHANGED", "PRINTER_CLEAR_REQUIRED",
-            "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED"))
+            "PAPER_OUT", "PRINTER_STATUS", "CAPT_TRANSPORT_INVALID", "CAPT_STATUS_INVALID", "CAPT_COMMAND_REJECTED",
+            "CAPT_WRITE_UNCERTAIN", "CAPT_RESERVE_REJECTED", "CAPT_INPUT_STATUS_TIMEOUT",
+            "CAPT_STATUS_CONFLICT", "LOOKAHEAD_TIMEOUT", "QUEUE_PERSIST_FAILED"))
             queue.pauseForPrinter()
-        persist()
+        try {
+            persist()
+        } catch (error: Exception) {
+            queue.persistenceFailed(id)
+            runCatching { persist() }
+            main.post { listeners.forEach { it() } }
+            throw IllegalStateException("QUEUE_PERSIST_FAILED", error)
+        }
         if (previous != phase) {
             val row = queue.snapshot().single { it.id == id }
             main.post { runCatching {
@@ -1319,6 +1395,8 @@ internal object PrintQueueRuntime {
             var lookaheadThread: Thread? = null
             var lookaheadStop: java.util.concurrent.atomic.AtomicBoolean? = null
             var lookaheadPromotedPages = 0
+            var writerExit: java.util.concurrent.CompletableFuture<Unit>? = null
+            var deferredExit: java.util.concurrent.CompletableFuture<Unit>? = null
             val speculativeDir = File(work.directory, "lookahead")
             fun preparePage(page: Int, file: File, stop: () -> Boolean): StoredCaptPage =
                 StoredCaptPage.write(file, produce = { accept ->
@@ -1354,7 +1432,11 @@ internal object PrintQueueRuntime {
                     }
                     results
                 }
-                val thread = Thread(task, "CAPT-PDF-lookahead")
+                val exited = java.util.concurrent.CompletableFuture<Unit>()
+                writerExit = exited
+                val thread = Thread({
+                    try { task.run() } finally { exited.complete(Unit) }
+                }, "CAPT-PDF-lookahead")
                 lookahead = task; lookaheadThread = thread; lookaheadStop = stop
                 thread.start()
             }
@@ -1363,17 +1445,25 @@ internal object PrintQueueRuntime {
             fun finishLookahead(promote: Boolean) {
                 val task = lookahead ?: return
                 val thread = requireNotNull(lookaheadThread)
-                if (!promote) lookaheadStop?.set(true)
-                var interruptedWhileJoining = false
-                while (thread.isAlive) {
-                    try { thread.join() } catch (_: InterruptedException) {
-                        interruptedWhileJoining = true
-                        lookaheadStop?.set(true)
+                if (!promote) {
+                    lookaheadStop?.set(true)
+                    thread.interrupt()
+                }
+                if (!waitForWriter(thread, if (promote) 15_000 else 2_000)) {
+                    lookaheadStop?.set(true)
+                    thread.interrupt()
+                    deferredExit = requireNotNull(writerExit)
+                    lookahead = null
+                    synchronized(this) {
+                        stalledWriters.add(id)
+                        queue.pauseForPrinter()
+                        main.post { listeners.forEach { it() } }
                     }
+                    throw IllegalStateException("LOOKAHEAD_TIMEOUT")
                 }
                 val moved = mutableListOf<File>()
                 try {
-                    if (promote && !interruptedWhileJoining && !cancelled(id) && !isPaused()) {
+                    if (promote && !cancelled(id) && !isPaused()) {
                         val pages = runCatching { task.get() }.getOrNull()
                         if (pages != null) {
                             val promoted = linkedMapOf<Int, StoredCaptPage>()
@@ -1397,7 +1487,6 @@ internal object PrintQueueRuntime {
                     lookahead = null; lookaheadThread = null; lookaheadStop = null
                     check(speculativeDir.deleteRecursively()) { "QUEUE_SPOOL_DELETE_FAILED" }
                     reconcileSpool()
-                    if (interruptedWhileJoining) Thread.currentThread().interrupt()
                 }
             }
             var rasterLeft = 0
@@ -1417,9 +1506,12 @@ internal object PrintQueueRuntime {
                 progress(estimate(id, etaPreparation, etaTotal))
             }
             var readOnlyPreflight: Map<String, Any?>? = null
-            fun report(phase: String) {
+            val reportSession = UsbAttachmentEpoch.session()
+            val attemptId = java.util.UUID.randomUUID().toString()
+            fun report(phase: String) = diagnosticCopy(::warnReport) {
                 val data = linkedMapOf<String, Any?>(
                     "schemaVersion" to 2, "jobId" to id, "phase" to phase,
+                    "attemptId" to attemptId, "usbSession" to reportSession,
                     "appVersion" to BuildConfig.VERSION_NAME, "versionCode" to BuildConfig.VERSION_CODE,
                     "sourceRevision" to BuildConfig.SOURCE_REVISION, "generatedAtMillis" to System.currentTimeMillis(),
                     "phoneModel" to Build.MODEL, "apiLevel" to Build.VERSION.SDK_INT,
@@ -1562,8 +1654,9 @@ internal object PrintQueueRuntime {
                     change(id, QueuePhase.WAITING_PRINTER)
                     progress(snapshot().first { it.id == id })
                     val deviceKey = currentDevice()
-                    report("USB_ATTEMPT_STARTED") // Durable intent before stateful USB.
+                    // Queue history and the invalidated resume manifest are mandatory before USB.
                     change(id, QueuePhase.TRANSMITTING, usbStarted = true)
+                    report("USB_ATTEMPT_STARTED")
                     usb = true
                     attemptUsbStarted = true
                     usbStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -1633,6 +1726,7 @@ internal object PrintQueueRuntime {
                         else -> when (local.outcome) {
                         "printer_counter_confirmed" -> QueuePhase.COUNTER_CONFIRMED
                         "cancelled" -> QueuePhase.CANCELLED
+                        "rejected_before_page" -> QueuePhase.ERROR
                         "waiting_for_paper" -> QueuePhase.WAITING_PAPER
                         "failed_before_print_commands" -> if (cancelled(id)) QueuePhase.CANCELLED else QueuePhase.ERROR
                         else -> QueuePhase.OUTCOME_UNKNOWN
@@ -1660,13 +1754,13 @@ internal object PrintQueueRuntime {
                         writeWork(work, confirmed, true)
                     }
                     etaPreparation = null; etaTotal = null
-                    report(final.name)
                     val paperObserved = (local.protocolDiagnostics["events"] as? List<*>)?.any { entry ->
                         val event = entry as? Map<*,*>
                         event?.get("event") == "PAPER_OUT_OBSERVED" ||
                             (event?.get("event") == "PRINT_STOPPED" && event["primaryFailureCode"] == "PAPER_OUT")
                     } == true
                     change(id, final, confirmed, failure = failure, paperObserved = paperObserved)
+                    report(final.name)
                     break
                 }
             } catch (error: Throwable) {
@@ -1688,16 +1782,23 @@ internal object PrintQueueRuntime {
                 if (paperBeforeUsb) failure = PAPER_PREFLIGHT
                 if (serviceInterrupted(id)) failure = "SERVICE_INTERRUPTED"
                 etaPreparation = null; etaTotal = null
-                runCatching { report(phase.name) }
                 synchronized(this) {
                     if (paperBeforeUsb && cancelled(id)) {
                         runCatching { change(id, QueuePhase.CANCELLED) }
-                    } else runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
+                    } else if (queue.snapshot().any { it.id == id && !it.phase.terminal })
+                        runCatching { change(id, phase, result?.printerConfirmedPages, failure = failure) }
                 }
+                report(snapshot().firstOrNull { it.id == id }?.phase?.name ?: phase.name)
             } finally {
-                // In every outcome wait for the offline writer before releasing the file lease.
                 runCatching { finishLookahead(promote = false) }
-                synchronized(this) {
+                // A timed-out writer completes this handoff only after leaving the file producer.
+                // Neither Future.cancel() nor a thread interrupt proves that a native write stopped.
+                fun releaseFiles() = synchronized(this) {
+                    if (stalledWriters.remove(id)) {
+                        speculativeDir.deleteRecursively()
+                        reconcileSpool()
+                        main.post { listeners.forEach { it() } }
+                    }
                     val deletionRequested = fileLeases.release(id)
                     val phase = queue.snapshot().firstOrNull { it.id == id }?.phase
                     if (phase !in setOf(QueuePhase.WAITING_PAPER, QueuePhase.QUEUED)) {
@@ -1708,6 +1809,9 @@ internal object PrintQueueRuntime {
                     } else if (deletionRequested && phase == null) cleanup(id)
                     interrupted.remove(id)
                 }
+                val exit = deferredExit
+                if (exit == null) releaseFiles()
+                else exit.thenRun { PrintQueueWorker.execute { releaseFiles() } }
             }
         }
     }

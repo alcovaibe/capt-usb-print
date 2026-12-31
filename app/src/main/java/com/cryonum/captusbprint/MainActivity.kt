@@ -270,10 +270,14 @@ class MainActivity : ComponentActivity() {
             val verified = probe == true || (probe == null && maintenance == "CLEARED" &&
                 CaptPrinterStateStore.snapshot(c).optBoolean("paperReady"))
             val line = when {
+                maintenance == "CLEAR_REJECTED" -> R.string.clear_rejected
+                maintenance == "WRITE_UNCERTAIN" -> R.string.write_uncertain
+                maintenance == "WAITING_WRITER" -> R.string.writer_busy
+                maintenance == "PAPER_NOT_READY" -> R.string.verify_printer_unknown
                 maintenance == "REQUIRED" -> R.string.queue_clear_required
                 maintenance == "TEST_BUSY" -> R.string.queue_test_busy
                 maintenance == "BUSY" -> R.string.queue_clear_busy
-                maintenance == "PAPER_NOT_READY" || records.any { it.phase == QueuePhase.WAITING_PAPER } -> R.string.rd_paper
+                maintenance == "PAPER_OUT" || records.any { it.phase == QueuePhase.WAITING_PAPER } -> R.string.rd_paper
                 probe == false -> R.string.rd_check_ready
                 paused && verified -> R.string.rd_idle
                 !paused && live == 0 && verified -> R.string.rd_ready

@@ -36,6 +36,15 @@ internal class MissingUpdateAsset : IOException("Update asset not found")
 
 internal class InvalidUpdateApk : IOException("Invalid update APK")
 
+internal class MissingDownloadResource(val status: UpdateStatus) : IOException(status.name)
+
+internal fun <T : Any> downloadResource(status: UpdateStatus, lookup: () -> T?): T {
+    val result = try { lookup() } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: RuntimeException) { null }
+    return result ?: throw MissingDownloadResource(status)
+}
+
 internal interface UpdateDownloader {
     suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit): File
     suspend fun verify(file: File, release: UpdateManifest.Release)
@@ -56,12 +65,14 @@ internal class SystemUpdateDownloader(
     },
 ) : UpdateDownloader {
     private val app = context.applicationContext
-    private val manager = app.getSystemService(DownloadManager::class.java)
-        ?: throw IllegalStateException("DownloadManager unavailable")
+    private val manager = downloadResource(UpdateStatus.NO_MANAGER) {
+        app.getSystemService(DownloadManager::class.java)
+    }
     private val prefs: SharedPreferences = app.getSharedPreferences("app_update_download", Context.MODE_PRIVATE)
     private val diagnostics = app.getSharedPreferences("app_update_diagnostics", Context.MODE_PRIVATE)
-    private val directory = File(app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-        ?: throw IllegalStateException("App-specific downloads directory unavailable"), "updates")
+    private val directory = File(downloadResource(UpdateStatus.NO_STORAGE) {
+        app.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+    }, "updates")
 
     override fun pendingRelease(): UpdateManifest.Release? = synchronized(lock) {
         val json = prefs.getString(KEY_RELEASE, null) ?: return@synchronized null
@@ -70,7 +81,7 @@ internal class SystemUpdateDownloader(
     }
 
     override suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit): File {
-        if (!directory.exists() && !directory.mkdirs()) throw IOException("Cannot create update directory")
+        if (!directory.isDirectory && !directory.mkdirs()) throw MissingDownloadResource(UpdateStatus.NO_STORAGE)
         val destination = File(directory, "capt-update-${release.versionCode}.apk")
         val id = withContext(Dispatchers.IO) { synchronized(lock) {
             val savedCode = prefs.getInt(KEY_CODE, 0)
@@ -204,13 +215,16 @@ internal class SystemUpdateDownloader(
             .put("notes", JSONObject().put("ru", release.ru).put("en", release.en))
             .apply { if (release.assetSizes.isNotEmpty()) put("assetSizes", JSONObject(release.assetSizes)) }).toString()
 
-    private companion object {
-        val lock = Any()
-        const val KEY_ID = "download_id"
-        const val KEY_CODE = "version_code"
-        const val KEY_RELEASE = "release_manifest"
-        const val KEY_DOWNLOADED_AT = "downloaded_at"
-        const val POLL_INTERVAL_MS = 750L
+    companion object {
+        fun hasPending(app: Context): Boolean =
+            app.getSharedPreferences("app_update_download", Context.MODE_PRIVATE).contains(KEY_RELEASE)
+
+        private val lock = Any()
+        private const val KEY_ID = "download_id"
+        private const val KEY_CODE = "version_code"
+        private const val KEY_RELEASE = "release_manifest"
+        private const val KEY_DOWNLOADED_AT = "downloaded_at"
+        private const val POLL_INTERVAL_MS = 750L
     }
 }
 

@@ -17,6 +17,8 @@
         android:theme="@style/Theme.CaptUsbPrint">
         <activity android:name=".office.OfficeDocumentActivity" android:windowSoftInputMode="adjustResize" android:exported="false"
             android:label="@string/office_title" />
+        <service android:name=".document.PdfRenderService" android:exported="false"
+            android:isolatedProcess="true" android:process=":pdf" />
         <service android:name=".office.OfficeWorkerService" android:exported="false"
             android:process=":office" android:stopWithTask="true" />
         <service android:name=".office.OfficeImportService" android:exported="false"

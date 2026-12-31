@@ -82,6 +82,8 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
             Intent(service, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val reason = if (!ready) CanonUsbAvailability.reason(service) else if (paused) {
             when (com.cryonum.captusbprint.queue.PrintQueueRuntime.maintenanceState()) {
+                "CLEAR_REJECTED" -> R.string.clear_rejected
+                "WRITE_UNCERTAIN" -> R.string.write_uncertain
                 "REQUIRED" -> R.string.queue_clear_required
                 "BUSY" -> R.string.queue_clear_busy
                 else -> R.string.system_queue_paused

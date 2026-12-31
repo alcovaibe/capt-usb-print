@@ -35,6 +35,10 @@ internal class VirtualCaptPrinter : PdfBatchSession {
     var preflightFault = false
     var reserveErrorByte = 0x8c
     var inputPending = false
+    var stuckInput = false
+    private var inputReadAfterStop = false
+    var statusOverride: (ByteArray) -> Unit = {}
+    var onQuery: (Int) -> Unit = {}
     var refuseReserve = false
     var stalledPage = 0
     var disconnectOnPage = 0
@@ -55,13 +59,15 @@ internal class VirtualCaptPrinter : PdfBatchSession {
 
     override fun query(command: Int, payload: ByteArray): ByteArray {
         commands.add(command)
+        onQuery(command)
         if (command == disconnectOnCommand) throw IOException("Injected USB disconnect")
         if (command == rejectAck) return CaptFrame.encode(command, byteArrayOf(0x88.toByte(), 0))
         when (command) {
             P.GET_PRINTER_INFO -> return info.copyOf()
             P.GET_BASIC_STATUS -> error("Unverified Basic reply is not an LBP2900 admission contract")
             P.GET_INPUT_STATUS -> {
-                inputPending = false
+                if (!stuckInput) inputPending = false
+                if (starts.isNotEmpty()) inputReadAfterStop = true
                 return hex("A1 A0 16 00 00 10 C0 00 00 00 00 00 00 00 96 00 FD 00 00 00 00 00")
             }
             P.RESERVE_UNIT -> return if (refuseReserve)
@@ -101,7 +107,7 @@ internal class VirtualCaptPrinter : PdfBatchSession {
                         it[4] = 0x16; it[13] = 0x40; it[14] = 0
                     }
                     if (paperAfterStartOnPage > 0 && starts.lastOrNull() == paperAfterStartOnPage) {
-                        it[4] = 0x12; it[5] = 0x8a.toByte(); it[13] = 0x40; it[14] = 0
+                        it[4] = 0x12; it[5] = if (inputReadAfterStop) 0x88.toByte() else 0x8a.toByte(); it[13] = 0x40; it[14] = 0
                         it[12] = if (paperDeliveryActive) 0x84.toByte() else 0x80.toByte()
                     }
                     for (offset in listOf(18, 38)) {
@@ -110,6 +116,7 @@ internal class VirtualCaptPrinter : PdfBatchSession {
                     for (offset in listOf(20, 22, 24)) {
                         it[offset] = completed.toByte(); it[offset + 1] = (completed ushr 8).toByte()
                     }
+                    statusOverride(it)
                 }
             }
             else -> error("Unexpected query $command")

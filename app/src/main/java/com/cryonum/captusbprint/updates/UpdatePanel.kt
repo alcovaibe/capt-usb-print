@@ -133,6 +133,8 @@ internal class UpdatePanel(private val activity: Activity, private val session: 
             UpdateStatus.INTERNAL_DISABLED -> R.string.updates_disabled
             UpdateStatus.READY -> R.string.updates_ready
             UpdateStatus.DOWNLOAD_ERROR -> R.string.updates_download_error
+            UpdateStatus.NO_MANAGER -> R.string.updates_manager_unavailable
+            UpdateStatus.NO_STORAGE -> R.string.updates_storage_unavailable
             UpdateStatus.INVALID_APK -> R.string.updates_invalid_apk
             UpdateStatus.INSTALL_ERROR -> R.string.updates_install_error
             else -> null

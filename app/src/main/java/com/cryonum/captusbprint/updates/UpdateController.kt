@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 
-internal enum class UpdateStatus { IDLE, CHECKING, AVAILABLE, CURRENT, NETWORK_ERROR, INVALID_RESPONSE, INTERNAL_DISABLED, DOWNLOADING, READY, DOWNLOAD_ERROR, INVALID_APK, INSTALL_ERROR }
+internal enum class UpdateStatus { IDLE, CHECKING, AVAILABLE, CURRENT, NETWORK_ERROR, INVALID_RESPONSE, INTERNAL_DISABLED, DOWNLOADING, READY, DOWNLOAD_ERROR, NO_MANAGER, NO_STORAGE, INVALID_APK, INSTALL_ERROR }
 internal data class UpdateUiState(val status: UpdateStatus = UpdateStatus.IDLE, val release: UpdateManifest.Release? = null, val received: Long = 0, val total: Long? = null, val apk: File? = null)
 
 internal interface UpdatePreferences {
@@ -33,8 +33,12 @@ internal class UpdateController(
     private val sdk: Int,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val monotonicClock: () -> Long = SystemClock::elapsedRealtime,
-    private val downloader: UpdateDownloader? = null,
+    downloader: UpdateDownloader? = null,
+    private val hasPending: () -> Boolean = { downloader != null },
+    downloaderFactory: () -> UpdateDownloader? = { downloader },
 ) {
+    // A failed lazy initializer is retried on the next explicit download.
+    private val downloader by lazy(downloaderFactory)
     private val mutableState = MutableStateFlow(UpdateUiState())
     val state = mutableState.asStateFlow()
     private var installerFile: File? = null
@@ -48,17 +52,26 @@ internal class UpdateController(
 
     fun enterMain() {
         active = true
-        val savedRelease = downloader?.pendingRelease()
-        if (savedRelease != null) {
-            if (savedRelease.versionCode <= installedCode) {
-                downloader.installed(savedRelease)
-            } else if (enabled && mutableState.value.status !in transferStatuses) {
-                mutableState.value = UpdateUiState(UpdateStatus.DOWNLOADING, savedRelease)
-                download()
-                return
-            }
-        }
         if (!enabled || mutableState.value.status in transferStatuses) return
+        // Resume is best-effort. Leave the durable record intact if the volume is offline.
+        try {
+            if (hasPending()) {
+                val source = downloader
+                val savedRelease = source?.pendingRelease()
+                if (savedRelease != null) {
+                    if (savedRelease.versionCode <= installedCode) source.installed(savedRelease)
+                    else {
+                        mutableState.value = UpdateUiState(UpdateStatus.DOWNLOADING, savedRelease)
+                        download()
+                        return
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Do not show modal errors at startup. A manual download reports the cause.
+        }
         val now = wallClock()
         val last = preferences.lastAutomaticAttempt
         // Clock rollback must not create a request loop or suppress checks forever.
@@ -117,8 +130,14 @@ internal class UpdateController(
         transferGeneration++
         transferJob?.cancel()
         transferJob = null
-        downloader?.discardPending()
-        mutableState.value = UpdateUiState()
+        mutableState.value = try {
+            downloader?.discardPending()
+            UpdateUiState()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            UpdateUiState((error as? MissingDownloadResource)?.status ?: UpdateStatus.DOWNLOAD_ERROR)
+        }
     }
     fun dismiss() {
         transferGeneration++
@@ -132,11 +151,11 @@ internal class UpdateController(
     fun download() {
         if (!enabled || !active || transferJob?.isActive == true) return
         val release = mutableState.value.release ?: return
-        val source = downloader ?: return
         val currentGeneration = ++transferGeneration
         mutableState.value = UpdateUiState(UpdateStatus.DOWNLOADING, release)
         transferJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
+                val source = downloader ?: throw MissingDownloadResource(UpdateStatus.NO_MANAGER)
                 val file = source.download(release) { received, total ->
                     mutableState.update { current ->
                         if (current.status == UpdateStatus.DOWNLOADING && current.release === release &&
@@ -148,6 +167,8 @@ internal class UpdateController(
                 } else withContext(Dispatchers.IO) { file.delete() }
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: MissingDownloadResource) {
+                if (currentGeneration == transferGeneration) mutableState.value = UpdateUiState(error.status, release)
             } catch (_: InvalidUpdateApk) {
                 if (currentGeneration == transferGeneration) mutableState.value = UpdateUiState(UpdateStatus.INVALID_APK, release)
             } catch (_: Exception) {
@@ -196,7 +217,7 @@ internal class UpdateController(
     }
 
     private companion object {
-        val transferStatuses = setOf(UpdateStatus.DOWNLOADING, UpdateStatus.READY, UpdateStatus.DOWNLOAD_ERROR, UpdateStatus.INVALID_APK, UpdateStatus.INSTALL_ERROR)
+        val transferStatuses = setOf(UpdateStatus.DOWNLOADING, UpdateStatus.READY, UpdateStatus.DOWNLOAD_ERROR, UpdateStatus.NO_MANAGER, UpdateStatus.NO_STORAGE, UpdateStatus.INVALID_APK, UpdateStatus.INSTALL_ERROR)
         const val AUTOMATIC_INTERVAL = 24 * 60 * 60 * 1000L
         const val MANUAL_INTERVAL = 5_000L
         val requests = Mutex()

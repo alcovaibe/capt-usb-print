@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate pinned runtime/font bytes and package readable notices in opt-in APK assets."""
+"""Validate pinned runtime/font bytes and package readable notices in APK assets."""
 import argparse
 import hashlib
 import json

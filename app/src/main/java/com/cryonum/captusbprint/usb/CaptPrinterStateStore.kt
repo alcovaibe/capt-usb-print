@@ -59,15 +59,22 @@ internal object CaptPrinterStateStore {
     @Synchronized fun cleared(context: Context, paperReady: Boolean) {
         write(context, mapOf("schemaVersion" to 1, "requiresClear" to false,
             "state" to "CLEAR_VERIFIED", "paperReady" to paperReady,
+            "usbSession" to UsbAttachmentEpoch.session(),
             "updatedAtMillis" to System.currentTimeMillis()))
         uncertain = false
     }
     private fun write(context: Context, data: Map<String, Any?>) {
         val atomic = AtomicFile(file(context))
+        val bytes = DiagnosticJson.stringify(data).toByteArray(Charsets.UTF_8)
         val stream = atomic.startWrite()
         try {
-            stream.write(DiagnosticJson.stringify(data).toByteArray(Charsets.UTF_8))
+            stream.write(bytes)
+            stream.fd.sync()
             atomic.finishWrite(stream)
         } catch (error: Throwable) { atomic.failWrite(stream); throw error }
+        // AtomicFile.finishWrite may only log a rename failure.
+        check(file(context).length() == bytes.size.toLong() && atomic.readFully().contentEquals(bytes)) {
+            "QUEUE_PERSIST_FAILED"
+        }
     }
 }

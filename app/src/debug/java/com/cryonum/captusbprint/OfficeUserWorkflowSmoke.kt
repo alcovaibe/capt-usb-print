@@ -41,10 +41,12 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
         val sources = folders("office-ui"); val workers = folders("office-work")
         val grants = targetContext.contentResolver.persistedUriPermissions.map { it.uri to it.isReadPermission }
         val created = AtomicReference<OfficeDocumentActivity?>()
+        val direct = AtomicReference<DocumentActivity?>()
         val application = targetContext.applicationContext as Application
         val lifecycle = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, state: Bundle?) {
                 if (activity is OfficeDocumentActivity) created.set(activity)
+                if (activity is DocumentActivity) direct.set(activity)
             }
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
@@ -53,6 +55,7 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) {
                 if (activity is OfficeDocumentActivity) created.compareAndSet(activity,null)
+                if (activity is DocumentActivity) direct.compareAndSet(activity,null)
             }
         }
         runOnMainSync { application.registerActivityLifecycleCallbacks(lifecycle) }
@@ -163,12 +166,42 @@ class OfficeUserWorkflowSmoke : Instrumentation() {
                 "png" to com.cryonum.captusbprint.document.DocumentFormat.PNG,
                 "jpg" to com.cryonum.captusbprint.document.DocumentFormat.JPEG)) {
                 stage = "ordinary-$extension-through-same-intake"
-                val uri = Uri.withAppendedPath(authority,"standard.$extension"); uris.add(uri); control("grant",uri)
+                val uri = Uri.withAppendedPath(authority,"standard.$extension")
+                uris.add(uri)
+                control(if (extension == "pdf") "grant-persistable" else "grant", uri)
                 intake = startActivitySync(Intent(targetContext,DocumentActivity::class.java)
                     .setAction(Intent.ACTION_SEND).setType("application/msword").putExtra(Intent.EXTRA_STREAM,uri)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 await { ui { (intake as DocumentActivity).intakeSnapshot().ready } }
                 check(ui { (intake as DocumentActivity).intakeSnapshot().format } == format)
+                check(targetContext.contentResolver.persistedUriPermissions.map { it.uri to it.isReadPermission } == grants)
+                if (extension == "pdf") {
+                    stage = "ordinary-pdf-change-selection"
+                    val viewer = requireNotNull(direct.get())
+                    ui {
+                        val root = viewer.findViewById<View>(android.R.id.content)
+                        root.findViewWithTag<CheckBox>("document-reverse").isChecked = false
+                        root.findViewWithTag<EditText>("document-range").setText("3-5")
+                        check(!viewer.intakeSnapshot().ready && !viewer.intakeSnapshot().printEnabled)
+                    }
+                    await { ui { viewer.intakeSnapshot().let { it.ready && it.displayedPage == 2 && it.printEnabled } } }
+                    ui {
+                        val root = viewer.findViewById<View>(android.R.id.content)
+                        root.findViewWithTag<CheckBox>("document-reverse").isChecked = true
+                        check(!viewer.intakeSnapshot().ready && !viewer.intakeSnapshot().printEnabled)
+                    }
+                    await { ui { viewer.intakeSnapshot().let { it.ready && it.displayedPage == 4 && it.printEnabled } } }
+                }
+                stage = "ordinary-$extension-recreate-without-grant"
+                control("revoke", uri)
+                val opens = control("state").getInt("opens")
+                val previous = requireNotNull(intake)
+                ui { previous.recreate() }
+                await { ui { direct.get()?.let { it !== previous && it.intakeSnapshot().ready } == true } }
+                intake = requireNotNull(direct.get())
+                check(ui { (intake as DocumentActivity).intakeSnapshot().format } == format)
+                check(control("state").getInt("opens") == opens)
+                check(targetContext.contentResolver.persistedUriPermissions.map { it.uri to it.isReadPermission } == grants)
                 ui { intake!!.finish() }; intake = null
                 await { folders("office-work") == workers }
             }

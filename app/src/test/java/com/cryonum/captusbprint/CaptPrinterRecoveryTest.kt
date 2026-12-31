@@ -4,6 +4,7 @@ import com.cryonum.captusbprint.core.*
 import com.cryonum.captusbprint.core.CaptJobProtocol as P
 import org.junit.Assert.*
 import org.junit.Test
+import com.cryonum.captusbprint.usb.CaptPrinterMaintenance
 
 /** Synthetic transport faults/command sequences. These are not hardware acceptance. */
 class CaptPrinterRecoveryTest {
@@ -193,5 +194,69 @@ class CaptPrinterRecoveryTest {
         assertThrows(IllegalArgumentException::class.java) {
             CaptPrinterRecovery.cancelOwned({ _, _ -> error("No USB") }, 0, true)
         }
+    }
+
+    private fun verify(device: Device): CaptPrinterRecovery.Cleared {
+        var clock = 0L
+        return CaptPrinterRecovery.clearAndVerify(device::query, { clock }, { clock += it }, verifyOnly = true)
+    }
+
+    @Test fun readinessCheckNeverTurnsIntoGlobalClearAfterRejectedOffline() {
+        val device = normal().apply { reject = P.GO_OFFLINE }
+        assertEquals(0x88, assertThrows(CaptCommandAckFailure::class.java) { clear(device) }.resultByte)
+        assertEquals("CAPT_IDLE_VERIFY_FAILED", assertThrows(CaptRecoveryFailure::class.java) { verify(device) }.code)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GO_OFFLINE, P.GET_EXTENDED_STATUS), device.commands)
+
+        val idle = Device { _, _ -> status() }
+        assertTrue(verify(idle).paperReady)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS,
+            P.RESERVE_UNIT, P.RELEASE_UNIT, P.GET_INPUT_STATUS, P.GET_EXTENDED_STATUS), idle.commands)
+        assertFalse(idle.commands.contains(P.DISCARD_DATA))
+    }
+
+    @Test fun inputHintDoesNotOverridePaperOutOrContradictoryExtendedStatus() {
+        val input = byteArrayOf(0, 0x10, 0xc0.toByte())
+        val ready = CaptExtendedStatusParser.parse(status())
+        val out = CaptExtendedStatusParser.parse(status(0x12, 0x40, 0))
+        assertEquals(Lbp2900Status.Paper.VERIFIED, Lbp2900Status.paper(input, ready))
+        assertEquals(Lbp2900Status.Paper.OUT, Lbp2900Status.paper(input, out))
+        for (invalid in listOf(ready.copy(basicStatusByte = 0x81), ready.copy(secondaryByte = 0x8a),
+            ready.copy(auxiliaryByte = 4), out.copy(engineFlags = 0x100))) {
+            assertEquals(Lbp2900Status.Paper.UNCONFIRMED, Lbp2900Status.paper(input, invalid))
+        }
+        for (invalid in listOf(null, input.copyOf(2), byteArrayOf(0, 0, 0), byteArrayOf(1, 0, 0x40))) {
+            assertEquals(Lbp2900Status.Paper.UNCONFIRMED, Lbp2900Status.paper(invalid, ready))
+        }
+        val empty = Device { _, _ -> status(0x12, 0x40, 0) }
+        assertEquals("PAPER_OUT", assertThrows(CaptRecoveryFailure::class.java) { verify(empty) }.code)
+        assertEquals(listOf(P.GET_EXTENDED_STATUS), empty.commands)
+        val conflict = Device { _, _ -> status() }.apply { paperInput = 0x80 }
+        assertThrows(CaptRecoveryFailure::class.java) { verify(conflict) }
+        assertFalse(conflict.commands.contains(P.RESERVE_UNIT))
+    }
+
+    @Test fun maintenanceCopyFailureKeepsTheDurableSuccessOrFailureAndWarns() {
+        for (result in listOf(CaptPrinterMaintenance.Result(true, true, null, "IDLE_RESERVE_RELEASE"),
+            CaptPrinterMaintenance.Result(false, false, "CAPT_COMMAND_REJECTED"))) {
+            assertEquals(result.copy(reportWarning = true), CaptPrinterMaintenance.withDiagnosticCopy(result) {
+                throw java.io.IOException("No space for optional report")
+            })
+            assertEquals(result, CaptPrinterMaintenance.withDiagnosticCopy(result) {})
+        }
+    }
+
+    @Test fun protocolWithoutRecorderStillRejectsBadRepliesAndTracksAbortAndRelease() {
+        val contract = CaptResponseContract()
+        contract.accept(P.RESERVE_UNIT, CaptFrame.encode(P.RESERVE_UNIT, byteArrayOf(0, 0, 42, 0)))
+        val request = P.jobInfo(42, P.ABORT_FLAG)
+        val bad = CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0x88.toByte(), 0))
+        assertThrows(CaptCommandAckFailure::class.java) { contract.accept(P.SET_JOB_INFO2, bad, request) }
+        assertFalse(contract.abortAcknowledged)
+        contract.accept(P.SET_JOB_INFO2, CaptFrame.encode(P.SET_JOB_INFO2, byteArrayOf(0, 0)), request)
+        assertTrue(contract.abortAcknowledged)
+        assertFalse(contract.endAcknowledged)
+        assertFalse(contract.releaseAcknowledged)
+        contract.accept(P.RELEASE_UNIT, CaptFrame.encode(P.RELEASE_UNIT, byteArrayOf(0, 0)), P.pageNumber(42))
+        assertTrue(contract.releaseAcknowledged)
     }
 }

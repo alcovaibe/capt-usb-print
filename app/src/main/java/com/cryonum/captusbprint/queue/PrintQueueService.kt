@@ -31,6 +31,7 @@ class PrintQueueService : Service() {
                     try {
                         when (intent?.action) {
                             CLEAR -> PrintQueueRuntime.clearRequested()
+                            VERIFY -> PrintQueueRuntime.clearPrinterOnly(verifyOnly = true)
                             PRINTER_CLEAR -> PrintQueueRuntime.clearPrinterOnly()
                             CONTINUE -> PrintQueueRuntime.continuePaper(intent.getLongExtra("jobId", -1))
                             RECOVER -> PrintQueueRuntime.recoverManual(intent.getLongExtra("jobId", -1),
@@ -73,7 +74,7 @@ class PrintQueueService : Service() {
             expectedStop.set(true)
             when (intent?.action) {
                 CLEAR -> PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
-                CONTINUE, RECOVER, PRINTER_CLEAR -> PrintQueueRuntime.maintenanceStartFailed()
+                CONTINUE, RECOVER, VERIFY, PRINTER_CLEAR -> PrintQueueRuntime.maintenanceStartFailed()
                 // Losing the USB grant can prevent foreground entry. Cancellation
                 // still has to invalidate an outstanding recovery ticket.
                 CANCEL -> runCatching { PrintQueueRuntime.stopServiceJobs() }
@@ -106,13 +107,14 @@ class PrintQueueService : Service() {
         private const val CANCEL = "com.cryonum.captusbprint.CANCEL_QUEUE"
         private const val PAUSE = "com.cryonum.captusbprint.PAUSE_QUEUE"
         private const val CLEAR = "com.cryonum.captusbprint.CLEAR_QUEUE"
+        private const val VERIFY = "com.cryonum.captusbprint.VERIFY_READY"
         private const val PRINTER_CLEAR = "com.cryonum.captusbprint.CLEAR_PRINTER"
         private const val CONTINUE = "com.cryonum.captusbprint.CONTINUE_PAPER"
         private const val RECOVER = "com.cryonum.captusbprint.RECOVER_MANUAL"
-        fun clearPrinter(context: Context) {
+        fun clearPrinter(context: Context, verifyOnly: Boolean = false) {
             val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
             PrintQueueRuntime.requestPrinterClear(key)
-            runCatching { start(context, PRINTER_CLEAR) }.onFailure {
+            runCatching { start(context, if (verifyOnly) VERIFY else PRINTER_CLEAR) }.onFailure {
                 PrintQueueRuntime.maintenanceStartFailed()
                 throw it
             }
@@ -126,12 +128,12 @@ class PrintQueueService : Service() {
                 PrintQueueWorker.execute { runCatching { PrintQueueRuntime.clearRequested() } }
             }
         }
-        fun continuePaper(context: Context, id: Long) {
+        fun continuePaper(context: Context, id: Long, stackReady: Boolean = false) {
             // Check the grant BEFORE changing intent; no new permission dialog or replay.
             val attempt = PrintAttempts.begin(context, "QUEUE_RECOVERY")
             try {
                 val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-                PrintQueueRuntime.requestPaperContinuation(id, key, attempt)
+                PrintQueueRuntime.requestPaperContinuation(id, key, attempt, stackReady)
             } catch (error: Throwable) {
                 PrintAttempts.record(context, attempt, "REJECTED", error.message ?: "CONTINUATION_STATE_FAILED", id)
                 throw error
@@ -141,11 +143,11 @@ class PrintQueueService : Service() {
                 throw it
             }
         }
-        fun recoverManual(context: Context, id: Long, lastPrinted: Int) {
+        fun recoverManual(context: Context, id: Long, lastPrinted: Int, stackReady: Boolean = false) {
             val attempt = PrintAttempts.begin(context, "QUEUE_RECOVERY")
             try {
                 val key = com.cryonum.captusbprint.usb.CaptPrinterMaintenance.deviceKey(context)
-                PrintQueueRuntime.requestManualRecovery(id, lastPrinted, key, attempt)
+                PrintQueueRuntime.requestManualRecovery(id, lastPrinted, key, attempt, stackReady)
             } catch (error: Throwable) {
                 PrintAttempts.record(context, attempt, "REJECTED", error.message ?: "MANUAL_RECOVERY_FAILED")
                 throw error

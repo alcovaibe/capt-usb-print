@@ -1,6 +1,8 @@
 package com.cryonum.captusbprint
 
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
@@ -26,8 +28,19 @@ import java.util.concurrent.Executors
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** In-memory hand-off only. A process restart expires the copy and asks for a fresh selection. */
+internal class SelectedDocument : ViewModel() {
+    data class Snapshot(val source: DocumentSession, val uri: Uri, val orientations: List<Orientation>, val name: String?)
+    var retained: Snapshot? = null
+    override fun onCleared() {
+        retained?.source?.close()
+        retained = null
+    }
+}
+
 /** Normal documents use the foreground queue; the explicit one-sheet PDF pilot is cancellable. */
 class DocumentActivity : ComponentActivity() {
+    private val selectionState by viewModels<SelectedDocument>()
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var message: TextView
     private lateinit var status: TextView
@@ -82,6 +95,14 @@ class DocumentActivity : ComponentActivity() {
     private lateinit var preview: DocumentPreviewPanel
     private lateinit var reportButton: Button
     private lateinit var print: Button
+    private lateinit var showFirst: Button
+    private val refreshFirst = Runnable {
+        val source = session ?: return@Runnable
+        if (isFinishing || isDestroyed || copying) return@Runnable
+        val first = runCatching { firstOutput(plan(source)) }.getOrNull()
+        if (first != null) requestPreview(first)
+        else preview.showError(getString(R.string.document_plan_invalid))
+    }
     private lateinit var pick: Button
     private lateinit var pickMultiple: Button
     private var foregroundVersion = 0L
@@ -188,6 +209,7 @@ class DocumentActivity : ComponentActivity() {
         preview = DocumentPreviewPanel(this).apply {
             onPrevious = { navigatePreview(-1) }
             onNext = { navigatePreview(1) }
+            onDetail = { if (previewReady && !copying) requestPreview(displayedPage, it) }
         }
         layout.addView(preview)
         showSource = CheckBox(this).apply {
@@ -202,6 +224,7 @@ class DocumentActivity : ComponentActivity() {
         CaptUi.divider(pageOptions)
         label(pageOptions, R.string.rd_pages)
         pageRange = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages) }
+        pageRange.tag = "document-range"
         pageRange.minimumHeight = CaptUi.dp(this, 48)
         pageRange.contentDescription = getString(R.string.document_pages)
         pageOptions.addView(pageRange)
@@ -220,7 +243,7 @@ class DocumentActivity : ComponentActivity() {
                 listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
         }
         order.addView(parity)
-        reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
+        reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages); tag = "document-reverse" }
         order.addView(reverse)
         skipBlank = CheckBox(this).apply { setText(R.string.document_skip_blank); isEnabled = false }
         quality.addView(skipBlank)
@@ -310,10 +333,14 @@ class DocumentActivity : ComponentActivity() {
         }
         advanced.addView(folds, CaptUi.gap(this))
         fun refreshSheets() {
-            if (::print.isInitialized) updatePrintActions()
-            if (nUp.selectedItemPosition <= 0 || showSource.isChecked) return
-            val source = session ?: return
-            requestPreview(runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0))
+            if (session == null || copying) return
+            // Revoke the old review immediately, including while typing a partial range.
+            ++previewGeneration
+            previewReady = false
+            preview.setLoading()
+            updatePrintActions()
+            preview.removeCallbacks(refreshFirst)
+            preview.postDelayed(refreshFirst, 200L)
         }
         val selectionWatcher = object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
@@ -380,9 +407,14 @@ class DocumentActivity : ComponentActivity() {
         pageScroll = ScrollView(this).apply { isFillViewport = true; addView(layout) }
         total = CaptUi.label(this, "", small = true, bold = true).apply { gravity = android.view.Gravity.CENTER }
         applySettings = CaptUi.action(this, R.string.rd_apply, true) { settingsPage(false) }
+        showFirst = CaptUi.action(this, R.string.document_show_first) {
+            showSource.isChecked = false
+            refreshFirst.run()
+        }
         printActions = CaptUi.column(this).apply {
             setPadding(inset, 0, inset, CaptUi.dp(this@DocumentActivity, 8))
             addView(total)
+            addView(showFirst)
             addView(print)
             addView(applySettings)
             addView(cancelTestPrint)
@@ -401,12 +433,22 @@ class DocumentActivity : ComponentActivity() {
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
-        val restored = savedInstanceState?.getString("uri")?.let { Uri.parse(it) }
+        selectionState.retained?.let { retained ->
+            selectionState.retained = null
+            sourceUri = retained.uri
+            bindSession(retained.source, retained.uri, retained.orientations, retained.name)
+            return
+        }
+        if (savedInstanceState != null) {
+            restoring = null
+            if (savedInstanceState.getBoolean("hadSource") || savedInstanceState.containsKey("uri"))
+                message.setText(R.string.source_reselect)
+        }
         val shared = if (savedInstanceState == null && intent?.action == Intent.ACTION_SEND) {
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else { @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
         } else null
-        val uri = restored ?: shared ?: intent?.clipData?.takeIf {
+        val uri = shared ?: intent?.clipData?.takeIf {
             savedInstanceState == null && it.itemCount > 0
         }?.getItemAt(0)?.uri
         if (uri != null) inspect(uri)
@@ -704,48 +746,8 @@ class DocumentActivity : ComponentActivity() {
                         }
                         return@fold
                     }
-                    runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
                     attempt.event("IMPORTED")
-                    session = source
-                    sourceOrientations = candidateOrientations
-                    documentName = name
-                    val meta = source.overview
-                    message.text = name ?: meta.format.label
-                    val saved = restoring; restoring = null
-                    val prefs = getPreferences(MODE_PRIVATE)
-                    val key = rangeKey(uri)
-                    val remembered = prefs.contains(key)
-                    pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
-                    startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
-                    parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
-                    reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
-                    copies.setText(saved?.getString("copies") ?: "1")
-                    collate.isChecked = saved?.getBoolean("collate", true) ?: true
-                    tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
-                    contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
-                    manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
-                    manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
-                    skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
-                    skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
-                    nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
-                    nUp.isEnabled = source.overview.format == DocumentFormat.PDF
-                    scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
-                    scaleValue.setText(saved?.getString("scaleValue") ?: "100")
-                    scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
-                    scaleValue.isEnabled = scaleMode.isEnabled
-                    margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
-                    updateMarginsLabel()
-                    // Keep an invalid remembered selection visible; never silently
-                    // replace it with an all-pages print. ConfirmPrint validates again.
-                    val invalidSelection = runCatching { plan(source) }.isFailure
-                    if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
-                    val choice = if (nUp.selectedItemPosition > 0) 1 else (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
-                    (orientation.getChildAt(choice) as RadioButton).isChecked = true
-                    rotation.isChecked = nUp.selectedItemPosition == 0 && (saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false))
-                    val initial = if (nUp.selectedItemPosition > 0)
-                        runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0) else 0
-                    requestPreview((saved?.getInt("page") ?: initial).coerceIn(0, meta.pageCount - 1))
-                    if (saved != null) pageScroll.post { pageScroll.scrollTo(0, saved.getInt("scroll")) }
+                    bindSession(source, uri, candidateOrientations, name)
                 }, {
                     sourceUri = null
                     attempt.event("IMPORT_FAILED", importCode(it))
@@ -756,8 +758,52 @@ class DocumentActivity : ComponentActivity() {
             }
         }
     }
-    internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean)
-    internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing)
+    private fun bindSession(source: DocumentSession, uri: Uri, candidateOrientations: List<Orientation>, name: String?) {
+        session = source
+        sourceOrientations = candidateOrientations
+        documentName = name
+        val meta = source.overview
+        message.text = name ?: meta.format.label
+        val saved = restoring; restoring = null
+        val prefs = getPreferences(MODE_PRIVATE)
+        val key = rangeKey(uri)
+        val remembered = prefs.contains(key)
+        pageRange.setText(saved?.getString("pages") ?: if (remembered) prefs.getString(key, "") else "")
+        startPage.setText(saved?.getString("startPage") ?: if (remembered) prefs.getString(key + "-start", "") else "")
+        parity.setSelection((saved?.getInt("parity") ?: if (remembered) prefs.getInt(key + "-parity", 0) else 0).coerceIn(0, 2))
+        reverse.isChecked = saved?.getBoolean("reverse") ?: (remembered && prefs.getBoolean(key + "-reverse", false))
+        copies.setText(saved?.getString("copies") ?: "1")
+        collate.isChecked = saved?.getBoolean("collate", true) ?: true
+        tonerSaver.isChecked = saved?.getBoolean("tonerSaver") ?: false
+        contrast.setSelection((saved?.getInt("contrast") ?: 2).coerceIn(0, contrastChoices.lastIndex))
+        manualDuplex.isChecked = saved?.getBoolean("manualDuplex") ?: false
+        manualDuplex.isEnabled = source.overview.format == DocumentFormat.PDF
+        skipBlank.isEnabled = source.overview.format == DocumentFormat.PDF
+        skipBlank.isChecked = skipBlank.isEnabled && (saved?.getBoolean("skipBlank") ?: false)
+        nUp.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("nUp") ?: 0).coerceIn(0, 3) else 0)
+        nUp.isEnabled = source.overview.format == DocumentFormat.PDF
+        scaleMode.setSelection(if (source.overview.format == DocumentFormat.PDF) (saved?.getInt("scaleMode") ?: 0).coerceIn(0, 2) else 0)
+        scaleValue.setText(saved?.getString("scaleValue") ?: "100")
+        scaleMode.isEnabled = source.overview.format == DocumentFormat.PDF
+        scaleValue.isEnabled = scaleMode.isEnabled
+        margins = saved?.getIntArray("margins")?.let { runCatching { com.cryonum.captusbprint.core.PrintMargins.from(it.toList()) }.getOrNull() }
+        updateMarginsLabel()
+        // Keep an invalid remembered selection visible; never silently
+        // replace it with an all-pages print. ConfirmPrint validates again.
+        val invalidSelection = runCatching { plan(source) }.isFailure
+        if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
+        val choice = if (nUp.selectedItemPosition > 0) 1 else (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
+        (orientation.getChildAt(choice) as RadioButton).isChecked = true
+        rotation.isChecked = nUp.selectedItemPosition == 0 && (saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false))
+        val initial = runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0)
+        requestPreview((saved?.getInt("page") ?: initial).coerceIn(0, meta.pageCount - 1))
+        if (saved != null) pageScroll.post { pageScroll.scrollTo(0, saved.getInt("scroll")) }
+    }
+
+    internal data class IntakeSnapshot(val format: DocumentFormat?, val ready: Boolean, val importing: Boolean,
+                                       val displayedPage: Int, val printEnabled: Boolean)
+    internal fun intakeSnapshot() = IntakeSnapshot(session?.overview?.format, previewReady, importing,
+        displayedPage, print.isEnabled)
 
     private fun orientationMode() = findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0
     private fun selectedOrientation(page: Int = 0): Orientation {
@@ -778,7 +824,8 @@ class DocumentActivity : ComponentActivity() {
         requestPreview(target)
     }
 
-    private fun requestPreview(requestedPage: Int) {
+    private fun requestPreview(requestedPage: Int, detail: Pair<Float, Float>? = null) {
+        preview.removeCallbacks(refreshFirst)
         val source = session ?: return
         if (copying || requestedPage !in 0 until source.overview.pageCount) return
         val request = generation
@@ -802,14 +849,21 @@ class DocumentActivity : ComponentActivity() {
         val toner = tonerSaver.isChecked
         val contrastValue = selectedContrast()
         val marginValue = margins
-        previewReady = false; preview.setLoading()
-        updatePrintActions()
+        if (detail == null) {
+            previewReady = false
+            preview.setLoading()
+            updatePrintActions()
+        } else preview.beginDetail()
         worker.execute {
-            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue) {
+            val result = runCatching { source.renderLayoutPreview(page, orientation, degrees, group, n, scale, lowMemory = PrintQueueRuntime.lowMemoryMode(), tonerSaver = toner, contrastPercent = contrastValue, margins = marginValue, detail = detail) {
                 request != generation || render != previewGeneration } }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation || render != previewGeneration) {
                     result.getOrNull()?.recycle(); return@runOnUiThread
+                }
+                if (detail != null) {
+                    preview.finishDetail(result.getOrNull())
+                    return@runOnUiThread
                 }
                 result.fold({ next ->
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
@@ -983,6 +1037,11 @@ class DocumentActivity : ComponentActivity() {
                 sourceOrientations.also { require(it.size == source.overview.pageCount) } else null)
     }
 
+    private fun firstOutput(plan: JobSpecification): Int? {
+        val skipped = blankSelection?.takeIf { skipBlank.isChecked && it.first == plan }?.second.orEmpty()
+        return plan.outputPageOrder.firstOrNull { it !in skipped }
+    }
+
     private fun updatePrintActions() {
         pick.isEnabled = !copying && !importing
         pickMultiple.isEnabled = pick.isEnabled
@@ -1004,8 +1063,9 @@ class DocumentActivity : ComponentActivity() {
         nUpNote.text = if (grouped) getString(R.string.rd_nup, 1 shl nUp.selectedItemPosition) else ""
         nUpNote.visibility = visible(grouped)
         val pdf = source?.overview?.format == DocumentFormat.PDF
+        val expected = source?.let { runCatching { plan(it) }.getOrNull() }
         if (source != null) {
-            val p = runCatching { plan(source) }.getOrNull()
+            val p = expected
             val count = p?.outputPageOrder?.size ?: 0
             val sheets = if (p?.manualDuplex == true) count / 2 else count
             val copyLabel = p?.let { resources.getQuantityString(R.plurals.rd_copies, it.copies, it.copies) }
@@ -1033,7 +1093,12 @@ class DocumentActivity : ComponentActivity() {
             (nUp.parent as View).visibility = visible(pdf)
             listOf(manualDuplex, skipBlank).forEach { it.visibility = visible(pdf) }
         }
-        print.isEnabled = previewReady && !copying && !editing
+        val first = expected?.let(::firstOutput)
+        val firstVisible = expected != null && first != null && displayedPage == first && reviewedNUp == expected.pagesPerSheet &&
+            reviewedGroup == expected.sourceGroup(first)
+        showFirst.visibility = visible(previewReady && !editing && first != null && !firstVisible)
+        showFirst.isEnabled = !copying
+        print.isEnabled = previewReady && !copying && !editing && firstVisible
         testPrint.visibility = if (session?.overview?.format == DocumentFormat.PDF) View.VISIBLE else View.GONE
         testPrint.isEnabled = previewReady && !copying && !editing
         cancelTestPrint.visibility = if (testRunning) View.VISIBLE else View.GONE
@@ -1296,7 +1361,7 @@ class DocumentActivity : ComponentActivity() {
         outState.putBoolean("orderOpen", orderHeading.isSelected)
         outState.putBoolean("qualityOpen", qualityHeading.isSelected)
         outState.putInt("scroll", pageScroll.scrollY)
-        sourceUri?.let { outState.putString("uri", it.toString()) }
+        outState.putBoolean("hadSource", sourceUri != null)
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
         outState.putString("startPage", startPage.text.toString())
         outState.putInt("parity", parity.selectedItemPosition)
@@ -1317,9 +1382,14 @@ class DocumentActivity : ComponentActivity() {
     override fun onDestroy() {
         testCancelled.set(true)
         ++generation; ++previewGeneration
+        preview.removeCallbacks(refreshFirst)
         preview.clearImage(); bitmap?.recycle(); bitmap = null
         val source = session; session = null
-        worker.execute { source?.close() }; worker.shutdown()
+        val uri = sourceUri
+        if (isChangingConfigurations && !isFinishing && source != null && uri != null) {
+            selectionState.retained = SelectedDocument.Snapshot(source, uri, sourceOrientations, documentName)
+        } else worker.execute { source?.close() }
+        worker.shutdown()
         super.onDestroy()
     }
 }

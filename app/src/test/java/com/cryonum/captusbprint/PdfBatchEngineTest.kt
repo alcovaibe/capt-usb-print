@@ -1,6 +1,9 @@
 package com.cryonum.captusbprint
 
 import com.cryonum.captusbprint.core.DocumentContinuation
+import com.cryonum.captusbprint.core.CaptProtocolTrace
+import com.cryonum.captusbprint.core.BulkChannel
+import com.cryonum.captusbprint.core.BulkIo
 import com.cryonum.captusbprint.core.JobSpecification
 import com.cryonum.captusbprint.document.PreparedCaptPage
 import com.cryonum.captusbprint.core.CaptFrame
@@ -212,10 +215,12 @@ class PdfBatchEngineTest {
         assertTrue(printer.closed)
     }
 
-    @Test fun capturedReserveFailureIsUncertainAndNeverReplayedOrReleased() {
+    @Test fun capturedReserveFailureIsRejectedBeforePageAndNeverReplayedOrReleased() {
         val printer = Printer().apply { refuseReserve = true }
         val result = run(printer)
-        assertEquals(result.trace.joinToString("\n"), "unknown_after_print_command", result.outcome)
+        assertEquals("rejected_before_page", result.outcome)
+        assertEquals("CAPT_RESERVE_REJECTED", result.failureCode)
+        assertEquals(0L, result.sentPrintDataBytes)
         assertEquals("A0 A2 08 00 8C 00 00 00", result.lastStatusFrameHex)
         assertEquals(1, printer.commands.count { it == P.RESERVE_UNIT })
         assertEquals(P.RESERVE_UNIT, printer.commands.last())
@@ -226,7 +231,9 @@ class PdfBatchEngineTest {
     @Test fun capturedReserve87AlsoStopsWithoutBorrowingAJobOrSendingPowerConfiguration() {
         val printer = Printer().apply { refuseReserve = true; reserveErrorByte = 0x87 }
         val result = run(printer)
-        assertEquals("unknown_after_print_command", result.outcome)
+        assertEquals("rejected_before_page", result.outcome)
+        assertEquals("CAPT_RESERVE_REJECTED", result.failureCode)
+        assertEquals(0L, result.sentPrintDataBytes)
         assertEquals("A0 A2 08 00 87 00 00 00", result.lastStatusFrameHex)
         assertEquals(1, printer.commands.count { it == P.RESERVE_UNIT })
         assertEquals(P.RESERVE_UNIT, printer.commands.last())
@@ -243,8 +250,9 @@ class PdfBatchEngineTest {
         assertEquals(1, printer.descriptors)
         assertEquals(listOf(1), printer.starts)
         assertEquals(listOf(1, 4), printer.flags)
-        assertEquals(listOf(P.SET_LED_STATUS, P.SET_JOB_INFO2, P.RELEASE_UNIT, P.GET_EXTENDED_STATUS),
-            printer.commands.takeLast(4))
+        assertEquals(listOf(P.GET_EXTENDED_STATUS, P.SET_LED_STATUS, P.GET_EXTENDED_STATUS,
+            P.SET_JOB_INFO2, P.GET_EXTENDED_STATUS, P.RELEASE_UNIT, P.GET_EXTENDED_STATUS),
+            printer.commands.takeLast(7))
         assertEquals(true, result.protocolDiagnostics["abortAcknowledged"])
         assertEquals(true, result.protocolDiagnostics["releaseAcknowledged"])
         assertTrue(printer.closed)
@@ -308,10 +316,10 @@ class PdfBatchEngineTest {
         assertTrue(result.trace.any { it.contains("PAPER_DELIVERY_UNSETTLED") })
         assertTrue(printer.closed)
     }
-    @Test fun knownPaperBoundaryWithAbortAckAndLostReleaseKeepsManualContinuationOnly() {
+    @Test fun lostReleaseInvalidatesDirectPaperContinuation() {
         val printer = Printer().apply { rejectedPaperOnPage = 4; failReleaseRead = true }
         val result = run(printer, pages = 151)
-        assertEquals("waiting_for_paper", result.outcome)
+        assertEquals("unknown_after_print_command", result.outcome)
         assertEquals("PRINTER_CLEAR_REQUIRED", result.failureCode)
         assertEquals(3, result.printerConfirmedPages)
         assertEquals(listOf(1, 2, 3), printer.starts)
@@ -495,5 +503,151 @@ class PdfBatchEngineTest {
         assertEquals(6, DocumentContinuation.totalConfirmed(1, second.printerConfirmedPages, 6))
         assertThrows(IllegalArgumentException::class.java) { DocumentContinuation.remaining(plan, 6) }
         assertThrows(IllegalArgumentException::class.java) { DocumentContinuation.totalConfirmed(1, 6, 6) }
+    }
+
+    @Test fun negativeReserveLostReplyAndShortWriteHaveDistinctOutcomes() {
+        val missing = Printer().apply { disconnectOnCommand = P.RESERVE_UNIT }
+        val lost = run(missing)
+        assertEquals("unknown_after_print_command", lost.outcome)
+        assertEquals("CAPT_TRANSPORT_INVALID", lost.failureCode)
+        assertEquals(0, missing.descriptors)
+        assertEquals(P.RESERVE_UNIT, missing.commands.last())
+
+        val offsets = mutableListOf<Int>()
+        val writer = BulkIo(object : BulkChannel {
+            override fun write(data: ByteArray, offset: Int, length: Int, timeoutMillis: Int): Int {
+                offsets += offset
+                return if (offset == 0) 2 else -1
+            }
+            override fun read(data: ByteArray, offset: Int, length: Int, timeoutMillis: Int): Int =
+                error("No reply after interrupted write")
+        })
+        val partial = Printer().apply {
+            onQuery = { command ->
+                if (command == P.RESERVE_UNIT) writer.writeExactly(CaptFrame.encode(command, P.reserveRequest()), 1000)
+            }
+        }
+        val stopped = run(partial)
+        assertEquals("unknown_after_print_command", stopped.outcome)
+        assertEquals("CAPT_WRITE_UNCERTAIN", stopped.failureCode)
+        val frame = stopped.protocolDiagnostics["incompleteWrite"] as Map<*, *>
+        assertEquals("RESERVING_ONE_JOB", frame["phase"])
+        assertEquals(P.RESERVE_UNIT, frame["command"])
+        assertEquals(2, frame["acceptedBytes"])
+        assertEquals(10, frame["uncertainBytes"])
+        assertEquals(false, frame["frameBoundaryKnown"])
+        assertEquals(listOf(0, 2), offsets)
+        assertEquals(P.RESERVE_UNIT, partial.commands.last())
+        assertEquals(0, partial.descriptors)
+    }
+
+    @Test fun busyIsAllowedButBasicErrorBlocksStartOrCheckpointEvenWithExactCounters() {
+        for (errorAfterStart in listOf(false, true)) {
+            val printer = Printer().apply {
+                statusOverride = { frame ->
+                    if (descriptors > 0) {
+                        frame[4] = if (!errorAfterStart || starts.isNotEmpty()) 0x81.toByte() else 0x09
+                    }
+                }
+            }
+            val result = run(printer, pages = 1)
+            assertEquals("PRINTER_STATUS", result.failureCode)
+            assertEquals("unknown_after_print_command", result.outcome)
+            assertEquals(if (errorAfterStart) listOf(1) else emptyList<Int>(), printer.starts)
+            assertNull(result.printerConfirmedPages)
+            assertEquals(P.GET_EXTENDED_STATUS, printer.commands.last())
+        }
+        val busy = Printer().apply { statusOverride = { if (descriptors > 0) it[4] = 9 } }
+        assertEquals("printer_counter_confirmed", run(busy, pages = 1).outcome)
+    }
+
+    @Test fun permanentlyPendingInputDuringPrintingCannotAdvanceTheJob() {
+        val printer = Printer().apply {
+            stuckInput = true
+            onExtended = { if (descriptors > 0) inputPending = true }
+        }
+        val result = run(printer)
+        assertEquals("CAPT_INPUT_STATUS_TIMEOUT", result.failureCode)
+        assertTrue(printer.commands.count { it == P.GET_INPUT_STATUS } in 1..20)
+        assertTrue(printer.starts.isEmpty())
+        assertNull(result.printerConfirmedPages)
+    }
+
+    @Test fun userCancellationWaitsForFreshIdleDeliveryBeforeAbortAndReleaseOrStopsOnDeadline() {
+        for (timeout in listOf(false, true)) {
+            var stop = false
+            var deliveryPolls = 0
+            val printer = Printer().apply {
+                onQuery = { command ->
+                    if (command == P.START_PRINT) stop = true
+                    if (stop && command != P.GET_EXTENDED_STATUS && command != P.START_PRINT)
+                        check(!timeout && deliveryPolls >= 4) { "Control command during delivery" }
+                }
+                statusOverride = { if (stop && (++deliveryPolls <= 3 || timeout)) it[12] = 4 }
+            }
+            val result = run(printer, cancelled = { stop })
+            assertEquals(1, printer.commands.count { it == P.RESERVE_UNIT })
+            assertEquals(listOf(1), printer.starts)
+            if (timeout) {
+                assertEquals("unknown_after_print_command", result.outcome)
+                assertFalse(printer.flags.contains(P.ABORT_FLAG))
+                assertFalse(printer.commands.contains(P.RELEASE_UNIT))
+                assertTrue(deliveryPolls in 4..126)
+            } else {
+                assertEquals("cancelled", result.outcome)
+                assertTrue(printer.flags.contains(P.ABORT_FLAG))
+                assertTrue(printer.commands.contains(P.RELEASE_UNIT))
+            }
+        }
+    }
+
+    @Test fun lateCounterProgressOrResetInvalidatesAnApparentlyRejectedSheet() {
+        for (change in listOf(2, 0)) {
+            val printer = Printer().apply {
+                rejectedPaperOnPage = 2
+                statusOverride = { frame ->
+                    if (commands.contains(P.RELEASE_UNIT)) {
+                        for (offset in listOf(18, 20, 22, 24, 38)) frame[offset] = change.toByte()
+                    }
+                }
+            }
+            val result = run(printer)
+            assertEquals("unknown_after_print_command", result.outcome)
+            assertEquals("PAPER_BOUNDARY_UNKNOWN", result.failureCode)
+            assertEquals(1, result.printerConfirmedPages)
+            assertEquals(listOf(1), printer.starts)
+            assertEquals(true, result.protocolDiagnostics["releaseAcknowledged"])
+        }
+    }
+
+    @Test fun acceptingAndRejectingCommandsDoesNotDependOnEventRetention() {
+        for (reject in listOf(null, P.START_PRINT, P.RELEASE_UNIT, P.RESERVE_UNIT)) {
+            for (record in listOf(false, true)) {
+                val printer = Printer().apply {
+                    if (reject == P.RESERVE_UNIT) refuseReserve = true else rejectAck = reject
+                }
+                var clock = 0L
+                val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet), { false }, openSession = { printer },
+                    now = { clock }, pause = { clock += it },
+                    protocol = CaptProtocolTrace(recordEvents = record, now = { clock }))
+                assertEquals(when (reject) {
+                    null -> "printer_counter_confirmed"
+                    P.RESERVE_UNIT -> "rejected_before_page"
+                    else -> "unknown_after_print_command"
+                }, result.outcome)
+                assertEquals(reject == null || reject == P.RELEASE_UNIT, result.protocolDiagnostics["endAcknowledged"])
+                assertEquals(reject == null, result.protocolDiagnostics["releaseAcknowledged"])
+                if (!record) assertTrue((result.protocolDiagnostics["events"] as List<*>).isEmpty())
+            }
+        }
+    }
+
+    @Test fun failedReservationMarkerPreventsTheFirstMutatingCommand() {
+        val printer = Printer()
+        val result = CaptDocumentPrintEngine.runPrepared(listOf(sheet), { false }, openSession = { printer },
+            now = { 0L }, pause = {}, beforeReserve = { throw IOException("Storage unavailable") })
+        assertEquals("failed_before_print_commands", result.outcome)
+        assertEquals("QUEUE_PERSIST_FAILED", result.failureCode)
+        assertEquals(listOf(P.GET_PRINTER_INFO, P.GET_EXTENDED_STATUS), printer.commands)
     }
 }

@@ -1,10 +1,12 @@
 package com.cryonum.captusbprint
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
@@ -47,6 +49,13 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     private val canvas = FrameLayout(context)
     private var displayed: Bitmap? = null
     private var expanded = false
+    private var detailDialog: AlertDialog? = null
+    var onDetail: ((Pair<Float, Float>) -> Unit)? = null
+    private val detailHint = TextView(context).apply {
+        setText(R.string.detail_tap)
+        setTextColor(muted)
+        gravity = Gravity.CENTER
+    }
     private val expand = Button(context).apply {
         setText(R.string.ui_preview_expand)
         CaptUi.button(this, flat = true)
@@ -72,6 +81,20 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
             }
         }
         image.elevation = dp(3).toFloat()
+        var focus = 0.5f to 0.5f
+        image.setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                focus = (event.x / view.width.coerceAtLeast(1)).coerceIn(0f, 1f) to
+                    (event.y / view.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+            }
+            false
+        }
+        image.setOnClickListener {
+            if (displayed != null && isShown && image.isEnabled) {
+                onDetail?.invoke(focus)
+                focus = 0.5f to 0.5f
+            }
+        }
         canvas.addView(image, FrameLayout.LayoutParams(-1, dp(220), Gravity.CENTER))
         canvas.addView(spinner, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
         canvas.addView(state, FrameLayout.LayoutParams(-1, -2,
@@ -98,6 +121,7 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         navigation.addView(previous, LayoutParams(dp(48), -2))
         navigation.addView(page, LayoutParams(0, -2, 1f))
         navigation.addView(next, LayoutParams(dp(48), -2))
+        addView(detailHint)
         addView(navigation)
         addView(expand, LayoutParams(-1, -2))
         setLoading()
@@ -106,6 +130,8 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
     fun showDocument() { visibility = View.VISIBLE }
 
     fun setLoading() {
+        dismissDetail()
+        detailHint.visibility = View.GONE
         expand.visibility = View.GONE
         spinner.visibility = View.VISIBLE
         state.setText(R.string.preview_loading)
@@ -117,6 +143,8 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
 
     fun showBitmap(bitmap: Bitmap, position: Int, total: Int, sheetLabel: String? = null) {
         displayed = bitmap
+        detailHint.visibility = if (onDetail == null) View.GONE else View.VISIBLE
+        image.isEnabled = onDetail != null
         resizePreview()
         expand.visibility = View.VISIBLE
         image.setImageBitmap(bitmap)
@@ -160,7 +188,49 @@ internal class DocumentPreviewPanel(context: Context) : LinearLayout(context) {
         next.isEnabled = false
     }
 
+    /** Re-render the selected crop on the owning worker. Retain no full-page raster. */
+    fun beginDetail() {
+        image.isEnabled = false
+        detailHint.setText(R.string.preview_loading)
+    }
+
+    fun finishDetail(detail: Bitmap?) {
+        image.isEnabled = true
+        if (detail == null) {
+            detailHint.setText(R.string.detail_failed)
+            return
+        }
+        detailHint.setText(R.string.detail_tap)
+        if (!isShown || !isAttachedToWindow) {
+            detail.recycle()
+            return
+        }
+        detail.density = Bitmap.DENSITY_NONE
+        val crop = ImageView(context).apply {
+            scaleType = ImageView.ScaleType.CENTER
+            setImageBitmap(detail)
+            setBackgroundColor(Color.WHITE)
+            minimumHeight = detail.height
+        }
+        detailDialog = AlertDialog.Builder(context)
+            .setTitle(R.string.detail_title)
+            .setView(crop)
+            .setPositiveButton(android.R.string.ok, null)
+            .setOnDismissListener {
+                crop.setImageDrawable(null)
+                detail.recycle()
+            }.show()
+    }
+
+    private fun dismissDetail() {
+        detailDialog?.dismiss()
+        detailDialog = null
+        detailHint.setText(R.string.detail_tap)
+    }
+
     fun clearImage() {
+        dismissDetail()
+        detailHint.visibility = View.GONE
         displayed = null
         expand.visibility = View.GONE
         image.setImageDrawable(null)

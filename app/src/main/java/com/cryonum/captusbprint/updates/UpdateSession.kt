@@ -15,7 +15,6 @@ internal class UpdateSession(application: Application) : AndroidViewModel(applic
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val app = application.applicationContext
     private val source = SiteUpdateSource()
-    private val downloader = SystemUpdateDownloader(app)
     private val prefs = app.getSharedPreferences("app_update_check", Context.MODE_PRIVATE)
     val controller = UpdateController(scope, source, object : UpdatePreferences {
         override var lastAutomaticAttempt: Long
@@ -25,7 +24,9 @@ internal class UpdateSession(application: Application) : AndroidViewModel(applic
             get() = prefs.getInt("deferred_code", 0)
             set(value) { prefs.edit().putInt("deferred_code", value).apply() }
     }, BuildConfig.PUBLIC_UPDATE_CHECKS && app.packageName == UpdateUrls.APPLICATION_ID,
-        BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT, downloader = downloader)
+        BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT,
+        hasPending = { SystemUpdateDownloader.hasPending(app) },
+        downloaderFactory = { SystemUpdateDownloader(app) })
 
     override fun onCleared() {
         controller.close()

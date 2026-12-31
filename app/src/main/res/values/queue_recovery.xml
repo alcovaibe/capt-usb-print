@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="verify_printer">Проверить готовность</string>
+    <string name="verify_printer_detail">Сначала прочитаем статус. Если принтер свободен, проверим резервирование и освобождение без печати и очистки. Прежние задания останутся на паузе.</string>
+    <string name="verify_printer_ok">Проверка принтера пройдена. Бумага готова по данным устройства.</string>
+    <string name="verify_printer_unknown">Готовность не подтверждена. Проверьте лоток и состояние принтера.</string>
+    <string name="clear_rejected">Принтер отклонил очистку. Проверьте принтер. Очередь на паузе.</string>
+    <string name="reserve_rejected">Принтер отказал до передачи следующей стороны. Проверьте принтер и бумагу.</string>
+    <string name="write_uncertain">Передача USB оборвалась. Часть команды могла дойти до принтера. Проверьте устройство перед продолжением.</string>
+    <string name="report_warning">Не все данные диагностики удалось сохранить. Сверьте результат в очереди.</string>
+    <string name="writer_timeout">Подготовка следующей партии не завершилась вовремя. Сверьте выданные листы.</string>
+    <string name="writer_busy">Ожидаем остановки подготовки. Файлы задания сохраняются, очередь на паузе.</string>
+    <string name="history_full">История заполнена. Проверьте незавершённые задания и удалите ненужные записи вручную.</string>
+    <string name="side_label">Сторона %1$d из %2$d</string>
+    <string name="side_pdf">%1$s · PDF %2$s · копия %3$d</string>
+    <string name="side_back">Положите первым лист со страницей PDF %1$d. На его обороте будет страница %2$d. Проверьте порядок и ориентацию оставшихся листов.</string>
+    <string name="stack_ready">Я проверил порядок и ориентацию стопки для печати оборотов</string>
+    <string name="one_job_only">Будет продолжено только это задание. Остальные останутся на паузе.</string>
+    <string name="reserve_retry">Повторить с первой неотправленной стороны</string>
+    <string name="reserve_retry_detail">Растр этой стороны не отправлялся. Перед новой попыткой приложение проверит принтер.</string>
+    <string name="source_missing">Сохранённый PDF недоступен. Выберите исходный файл заново и проверьте диапазон.</string>
+</resources>

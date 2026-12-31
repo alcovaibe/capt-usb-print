@@ -1,3 +1,5 @@
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
 }
@@ -34,15 +36,12 @@ android {
             if (!splitApks) abiFilters += officeAbis
         }
         targetSdk = 36
-        // The GitHub Actions run number is monotonically increasing for private CI APKs.
-        // Local debug builds are deliberately not a stable upgrade channel.
-        val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER")
-            .orNull?.toIntOrNull()?.takeIf { it > 0 }
-        val signedVersionCode = providers.environmentVariable("APP_VERSION_CODE")
-            .orNull?.toIntOrNull()
-        // Keep CI debug APKs installable over previously tested builds (a2.22 used 1022).
-        // The signed-release job supplies the same 1000 + run-number value explicitly.
-        versionCode = signedVersionCode ?: ciRunNumber?.let { 1000 + it } ?: 1
+        // A release build number is versionCode - 1000, independent of PR/CI runs.
+        val configuredCode = rootProject.file("config/release-code.txt").readText().trim().toInt()
+        val signedVersionCode = providers.environmentVariable("APP_VERSION_CODE").orNull?.toInt()
+        versionCode = signedVersionCode ?: configuredCode
+        if (releaseKeystorePath != null) require(requireNotNull(signedVersionCode) >= configuredCode)
+        val ciRunNumber = providers.environmentVariable("GITHUB_RUN_NUMBER").orNull?.toIntOrNull()
         val configuredVersion = rootProject.file("config/release-version.txt").readText().trim()
         require(configuredVersion == "legacy" || Regex("(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})\\.(?:0|[1-9][0-9]{0,8})").matches(configuredVersion)) {
             "Expected legacy or MAJOR.MINOR.PATCH"
@@ -144,4 +143,35 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coroutines.android)
     testImplementation(libs.junit)
+}
+
+// Capture exactly the release classpath that R8 receives. A resolved dependency
+// is a build input, not a claim that every class survives shrinking.
+tasks.register("recordReleaseInputs") {
+    val directory = layout.buildDirectory.dir("release-inputs")
+    val runtime = configurations.named("releaseRuntimeClasspath")
+    doLast {
+        val dir = directory.get().asFile.apply { mkdirs() }
+        val rows = runtime.get().resolvedConfiguration.resolvedArtifacts.map { artifact ->
+            val name = artifact.moduleVersion.id.toString()
+            require(name.matches(Regex("[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+:[A-Za-z0-9._+-]+")))
+            val pom = configurations.detachedConfiguration(dependencies.create("$name@pom"))
+                .apply { isTransitive = false }.singleFile
+            val metadata = "$name.pom".replace(':', '_')
+            pom.copyTo(dir.resolve(metadata), overwrite = true)
+            val digest = MessageDigest.getInstance("SHA-256")
+            artifact.file.inputStream().use { input ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            val hash = digest.digest().joinToString("") { "%02x".format(it) }
+            listOf(name, artifact.file.name, hash, metadata).joinToString("\t")
+        }
+        require(rows.isNotEmpty())
+        dir.resolve("index.tsv").writeText(rows.sorted().joinToString("\n", postfix = "\n"))
+    }
 }

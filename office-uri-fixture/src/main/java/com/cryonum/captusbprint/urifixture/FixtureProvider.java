@@ -26,6 +26,8 @@ public final class FixtureProvider extends ContentProvider {
         // This test control endpoint intentionally grants only to a fixed debug package.
         if ("grant".equals(method)) getContext().grantUriPermission("com.cryonum.captusbprint.debug",
                 Uri.parse(arg), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        else if ("grant-persistable".equals(method)) getContext().grantUriPermission("com.cryonum.captusbprint.debug",
+                Uri.parse(arg), Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         else if ("revoke".equals(method)) getContext().revokeUriPermission(Uri.parse(arg), Intent.FLAG_GRANT_READ_URI_PERMISSION);
         else if ("reset".equals(method)) synchronized (held) {
             for (ParcelFileDescriptor fd : held) try { fd.close(); } catch (Exception ignored) { }
@@ -76,9 +78,13 @@ public final class FixtureProvider extends ContentProvider {
                 try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
                     if ("standard.pdf".equals(name)) {
                         android.graphics.pdf.PdfDocument pdf = new android.graphics.pdf.PdfDocument();
-                        android.graphics.pdf.PdfDocument.Page page = pdf.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(595,842,1).create());
-                        page.getCanvas().drawText("Synthetic PDF",40,60,new android.graphics.Paint());
-                        pdf.finishPage(page); pdf.writeTo(out); pdf.close();
+                        for (int pageNumber = 1; pageNumber <= 6; pageNumber++) {
+                            android.graphics.pdf.PdfDocument.Page page = pdf.startPage(
+                                    new android.graphics.pdf.PdfDocument.PageInfo.Builder(595,842,pageNumber).create());
+                            page.getCanvas().drawText("Synthetic PDF " + pageNumber,40,60,new android.graphics.Paint());
+                            pdf.finishPage(page);
+                        }
+                        pdf.writeTo(out); pdf.close();
                     } else if ("standard.png".equals(name) || "standard.jpg".equals(name)) {
                         android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(160,120,android.graphics.Bitmap.Config.ARGB_8888);
                         image.eraseColor(android.graphics.Color.BLUE);

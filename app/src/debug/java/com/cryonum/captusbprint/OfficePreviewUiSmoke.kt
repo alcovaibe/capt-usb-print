@@ -92,7 +92,16 @@ class OfficePreviewUiSmoke : Instrumentation() {
             check(copiedPages()==4)
             stage = "all-and-fit-off"
             click("office-all"); click("office-fit")
+            check(ui {
+                val root = current().findViewById<View>(android.R.id.content)
+                val range = root.findViewWithTag<EditText>("office-range")
+                !range.isEnabled && range.text.toString() == "2-3"
+            })
             await { snapshot().ready && snapshot().pages==10 }
+            check(snapshot().page == 1 && ui {
+                current().findViewById<View>(android.R.id.content)
+                    .findViewWithTag<EditText>("office-range").text.toString() == "2-3"
+            })
             check(snapshot().sheets==listOf(0,1,2) && !snapshot().fit && !checkBox("office-reviewed"))
             check(copiedPages()==4) // The queue still owns the reviewed earlier PDF snapshot.
             PrintQueueRuntime.cancel(requireNotNull(held)); held=null
@@ -112,6 +121,10 @@ class OfficePreviewUiSmoke : Instrumentation() {
             await { current()!==previous && snapshot().ready && snapshot().pages==4 }
             activity=current()
             check(snapshot().sheets==listOf(2) && snapshot().fit && !checkBox("office-reviewed"))
+            check(snapshot().page == 1 && ui {
+                current().findViewById<View>(android.R.id.content)
+                    .findViewWithTag<EditText>("office-range").text.toString() == "2-3"
+            })
             stage = "close-while-preparing"
             click("office-fit"); ui { current().finish() }
             await { files("office-ui")==sources && files("office-work")==work }

@@ -79,6 +79,8 @@ internal object SupportReportExport {
             "CANCELLED" -> R.string.support_report_cancelled
             "WAITING_FOR_PAPER", "WAITING_PAPER" -> R.string.support_report_paper
             else -> when {
+                current.optString("outcomeError") == "CAPT_RESERVE_REJECTED" -> R.string.reserve_rejected
+                current.optString("outcomeError") == "CAPT_WRITE_UNCERTAIN" -> R.string.write_uncertain
                 current.optString("outcomeError") == "QUEUE_PAUSED" -> R.string.support_report_paused
                 !current.isNull("outcomeError") || current.optString("outcomeStage") == "ERROR" ->
                     R.string.support_report_error

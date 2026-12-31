@@ -53,13 +53,33 @@ class FeedTests(unittest.TestCase):
                     "Publish verified signed APK only after both emulator checks succeed"]
         self.assertEqual(sorted(expected, key=steps.index), expected)
         with patch.object(feed, "api", return_value=self.signed_jobs()):
-            self.assertTrue(feed.signed_job_succeeded(self.trusted_run()))
+            self.assertTrue(feed.signed_job_succeeded(self.trusted_run(), 150))
         for required in expected:
             for status in ("skipped", "failure"):
                 evidence = self.signed_jobs()
                 evidence["jobs"][0]["steps"][steps.index(required)]["conclusion"] = status
                 with self.subTest(required=required, status=status), patch.object(feed, "api", return_value=evidence):
-                    self.assertFalse(feed.signed_job_succeeded(self.trusted_run()))
+                    self.assertFalse(feed.signed_job_succeeded(self.trusted_run(), 150))
+
+    def test_split_permissions_require_both_jobs_in_one_attempt_and_exact_build(self):
+        workflow = (feed.ROOT / ".github/workflows/android.yml").read_text()
+        signing, publishing = workflow.split("\n  publish:\n")
+        self.assertIn("name: Publish verified build ${{ needs.signed-release.outputs.build }}", publishing)
+        self.assertNotIn("contents: write", signing)
+        self.assertNotIn("ANDROID_SIGNING", publishing)
+        jobs = self.signed_jobs()["jobs"]
+        step = next(s for s in jobs[0]["steps"] if s["name"] == feed.PUBLICATION)
+        jobs[0]["steps"].remove(step)
+        publication = dict(jobs[0], name="Publish verified build 389", steps=[step])
+        run = self.trusted_run(412)
+        self.assertTrue(feed.trusted_release_run(run, "a" * 40, 389))
+        with patch.object(feed, "api", return_value={"jobs": jobs + [publication]}):
+            self.assertTrue(feed.signed_job_succeeded(run, 389))
+            self.assertFalse(feed.signed_job_succeeded(run, 390))
+        for bad in (jobs, [publication], jobs + [dict(publication, conclusion="skipped")],
+                    jobs + [dict(publication, run_id=456)], jobs + [dict(publication, steps=[])]):
+            with patch.object(feed, "api", return_value={"jobs": bad}):
+                self.assertFalse(feed.signed_job_succeeded(run, 389))
 
     def signed_jobs(self, **overrides):
         job = {"name": feed.SIGNED_JOB, "run_id": 123, "status": "completed",

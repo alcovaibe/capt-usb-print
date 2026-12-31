@@ -162,4 +162,41 @@ class UpdateControllerTest {
             controller.close()
         }
     }
+
+    @Test fun missingSystemResourcesOnlyAffectUpdatesAndAreRetried() = runBlocking {
+        for (cause in listOf(UpdateStatus.NO_MANAGER, UpdateStatus.NO_STORAGE)) {
+            for (record in listOf(false, true)) {
+                var attempts = 0
+                var restored = false
+                val controller = UpdateController(this, UpdateSource { snapshot() }, Preferences(), true, 99, 37,
+                    { 100000000L }, { 100000000L }, hasPending = { record }, downloaderFactory = {
+                        attempts++
+                        downloadResource<Any>(cause) { if (restored) Any() else null }
+                        object : UpdateDownloader {
+                            override suspend fun download(release: UpdateManifest.Release, progress: (Long, Long?) -> Unit) =
+                                java.io.File("verified-fixture")
+                            override suspend fun verify(file: java.io.File, release: UpdateManifest.Release) = Unit
+                        }
+                    })
+                assertEquals(0, attempts)
+                controller.enterMain()
+                assertEquals(if (record) 1 else 0, attempts)
+                assertEquals(UpdateStatus.AVAILABLE, controller.state.value.status)
+                controller.download()
+                assertEquals(cause, controller.state.value.status)
+                assertNull(controller.verifiedApk())
+                restored = true
+                controller.download()
+                assertEquals(UpdateStatus.READY, controller.state.value.status)
+                controller.close()
+            }
+        }
+    }
+
+    @Test fun revokedDirectoryAccessIsLocalized() {
+        val error = assertThrows(MissingDownloadResource::class.java) {
+            downloadResource<Any>(UpdateStatus.NO_STORAGE) { throw SecurityException() }
+        }
+        assertEquals(UpdateStatus.NO_STORAGE, error.status)
+    }
 }

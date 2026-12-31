@@ -10,6 +10,7 @@ import com.cryonum.captusbprint.SupportReportJson
 import com.cryonum.captusbprint.printservice.SystemPrintDiagnostics
 import com.cryonum.captusbprint.usb.CaptPrinterMaintenance
 import com.cryonum.captusbprint.usb.CaptPrinterStateStore
+import com.cryonum.captusbprint.usb.UsbAttachmentEpoch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -78,6 +79,37 @@ internal object QueueReportBundle {
         return current
     }
 
+    /** Legacy maintenance has its build only in the protocol context. Never infer a
+     * connection from model, timestamps, USB paths or matching firmware alone. */
+    internal fun describe(item: JSONObject, now: Long, incident: Long?, attachment: String,
+                          revision: String = BuildConfig.SOURCE_REVISION,
+                          version: String = BuildConfig.VERSION_NAME): JSONObject {
+        val trace = item.optJSONObject("protocolDiagnostics")
+            ?: item.optJSONObject("result")?.optJSONObject("protocolDiagnostics")
+        val context = trace?.optJSONObject("context")
+        fun value(key: String) = listOfNotNull(item, context).firstNotNullOfOrNull {
+            it.optString(key, "").takeIf { text -> text.isNotBlank() && text != "null" }
+        }
+        val at = item.optLong("generatedAtMillis", item.optLong("startedAtMillis", -1L))
+        val stamp = OperationHistory(at, value("sourceRevision").orEmpty(), value("appVersion").orEmpty(),
+            value("usbSession"))
+        val reasons = stamp.relation(now, incident, revision, version, attachment)
+        return JSONObject().apply {
+            put("atMillis", at.takeIf { it > 0 } ?: JSONObject.NULL)
+            put("appVersion", value("appVersion") ?: JSONObject.NULL)
+            put("sourceRevision", value("sourceRevision") ?: JSONObject.NULL)
+            put("usbSession", stamp.attachment ?: JSONObject.NULL)
+            put("attemptId", value("attemptId") ?: trace?.opt("sessionId") ?: JSONObject.NULL)
+            put("jobId", item.opt("jobId") ?: JSONObject.NULL)
+            put("stage", value("action") ?: value("phase") ?: value("outcomeStage") ?: value("stage") ?: JSONObject.NULL)
+            put("failureClass", value("failureClass") ?: value("outcomeError") ?: JSONObject.NULL)
+            put("cleared", item.opt("cleared") ?: JSONObject.NULL)
+            put("paperReady", item.opt("paperReady") ?: JSONObject.NULL)
+            put("relation", JSONArray(reasons))
+            put("reportRole", if (reasons.isEmpty()) "CURRENT" else "ARCHIVE")
+        }
+    }
+
     fun capture(context: Context): Export {
         val journal = PrintAttempts.snapshot(context)
         val generatedAt = System.currentTimeMillis()
@@ -85,6 +117,7 @@ internal object QueueReportBundle {
             Triple(PrintQueueRuntime.snapshot().asReversed(), PrintQueueRuntime.isPaused(),
                 PrintQueueRuntime.maintenanceState())
         }
+        val attachment = UsbAttachmentEpoch.session()
         val attempts = journal.getJSONArray("attempts")
         val current = currentEntry(attempts, records, paused)
         val currentIds = mutableSetOf<Long>()
@@ -112,6 +145,13 @@ internal object QueueReportBundle {
         else if (!current.isNull("jobId") && current.isNull("queueRecord")) {
             omit("currentQueueRecord", "NOT_AVAILABLE", current.getLong("jobId"))
         }
+        val overview = JSONObject().put("usbSession", attachment)
+            .put("queuePaused", paused).put("maintenanceState", maintenance)
+            .put("reportWarning", PrintQueueRuntime.hasReportWarning())
+            .put("inspectionRequired", JSONArray(records.filter { it.phase == QueuePhase.OUTCOME_UNKNOWN &&
+                !it.outcomeReviewed }.map { it.id }))
+        overview.put("request", current?.let { describe(it, generatedAt, null, attachment) } ?: JSONObject.NULL)
+        var lastPrintTime: Long? = null
         fun report(source: File, kind: String, id: Long? = null, limit: Int = MAX_PART_BYTES,
                    ordinal: Int? = null): String? {
             fun omitted(reason: String) = omit(kind, reason, id, ordinal)
@@ -127,7 +167,19 @@ internal object QueueReportBundle {
                             item.optLong("generatedAtMillis", -1L) >= current.getLong("startedAtMillis"))
                     val sameBuild = item.optString("sourceRevision") == BuildConfig.SOURCE_REVISION &&
                         item.optString("appVersion") == BuildConfig.VERSION_NAME
-                    item.put("reportRole", if (linked && sameBuild) "CURRENT" else "ARCHIVE")
+                    val details = describe(item, generatedAt, null, attachment)
+                    val role = if (linked && sameBuild) details.getString("reportRole") else "ARCHIVE"
+                    item.put("reportRole", role)
+                    item.put("relation", details.getJSONArray("relation"))
+                    if (kind == "latestPdfPrint") {
+                        lastPrintTime = item.optLong("generatedAtMillis").takeIf { it in 1..generatedAt }
+                        overview.put("print", details.put("reportRole", role))
+                    }
+                } else if (kind == "printerMaintenance") {
+                    val details = describe(item, generatedAt, lastPrintTime, attachment)
+                    item.put("reportRole", details.getString("reportRole"))
+                    item.put("relation", details.getJSONArray("relation"))
+                    overview.put("maintenance", details)
                 }
                 val json = item.toString()
                 val size = json.toByteArray(Charsets.UTF_8).size
@@ -141,6 +193,8 @@ internal object QueueReportBundle {
             destination.bufferedWriter(Charsets.UTF_8).use { writer ->
                 val summaries = JSONArray()
                 records.forEach { summaries.put(summary(it)) }
+                val latest = report(FirstPdfPrintAttempt.reportFile(context), "latestPdfPrint")
+                val service = report(CaptPrinterMaintenance.file(context), "printerMaintenance")
                 val header = JSONObject().put("schemaVersion", 2).put("reportType", "application_diagnostics")
                     .put("reportId", UUID.randomUUID().toString())
                     .put("appVersion", BuildConfig.VERSION_NAME).put("versionCode", BuildConfig.VERSION_CODE)
@@ -148,6 +202,7 @@ internal object QueueReportBundle {
                     .put("apiLevel", Build.VERSION.SDK_INT).put("phoneModel", Build.MODEL)
                     .put("generatedAtMillis", generatedAt).put("automaticRetry", false)
                     .put("documentDataIncluded", false).put("snapshotOnly", true)
+                    .put("operationSummary", overview)
                     .put("currentAttempt", current ?: JSONObject.NULL)
                     .put("queuePaused", paused).put("maintenanceState", maintenance)
                     .put("queue", summaries).toString()
@@ -157,12 +212,11 @@ internal object QueueReportBundle {
                 }
                 field("attemptJournal", journal.toString())
                 field("systemPrint", report(SystemPrintDiagnostics.file(context), "systemPrint"))
-                val latest = report(FirstPdfPrintAttempt.reportFile(context), "latestPdfPrint")
                 field("latestPdfPrint", latest)
                 val latestId = latest?.let { JSONObject(it).optLong("jobId", -1L) }
                 field("latestPdfPrintMatchesCurrentQueue", (latestId != null && records.any { it.id == latestId }).toString())
                 field("usbDiagnostics", report(File(context.filesDir, "capt-diagnostic-latest.json"), "usbDiagnostics"))
-                field("printerMaintenance", report(CaptPrinterMaintenance.file(context), "printerMaintenance"))
+                field("printerMaintenance", service)
                 field("printerReservation", report(CaptPrinterStateStore.file(context), "printerReservation"))
                 fun parts(name: String, files: List<File>, limit: Int) {
                     writer.write(",\"$name\":[")
@@ -193,7 +247,7 @@ internal object QueueReportBundle {
                 }
                 writer.write("]")
                 val changed = records != PrintQueueRuntime.snapshot().asReversed() ||
-                    paused != PrintQueueRuntime.isPaused() || maintenance != PrintQueueRuntime.maintenanceState()
+                    attachment != UsbAttachmentEpoch.session() || paused != PrintQueueRuntime.isPaused() || maintenance != PrintQueueRuntime.maintenanceState()
                 field("queueChangedDuringExport", changed.toString())
                 field("omittedReports", omissions.toString())
                 writer.write("}\n")
