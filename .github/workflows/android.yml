@@ -56,6 +56,8 @@ jobs:
           python3 -m unittest discover -s tools -p test_office_packaging.py
           python3 tools/check-update-ui-runner.py
           python3 -m unittest discover -s tools -p test_emulator_ci.py
+          python3 -m unittest discover -s tools -p test_gradle_retry.py
+          python3 -m unittest discover -s tools -p test_print_ui.py
           for script in tools/prepare-emulator.sh tools/free-runner-disk.sh tools/check-emulator-sdk.sh tools/pin-sdk-tools.sh tools/emulator-upgrade-check.sh; do bash -n "$script"; done
           # Reproduce duplicate partition-size entries from a device profile.
           fixture="$(mktemp -d)"
@@ -102,11 +104,11 @@ jobs:
       - name: Build, lint and tests
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon -PsplitApks=false -PofficeIntakeFixture=true :app:assembleDebug :app:lintDebug :app:testDebugUnitTest :office-uri-fixture:assembleDebug :office-uri-fixture:lintDebug
-          ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
+          bash tools/gradle-with-retry.sh ./gradlew --no-daemon -PsplitApks=false -PofficeIntakeFixture=true :app:assembleDebug :app:lintDebug :app:testDebugUnitTest :office-uri-fixture:assembleDebug :office-uri-fixture:lintDebug
+          bash tools/gradle-with-retry.sh ./gradlew --no-daemon :app:assembleRelease :app:lintRelease
           # A debuggable APK disables R8 optimization/obfuscation. Use a non-debuggable
           # release with only CI fixtures/debug signing in its own output directory.
-          ./gradlew --no-daemon -Pr8Smoke=true -PofficeAbis=x86_64 :app:assembleRelease
+          bash tools/gradle-with-retry.sh ./gradlew --no-daemon -Pr8Smoke=true -PofficeAbis=x86_64 :app:assembleRelease
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging r8-smoke-build/app/outputs/apk/release/app-release.apk > r8-smoke-badging.txt
           if grep -F application-debuggable r8-smoke-badging.txt; then exit 1; fi
           test -s r8-smoke-build/app/outputs/mapping/release/mapping.txt
@@ -118,7 +120,7 @@ jobs:
           git fetch --depth=1 origin "$BASE_SHA"
           git worktree add --detach upgrade-baseline "$BASE_SHA"
           ln -s "$PWD/office-engine" upgrade-baseline/office-engine
-          APP_VERSION_CODE=1000 bash upgrade-baseline/gradlew -p upgrade-baseline --no-daemon -PsplitApks=false :app:assembleDebug
+          APP_VERSION_CODE=1000 bash tools/gradle-with-retry.sh bash upgrade-baseline/gradlew -p upgrade-baseline --no-daemon -PsplitApks=false :app:assembleDebug
           mkdir -p upgrade-check-input
           cp upgrade-baseline/app/build/outputs/apk/debug/app-debug.apk upgrade-check-input/base-main-debug.apk
       - uses: actions/upload-artifact@v4

@@ -12,7 +12,7 @@ import java.io.File
 internal object SystemPrintDiagnostics {
     fun file(context: Context) = File(context.noBackupFilesDir, "system-print-latest.json")
     @Synchronized fun record(context: Context, event: String, request: SystemPrintRequest? = null,
-                             queueId: Long? = null, error: String? = null) {
+                             queueId: Long? = null, error: String? = null, phase: String? = null) {
         runCatching {
             val atomic = AtomicFile(file(context))
             val previous = runCatching {
@@ -22,6 +22,7 @@ internal object SystemPrintDiagnostics {
             val events = JSONArray()
             for (i in maxOf(0, previous.length() - 23) until previous.length()) events.put(previous.get(i))
             events.put(JSONObject().put("atMillis", System.currentTimeMillis()).put("event", event)
+                .put("phase", phase ?: JSONObject.NULL)
                 .put("queueId", queueId ?: JSONObject.NULL).put("errorCode", error ?: JSONObject.NULL)
                 .put("request", request?.let { JSONObject(it.diagnostic()) } ?: JSONObject.NULL))
             val json = JSONObject().put("schemaVersion", 1).put("appVersion", BuildConfig.VERSION_NAME)

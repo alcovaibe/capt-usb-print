@@ -18,7 +18,8 @@ object MonochromeBands {
 
     fun packArgb(
         pixels: IntArray, width: Int, startY: Int, lines: Int,
-        paperHeight: Int = CaptTestPage.HEIGHT, tonerSaver: Boolean = false, contrastPercent: Int = 100
+        paperHeight: Int = CaptTestPage.HEIGHT, tonerSaver: Boolean = false, contrastPercent: Int = 100,
+        includeNominalForBlankCheck: Boolean = false
     ): ByteArray {
         require(contrastPercent in 50..200)
         require(width in 8..CaptTestPage.WIDTH && width % 8 == 0)
@@ -45,7 +46,9 @@ object MonochromeBands {
                 val contrasted = if (onWhite == 0 || onWhite == 255 || contrastPercent == 100) onWhite
                     else (128 + (onWhite - 128) * contrastPercent / 100).coerceIn(0,255)
                 val tone = if (tonerSaver) contrasted + (255 - contrasted) / 5 else contrasted
-                if (tone < threshold) {
+                // Blank detection alone takes the union of the selected and
+                // unadjusted rasters, using the same sample and Bayer phase.
+                if (tone < threshold || (includeNominalForBlankCheck && onWhite < threshold)) {
                     val index = line * lineBytes + (x ushr 3)
                     output[index] = (output[index].toInt() or
                         (0x80 ushr (x and 7))).toByte()

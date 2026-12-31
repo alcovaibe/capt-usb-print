@@ -30,6 +30,16 @@ internal object CaptPrinterStateStore {
 
     @Synchronized fun requiresClear(context: Context) = maintenance || uncertain || snapshot(context).optBoolean("requiresClear", true)
 
+    /** A live reservation prevents another USB session, not a held queue entry.
+     * Volatile ownership is gone after process death. Never exempt a stale marker. */
+    @Synchronized fun blocksIntake(context: Context): Boolean {
+        if (maintenance) return true
+        val state = snapshot(context)
+        if (!uncertain && !state.optBoolean("requiresClear", true)) return false
+        return state.optString("state") != "RESERVATION_OPEN" ||
+            !CaptUsbOwnership.ownsDocument(state.optString("sessionId"))
+    }
+
     @Synchronized fun record(context: Context, trace: Map<String, Any?>) {
         if (trace["reservedJobId"] == null) return
         if (trace["releaseAcknowledged"] != true) uncertain = true

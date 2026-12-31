@@ -24,12 +24,16 @@ internal object FirstPdfPrintAttempt {
     fun execute(
         context: Context, source: DocumentSession, pageIndex: Int,
         rotation: Int, deviceKey: String, cancelled: () -> Boolean,
+        attemptId: String? = null,
         progress: (String) -> Unit
     ): String {
         // A re-created Activity must not overwrite an active attempt's private
         // marker while another one-page operation is still underway.
         val lease = PdfHardwareAttemptLock.tryAcquire()
-            ?: return "Другая PDF-попытка ещё активна. Новый сеанс не запущен; предыдущий отчёт сохранён."
+            ?: run {
+                attemptId?.let { PrintAttempts.record(context, it, "REJECTED", "USB_BUSY") }
+                return "Другая PDF-попытка ещё активна. Новый сеанс не запущен; предыдущий отчёт сохранён."
+            }
         try {
         val count = source.overview.pageCount
         fun persist(phase: String, result: CaptTestPrintResult? = null, failure: String? = null) {
@@ -39,6 +43,7 @@ internal object FirstPdfPrintAttempt {
                 "appVersion" to BuildConfig.VERSION_NAME,
                 "sourceRevision" to BuildConfig.SOURCE_REVISION,
                 "operation" to "explicit_one_page_portrait_pdf",
+                "attemptId" to attemptId,
                 "phase" to phase,
                 "pageNumber" to pageIndex + 1,
                 "sourcePageCount" to count,
@@ -71,6 +76,14 @@ internal object FirstPdfPrintAttempt {
                 if (stream != null) atomic.failWrite(stream)
                 throw IllegalStateException("Could not persist first-PDF print evidence", error)
             }
+            // The diagnostic journal cannot roll back a committed USB marker.
+            attemptId?.let {
+                val error = when (phase) {
+                    "FAILED_BEFORE_PRINT", "PREPARATION_FAILED", "OUTCOME_UNKNOWN" -> phase
+                    else -> null
+                }
+                runCatching { PrintAttempts.record(context, it, phase, error) }
+            }
         }
         var started = false
         return try {
@@ -100,6 +113,10 @@ internal object FirstPdfPrintAttempt {
                 persist(if (started) "OUTCOME_UNKNOWN" else "PREPARATION_FAILED",
                     failure = error.javaClass.simpleName)
             }.isSuccess
+            if (!reportSaved) attemptId?.let {
+                PrintAttempts.record(context, it, if (started) "OUTCOME_UNKNOWN" else "PREPARATION_FAILED",
+                    "PDF_REPORT_WRITE_FAILED")
+            }
             val reportState = if (reportSaved) "JSON сохранён локально." else
                 "Не удалось сохранить JSON-отчёт; проверь свободное место."
             if (started) "Попытка прервана: исход печати неизвестен. Проверь принтер перед повтором. $reportState"

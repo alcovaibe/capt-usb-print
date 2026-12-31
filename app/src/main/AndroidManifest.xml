@@ -6,9 +6,6 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.usb.host" android:required="true" />
-    <queries>
-        <package android:name="org.telegram.messenger" />
-    </queries>
     <application
         android:name=".CaptApplication"
         android:usesCleartextTraffic="false"
@@ -18,7 +15,7 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.CaptUsbPrint">
-        <activity android:name=".office.OfficeDocumentActivity" android:exported="false"
+        <activity android:name=".office.OfficeDocumentActivity" android:windowSoftInputMode="adjustResize" android:exported="false"
             android:label="@string/office_title" />
         <service android:name=".office.OfficeWorkerService" android:exported="false"
             android:process=":office" android:stopWithTask="true" />
@@ -56,7 +53,7 @@
             android:enabled="true"
             android:exported="false" />
         <activity
-            android:name=".DocumentActivity"
+            android:name=".DocumentActivity" android:windowSoftInputMode="adjustResize"
             android:exported="true"
             android:label="@string/document_title">
             <intent-filter>

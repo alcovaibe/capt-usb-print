@@ -123,7 +123,8 @@ SIGNED_JOB = "Permanent-key signed APK and in-place upgrade"
 REQUIRED_STEPS = {
     "Verify APK signature, stable package, prior release and versionCode",
     "Verify initial install or in-place upgrade on Android 16",
-    "Publish verified signed APK only after emulator success",
+    "Verify initial install or in-place upgrade on Android 17 QPR2",
+    "Publish verified signed APK only after both emulator checks succeed",
 }
 RETRY_DELAYS = (0, 5, 10, 20, 40, 60)
 

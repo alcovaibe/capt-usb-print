@@ -18,7 +18,9 @@ internal class OfficeDocumentActivity : OfficePreviewActivity() {
     override fun openSource() = File(snapshotDirectory, "source.bin").inputStream()
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val accepted = runCatching {
+        // A restored Intent may refer to a dead process's snapshot while the
+        // old worker is still exiting. Do not adopt it before startup admission.
+        val accepted = OfficeWorkerClient.startupReady && runCatching {
             val id = requireNotNull(intent.getStringExtra("office-source"))
             require(UUID.fromString(id).toString() == id)
             kind = OfficeKind.valueOf(requireNotNull(intent.getStringExtra("office-kind")))

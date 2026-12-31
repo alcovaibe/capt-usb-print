@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="queue_enable_new">Разрешить новую печать</string>
+    <string name="queue_paused_empty">Очередь на паузе. Сохранённых заданий на отправку нет.</string>
+    <string name="queue_paused_count">Очередь на паузе. Ожидают отправки: %1$d.</string>
+    <string name="queue_enable_new_confirm">Разрешить печать на подключённом Canon LBP2900? Приложение не повторит прежние задания. Если в службе печати Android есть ожидающие документы, они могут поступить в очередь.</string>
+    <string name="queue_resume_count_confirm">Проверьте принтер и выданные листы. Продолжить ожидающие задания на подключённом Canon LBP2900? Количество заданий: %1$d. Прерванные задания не повторятся.</string>
+    <string name="queue_review_unknown">Проверьте, какие листы действительно вышли по заданиям № %1$s. Продолжая, вы подтверждаете проверку. Счётчики останутся без изменений.</string>
+    <string name="queue_refresh_required">Не удалось продолжить. Проверьте подключение и актуальное состояние очереди.</string>
+    <string name="queue_paper_before_batch">Загрузите бумагу. Данные этой партии ещё не отправлены. При продолжении приложение заново проверит готовность принтера.</string>
+    <string name="queue_test_busy">Идёт тестовая печать. Дождитесь её завершения.</string>
+    <string name="queue_probe_busy">Не завершена проверка USB внутри приложения. Дождитесь её окончания и проверьте очередь.</string>
+</resources>

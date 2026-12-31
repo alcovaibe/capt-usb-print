@@ -31,10 +31,52 @@ internal object DocumentContinuation {
     fun segment(plan: JobSpecification, confirmed: Int, staged: Boolean,
                 batchLimit: Int = PDF_BATCH_SHEETS): List<Int> {
         require(batchLimit in batchChoices)
-        val remaining = remaining(plan, confirmed)
-        val limit = if (staged) batchLimit - confirmed % batchLimit else remaining.size
-        val beforeTurn = plan.paperTurnAt?.takeIf { confirmed < it }?.minus(confirmed) ?: remaining.size
-        return remaining.take(minOf(limit, beforeTurn))
+        val order = plan.outputPageOrder
+        require(confirmed in order.indices)
+        val limit = if (staged) confirmed + batchLimit - confirmed % batchLimit else order.size
+        val turn = plan.paperTurnAt?.takeIf { confirmed < it } ?: order.size
+        // The parent is immutable. Do not copy the full unprinted suffix for each estimate.
+        return order.subList(confirmed, minOf(limit, turn, order.size))
+    }
+
+    /** Fixed global boundaries plus a possible manual turn inside one batch. */
+    fun batchesRemaining(plan: JobSpecification, confirmed: Int, staged: Boolean, limit: Int): Int {
+        val total = plan.outputPageOrder.size
+        require(confirmed in 0..total && limit in batchChoices)
+        if (confirmed == total) return 0
+        val batches = if (staged) (total + limit - 1) / limit - confirmed / limit else 1
+        val turn = plan.paperTurnAt
+        return batches + if (turn != null && turn > confirmed && (!staged || turn % limit != 0)) 1 else 0
+    }
+
+    /** Calculate future distinct-page work once per attempt, including repeated copies.
+     * The current batch alone can have cached rasters (lookahead or a paper pause). */
+    class RasterBudget(private val plan: JobSpecification, private val staged: Boolean,
+                       private val limit: Int, first: Int) {
+        private val remaining = HashMap<Int, Int>()
+        private val firstAt = HashMap<Int, Int>()
+        private val prefix = IntArray(plan.outputPageOrder.size + 1)
+        init {
+            require(first in 0..plan.outputPageOrder.size && limit in batchChoices)
+            plan.outputPageOrder.forEachIndexed { index, page ->
+                firstAt.putIfAbsent(page, index)
+                prefix[index + 1] = firstAt.size
+            }
+            var offset = first
+            var count = 0
+            while (offset < plan.outputPageOrder.size) {
+                val pages = segment(plan, offset, staged, limit)
+                remaining[offset] = count
+                count += pages.distinct().size
+                offset += pages.size
+            }
+            remaining.keys.toList().forEach { remaining[it] = count - remaining.getValue(it) }
+        }
+        fun prepared(base: Int, cached: Set<Int>): Int =
+            prefix[base] + cached.count { firstAt.getValue(it) >= base }
+
+        fun tasks(base: Int, cached: Set<Int>): Int = remaining.getValue(base) -
+            segment(plan, base, staged, limit).distinct().count { it in cached }
     }
 
     /** Source pages prepared at least once, not necessarily still on disk. */

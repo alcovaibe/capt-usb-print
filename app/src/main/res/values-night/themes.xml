@@ -9,6 +9,7 @@
         <item name="android:colorAccent">@color/ui_primary</item>
         <item name="android:textColorPrimary">@color/ui_ink</item>
         <item name="android:textColorSecondary">@color/ui_muted</item>
+        <item name="android:checkboxStyle">@style/CaptCheck</item>
         <item name="android:buttonStyle">@style/CaptButton</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>

@@ -95,20 +95,28 @@ internal class CaptUsbSession private constructor(
                 "pid" to android.os.Process.myPid(),
                 "threadId" to Thread.currentThread().id))
             protocol.event("USB_LEASE_REQUESTED")
-            val ownership = try { CaptUsbOwnership.acquire() } catch (error: Exception) {
+            val ownership = try {
+                when (owner) {
+                    "DOCUMENT_QUEUE" -> CaptUsbOwnership.acquire(documentSession = protocol.snapshot()["sessionId"] as String)
+                    "EXPLICIT_PRINTER_CLEAR", "QUEUE_PREPARATION_PREFLIGHT" -> CaptUsbOwnership.acquire()
+                    else -> com.cryonum.captusbprint.queue.PrintQueueRuntime.acquireAuxiliaryUsb(testPage = true)
+                }
+            } catch (error: Exception) {
                 protocol.event("USB_LEASE_REJECTED", mapOf("type" to error.javaClass.simpleName))
                 throw error
             }
             protocol.event("USB_LEASE_ACQUIRED")
             try {
             val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
-            val device = usb.deviceList.values.singleOrNull { it.deviceName == key }
-                ?: throw IllegalStateException("Canon printer is not connected")
+            val printers = usb.deviceList.values.filter {
+                UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
+            }
+            val device = UsbDeviceProfiles.requireSingle(printers, key) { it.deviceName }
             val profile = UsbDeviceProfiles.identify(device.vendorId, device.productId)
             check(profile?.modelName == "Canon LBP2900" && profile.protocolFamily == "CAPT") {
                 "Unknown printer profile; refusing CAPT job"
             }
-            check(usb.hasPermission(device)) { "USB access was not granted" }
+            check(usb.hasPermission(device)) { "USB_PERMISSION" }
             check(device.interfaceCount in 1..16) { "Unsupported USB interface count" }
             val facts = (0 until device.interfaceCount).map {
                 val iface = device.getInterface(it)

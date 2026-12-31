@@ -43,6 +43,7 @@ class StageCRasterSmoke : Instrumentation() {
                 return
             }
             verifyDiagnosticHistory()
+            SupportReportSmoke.verify(context)
             val directory = File(context.cacheDir, "reports").apply { mkdirs() }
             val png = File(directory, "fixture.png")
             val jpeg = File(directory, "fixture.jpg")
@@ -333,7 +334,7 @@ class StageCRasterSmoke : Instrumentation() {
             val bundle = export()
             val text = bundle.readText()
             val json = JSONObject(text)
-            check(json.getString("reportType") == "queue_bundle")
+            check(json.getString("reportType") == "application_diagnostics" && json.getInt("schemaVersion") == 2)
             check(!json.getBoolean("automaticRetry"))
             check(json.has("systemPrint") && json.has("latestPdfPrint") && json.has("usbDiagnostics"))
             check(json.getJSONArray("jobs").let { array -> (0 until array.length()).any {

@@ -1,6 +1,8 @@
 package com.cryonum.captusbprint.updates
 
+import android.app.Application
 import android.content.Context
+import androidx.lifecycle.AndroidViewModel
 import android.os.Build
 import com.cryonum.captusbprint.BuildConfig
 import kotlinx.coroutines.CoroutineScope
@@ -9,9 +11,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
 /** Retained by MainActivity across rotation; contains only application context. */
-internal class UpdateSession(context: Context) {
+internal class UpdateSession(application: Application) : AndroidViewModel(application) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val app = context.applicationContext
+    private val app = application.applicationContext
     private val source = SiteUpdateSource()
     private val downloader = SystemUpdateDownloader(app)
     private val prefs = app.getSharedPreferences("app_update_check", Context.MODE_PRIVATE)
@@ -25,7 +27,7 @@ internal class UpdateSession(context: Context) {
     }, BuildConfig.PUBLIC_UPDATE_CHECKS && app.packageName == UpdateUrls.APPLICATION_ID,
         BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT, downloader = downloader)
 
-    fun close() {
+    override fun onCleared() {
         controller.close()
         scope.cancel()
         source.close()

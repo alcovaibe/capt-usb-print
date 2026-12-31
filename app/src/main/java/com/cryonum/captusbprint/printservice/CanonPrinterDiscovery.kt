@@ -97,7 +97,7 @@ internal class CanonPrinterDiscovery(private val service: PrintService) : Printe
             lastPublishedReason = reason
             val code = when (reason) {
                 R.string.system_usb_missing -> "PRINTER_DISCONNECTED"
-                R.string.system_usb_multiple -> "MULTIPLE_PRINTERS"
+                R.string.system_usb_multiple -> "PRINTER_MULTIPLE"
                 R.string.system_usb_permission -> "USB_PERMISSION"
                 R.string.queue_clear_required -> "PRINTER_CLEAR_REQUIRED"
                 R.string.queue_clear_busy -> "MAINTENANCE_BUSY"

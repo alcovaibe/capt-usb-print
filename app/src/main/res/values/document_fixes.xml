@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="document_startup_unknown">Android пока не подтвердил завершение предыдущего импорта. Повторите выбор файла через несколько секунд.</string>
+    <string name="document_startup_worker_active">Предыдущая обработка файла ещё завершается. Подождите несколько секунд и выберите файл снова.</string>
+    <string name="document_startup_cleanup_failed">Не удалось удалить временные файлы прошлого запуска. Проверьте свободное место и повторите выбор файла.</string>
+    <string name="document_queue_full">Очередь заполнена. Дождитесь завершения задания или отмените ненужное и повторите отправку.</string>
+    <string name="document_queue_failed">Очередь не приняла документ. Проверьте состояние очереди и повторите отправку.</string>
+    <string name="document_usb_changed">Подключение принтера изменилось. Проверьте устройство и подтвердите печать ещё раз.</string>
+    <string name="document_screen_stopped">Экран печати был закрыт. Отправка отменена. Для печати подтвердите задание заново.</string>
+    <string name="document_batch_stopped">Экран печати был закрыт. Отправка отменена. Выберите файлы заново.</string>
+    <string name="document_preview_sheet">Лист %1$d из %2$d · стр. %3$s</string>
+    <string name="document_preview_source">Смотреть исходные страницы по отдельности</string>
+    <string name="document_preview_sheet_previous">Предыдущий лист</string>
+    <string name="document_preview_sheet_next">Следующий лист</string>
+    <string name="office_first_selected">Проверить первую выбранную страницу (%1$d)</string>
+    <string name="office_print_review_hint">Перед печатью проверьте страницу %1$d и поставьте отметку о проверке.</string>
+    <string name="office_render_failed">Не удалось показать страницу %1$d. Повторите предпросмотр.</string>
+    <string name="office_render_retry">Показать страницу ещё раз</string>
+    <string name="document_blank_pages_confirm">Исключено пустых страниц — %1$d. Номера страниц — %2$s. Проверьте выбор перед печатью.</string>
+    <string name="document_queue_wake_failed">Задание принято, но повторный запуск службы не удался. Проверьте очередь перед новой отправкой.</string>
+</resources>

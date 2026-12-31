@@ -1,18 +1,15 @@
 package com.cryonum.captusbprint
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
-import android.content.ClipData
 import android.content.Intent
 import android.graphics.Bitmap
-import android.hardware.usb.UsbManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.View
 import android.widget.*
-import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -24,15 +21,13 @@ import com.cryonum.captusbprint.office.*
 import java.util.UUID
 import com.cryonum.captusbprint.queue.PrintQueueActivity
 import com.cryonum.captusbprint.queue.PrintQueueRuntime
-import com.cryonum.captusbprint.queue.PrintQueueService
-import com.cryonum.captusbprint.usb.UsbDeviceProfiles
 import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Normal documents use the foreground queue; the explicit one-sheet PDF pilot is cancellable. */
-class DocumentActivity : Activity() {
+class DocumentActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var message: TextView
     private lateinit var status: TextView
@@ -59,7 +54,24 @@ class DocumentActivity : Activity() {
     private var blankSelection: Pair<JobSpecification, Set<Int>>? = null
     private fun selectedContrast() = contrastChoices[contrast.selectedItemPosition.coerceIn(0, contrastChoices.lastIndex)]
     private lateinit var manualDuplex: CheckBox
-    private lateinit var nUp: Spinner
+    private lateinit var nUp: SheetChoices
+    private lateinit var nUpNote: TextView
+    private lateinit var pageBar: LinearLayout
+    private lateinit var rangeCard: LinearLayout
+    private lateinit var quick: LinearLayout
+    private lateinit var advanced: LinearLayout
+    private lateinit var selection: LinearLayout
+    private lateinit var pageScroll: ScrollView
+    private lateinit var total: TextView
+    private lateinit var applySettings: Button
+    private lateinit var orderHeading: Button
+    private lateinit var qualityHeading: Button
+    private lateinit var orientationHeading: Button
+    private lateinit var back: PageBack
+    private var editing = false
+    companion object { const val PICK = "com.cryonum.captusbprint.PICK" }
+    private lateinit var showSource: CheckBox
+    private var displayedSheet: PreviewGroup? = null
     private lateinit var scaleMode: Spinner
     private lateinit var scaleValue: EditText
     private var reviewedScale = 0
@@ -68,8 +80,13 @@ class DocumentActivity : Activity() {
     private lateinit var orientation: RadioGroup
     private lateinit var rotation: CheckBox
     private lateinit var preview: DocumentPreviewPanel
+    private lateinit var reportButton: Button
     private lateinit var print: Button
     private lateinit var pick: Button
+    private lateinit var pickMultiple: Button
+    private var foregroundVersion = 0L
+    private var batchDialog: AlertDialog? = null
+    private var importAttempt: String? = null
     private lateinit var cancelImport: Button
     private lateinit var printActions: LinearLayout
     private lateinit var testPrint: Button
@@ -95,22 +112,37 @@ class DocumentActivity : Activity() {
         CaptUi.systemBars(window, this)
         val inset = CaptUi.dp(this, 16)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(inset, 0, inset, inset) }
-        fun label(res: Int) { layout.addView(TextView(this).apply { setText(res); CaptUi.section(this) }) }
-        layout.addView(CaptUi.title(this, R.string.document_title))
+        editing = savedInstanceState?.getBoolean("editing") == true
+        back = PageBack(this) { settingsPage(false) }
+        pageBar = CaptUi.column(this)
+        layout.addView(pageBar)
+        selection = CaptUi.column(this)
+        layout.addView(selection)
+        quick = CaptUi.card(this)
+        advanced = CaptUi.column(this)
+        val order = CaptUi.column(this)
+        val quality = CaptUi.column(this)
+        val profiles = CaptUi.column(this)
+        fun label(parent: LinearLayout, res: Int) {
+            parent.addView(CaptUi.label(this, getString(res), bold = true))
+        }
         pick = Button(this).apply {
             setText(R.string.document_pick)
-            CaptUi.button(this, selected = true, icon = R.drawable.ui_ic_file)
+            CaptUi.button(this, primary = true, icon = R.drawable.ui_ic_file)
             setOnClickListener {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
                     putExtra(Intent.EXTRA_MIME_TYPES, DocumentIntake.MIME_TYPES)
                 }
                 runCatching { @Suppress("DEPRECATION") startActivityForResult(intent, 101) }
-                    .onFailure { message.setText(R.string.document_open_failed) }
+                    .onFailure {
+                        DocumentSubmission(this@DocumentActivity, "DOCUMENT_IMPORT")
+                            .reject(message, "PICKER_UNAVAILABLE", R.string.document_open_failed)
+                    }
             }
         }
-        layout.addView(pick)
-        layout.addView(Button(this).apply {
+        selection.addView(pick, CaptUi.gap(this))
+        pickMultiple = Button(this).apply {
             setText(R.string.document_pick_multiple)
             setOnClickListener {
                 if (copying || importing) return@setOnClickListener
@@ -120,9 +152,13 @@ class DocumentActivity : Activity() {
                     putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                 }
                 runCatching { @Suppress("DEPRECATION") startActivityForResult(intent, 102) }
-                    .onFailure { message.setText(R.string.document_open_failed) }
+                    .onFailure {
+                        DocumentSubmission(this@DocumentActivity, "DOCUMENT_IMPORT")
+                            .reject(message, "PICKER_UNAVAILABLE", R.string.document_open_failed)
+                    }
             }
-        })
+        }
+        selection.addView(pickMultiple, CaptUi.gap(this))
         cancelImport = Button(this).apply {
             setText(R.string.document_cancel_import)
             visibility = View.GONE
@@ -132,6 +168,8 @@ class DocumentActivity : Activity() {
                     status.setText(R.string.document_blank_cancelled)
                     return@setOnClickListener
                 }
+                importAttempt?.let { PrintAttempts.record(this@DocumentActivity, it, "CANCELLED", "USER_CANCELLED") }
+                importAttempt = null
                 ++generation; ++previewGeneration
                 importing = false; sourceUri = null; restoring = null
                 preview.showError(getString(R.string.document_import_cancelled))
@@ -140,99 +178,169 @@ class DocumentActivity : Activity() {
             }
         }
         layout.addView(cancelImport)
-        layout.addView(Button(this).apply {
+        selection.addView(Button(this).apply {
             setText(R.string.queue_title)
             CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_queue)
             setOnClickListener { startActivity(Intent(this@DocumentActivity, PrintQueueActivity::class.java)) }
         })
-        message = TextView(this).apply { setText(R.string.document_pick_hint); setTextIsSelectable(true) }
+        message = CaptUi.label(this, getString(R.string.document_pick_hint), tone = R.color.ui_muted, small = true)
         layout.addView(message)
         preview = DocumentPreviewPanel(this).apply {
-            onPrevious = { requestPreview(displayedPage - 1) }
-            onNext = { requestPreview(displayedPage + 1) }
+            onPrevious = { navigatePreview(-1) }
+            onNext = { navigatePreview(1) }
         }
         layout.addView(preview)
-        label(R.string.document_pages)
+        showSource = CheckBox(this).apply {
+            setText(R.string.document_preview_source)
+            visibility = View.GONE
+            setOnCheckedChangeListener { _, _ -> requestPreview(displayedPage) }
+        }
+        layout.addView(showSource)
+        val pageOptions = CaptUi.card(this)
+        layout.addView(pageOptions, CaptUi.gap(this))
+        pageOptions.addView(CaptUi.label(this, getString(R.string.rd_a4), R.drawable.ui_ic_printer, bold = true))
+        CaptUi.divider(pageOptions)
+        label(pageOptions, R.string.rd_pages)
         pageRange = EditText(this).apply { setSingleLine(true); hint = getString(R.string.document_all_pages) }
-        layout.addView(pageRange)
-        label(R.string.document_start_page)
+        pageRange.minimumHeight = CaptUi.dp(this, 48)
+        pageRange.contentDescription = getString(R.string.document_pages)
+        pageOptions.addView(pageRange)
+        layout.addView(quick, CaptUi.gap(this))
+        layout.addView(advanced, CaptUi.gap(this))
+        rangeCard = pageOptions
+        label(order, R.string.document_start_page)
         startPage = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); hint = "1"
         }
-        layout.addView(startPage)
-        layout.addView(TextView(this).apply { setText(R.string.document_start_page_help) })
-        label(R.string.document_page_parity)
+        order.addView(startPage)
+        order.addView(CaptUi.label(this, getString(R.string.document_start_page_help), tone = R.color.ui_muted, small = true))
+        label(order, R.string.document_page_parity)
         parity = Spinner(this).apply {
             adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf(R.string.document_parity_all, R.string.document_parity_odd, R.string.document_parity_even).map { getString(it) })
         }
-        layout.addView(parity)
+        order.addView(parity)
         reverse = CheckBox(this).apply { setText(R.string.document_reverse_pages) }
-        layout.addView(reverse)
+        order.addView(reverse)
         skipBlank = CheckBox(this).apply { setText(R.string.document_skip_blank); isEnabled = false }
-        layout.addView(skipBlank)
-        label(R.string.document_copies)
+        quality.addView(skipBlank)
         copies = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true)
             setText("1")
         }
-        layout.addView(copies)
+        quick.addView(CaptUi.copies(this, copies))
+        CaptUi.divider(quick)
         collate = CheckBox(this).apply { setText(R.string.document_collate); isChecked = true }
-        layout.addView(collate)
+        val advancedCopies = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            setText(copies.text)
+        }
+        fun syncCopy(from: EditText, to: EditText) {
+            from.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    if (s.toString() != to.text.toString()) to.setText(s.toString())
+                }
+            })
+        }
+        syncCopy(copies, advancedCopies)
+        syncCopy(advancedCopies, copies)
+        order.addView(CaptUi.copies(this, advancedCopies))
+        order.addView(collate)
         tonerSaver = CheckBox(this).apply { setText(R.string.document_toner_saver) }
-        layout.addView(tonerSaver)
-        label(R.string.document_contrast)
+        quality.addView(tonerSaver)
+        label(quality, R.string.document_contrast)
         contrast = Spinner(this).apply {
             adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item, contrastChoices.map { "$it%" })
             setSelection(2)
         }
-        layout.addView(contrast)
+        quality.addView(contrast)
         manualDuplex = CheckBox(this).apply { setText(R.string.document_manual_duplex) }
-        layout.addView(manualDuplex)
-        label(R.string.document_nup)
-        nUp = Spinner(this).apply {
-            adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item, listOf("1", "2", "4", "8"))
-        }
-        layout.addView(nUp)
-        layout.addView(TextView(this).apply { setText(R.string.document_nup_help) })
-        label(R.string.document_scale)
+        order.addView(manualDuplex)
+        val imposition = CaptUi.card(this)
+        label(imposition, R.string.rd_layout)
+        imposition.addView(CaptUi.label(this, getString(R.string.rd_per_sheet), small = true))
+        nUp = SheetChoices(this)
+        imposition.addView(nUp)
+        nUpNote = CaptUi.label(this, "", tone = R.color.ui_muted, small = true)
+        imposition.addView(nUpNote)
+        advanced.addView(imposition)
+        label(quality, R.string.document_scale)
         scaleMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@DocumentActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf(R.string.document_scale_fit, R.string.document_scale_actual, R.string.document_scale_custom).map { getString(it) })
         }
-        layout.addView(scaleMode)
+        quality.addView(scaleMode)
         scaleValue = EditText(this).apply {
             inputType = InputType.TYPE_CLASS_NUMBER; setSingleLine(true); setText("100"); visibility = View.GONE
         }
-        layout.addView(scaleValue)
-        layout.addView(TextView(this).apply { setText(R.string.document_scale_help) })
+        quality.addView(scaleValue)
+        quality.addView(CaptUi.label(this, getString(R.string.document_scale_help), tone = R.color.ui_muted, small = true))
         marginButton = Button(this).apply {
             setText(R.string.document_margins_default)
             setOnClickListener { configureMargins() }
         }
-        layout.addView(marginButton)
-        label(R.string.document_orientation)
+        quality.addView(marginButton)
         orientation = RadioGroup(this).apply {
             listOf(R.string.document_auto, R.string.document_portrait, R.string.document_landscape).forEachIndexed { i, textId ->
                 addView(RadioButton(this@DocumentActivity).apply {
-                    id = View.generateViewId(); setText(textId); tag = i; isChecked = i == 0
+                    id = View.generateViewId(); setText(textId); tag = i; isChecked = i == 0; minimumHeight = CaptUi.dp(context, 48)
                 })
             }
         }
-        layout.addView(orientation)
+        orientationHeading = CaptUi.fold(quick, R.string.document_orientation, orientation)
+        CaptUi.divider(quick)
+        quick.addView(CaptUi.action(this, R.string.rd_print_settings) { settingsPage(true) }
+            .apply { CaptUi.row(this) })
         rotation = CheckBox(this).apply { setText(R.string.document_rotate) }
-        layout.addView(rotation)
-        layout.addView(Button(this).apply {
+        quality.addView(rotation)
+        profiles.addView(Button(this).apply {
             setText(R.string.document_profiles)
             setOnClickListener { configureProfile() }
         })
-        nUp.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val source = session ?: return
-                val first = runCatching { plan(source).outputPageOrder.first() }.getOrNull() ?: return
+        val folds = CaptUi.card(this)
+        orderHeading = CaptUi.fold(folds, R.string.rd_order, order, savedInstanceState?.getBoolean("orderOpen") == true)
+        CaptUi.divider(folds)
+        qualityHeading = CaptUi.fold(folds, R.string.rd_quality, quality, savedInstanceState?.getBoolean("qualityOpen") == true)
+        CaptUi.divider(folds)
+        CaptUi.fold(folds, R.string.rd_profiles, profiles).apply {
+            text = getString(R.string.rd_profiles) + "\n" + getString(R.string.rd_usual)
+        }
+        advanced.addView(folds, CaptUi.gap(this))
+        fun refreshSheets() {
+            if (::print.isInitialized) updatePrintActions()
+            if (nUp.selectedItemPosition <= 0 || showSource.isChecked) return
+            val source = session ?: return
+            requestPreview(runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0))
+        }
+        val selectionWatcher = object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = refreshSheets()
+        }
+        listOf(pageRange, startPage, copies, scaleValue).forEach { it.addTextChangedListener(selectionWatcher) }
+        reverse.setOnCheckedChangeListener { _, _ -> refreshSheets() }
+        manualDuplex.setOnCheckedChangeListener { _, checked -> if (checked) skipBlank.isChecked = false; refreshSheets() }
+        parity.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) = refreshSheets()
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+        nUp.changed = { position ->
+            showSource.visibility = if (position > 0) View.VISIBLE else View.GONE
+            showSource.isChecked = false
+            if (position > 0) {
+                manualDuplex.isChecked = false
+                skipBlank.isChecked = false
+                scaleMode.setSelection(0)
+                rotation.isChecked = false
+                (orientation.getChildAt(1) as RadioButton).isChecked = true
+            }
+            session?.let { source ->
+                val first = runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0)
                 requestPreview(first)
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
         }
         scaleMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -264,20 +372,25 @@ class DocumentActivity : Activity() {
                 status.setText(R.string.test_page_cancel_requested)
             }
         }
-        layout.addView(Button(this).apply {
-            setText(R.string.document_report)
+        reportButton = Button(this).apply {
+            setText(R.string.support_report_share)
             CaptUi.button(this, flat = true, icon = R.drawable.ui_ic_share)
-            setOnClickListener { sharePdfReport() }
-        })
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(layout) }
-        printActions = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(inset, 0, inset, CaptUi.dp(this@DocumentActivity, 8))
-            addView(print); addView(testPrint); addView(cancelTestPrint)
+            setOnClickListener { SupportReportExport.share(this@DocumentActivity) }
         }
+        pageScroll = ScrollView(this).apply { isFillViewport = true; addView(layout) }
+        total = CaptUi.label(this, "", small = true, bold = true).apply { gravity = android.view.Gravity.CENTER }
+        applySettings = CaptUi.action(this, R.string.rd_apply, true) { settingsPage(false) }
+        printActions = CaptUi.column(this).apply {
+            setPadding(inset, 0, inset, CaptUi.dp(this@DocumentActivity, 8))
+            addView(total)
+            addView(print)
+            addView(applySettings)
+            addView(cancelTestPrint)
+        }
+        settingsPage(editing)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(pageScroll, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(printActions)
         }
         updatePrintActions()
@@ -293,11 +406,57 @@ class DocumentActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
             else { @Suppress("DEPRECATION") intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }
         } else null
-        (restored ?: shared ?: intent?.clipData?.takeIf { savedInstanceState == null && it.itemCount > 0 }?.getItemAt(0)?.uri)?.let { inspect(it) }
+        val uri = restored ?: shared ?: intent?.clipData?.takeIf {
+            savedInstanceState == null && it.itemCount > 0
+        }?.getItemAt(0)?.uri
+        if (uri != null) inspect(uri)
+        else if (savedInstanceState == null && intent.action == PICK) pick.performClick()
+        else if (savedInstanceState == null && intent?.action == Intent.ACTION_SEND)
+            DocumentSubmission(this, "DOCUMENT_IMPORT").reject(message, "MISSING_URI", R.string.document_open_failed)
     }
+    private fun settingsPage(show: Boolean) {
+        editing = show
+        back.active(show)
+        val bar = CaptUi.title(this, if (show) R.string.rd_settings else R.string.rd_preview)
+        if (show) bar.getChildAt(0).setOnClickListener { settingsPage(false) }
+        else bar.addView(CaptUi.icon(this, R.drawable.ui_ic_more, R.string.rd_more) { showMenu(bar) })
+        pageBar.removeAllViews()
+        pageBar.addView(bar)
+        updatePrintActions()
+        pageScroll.scrollTo(0, 0)
+        if (!show && session != null) {
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                ?.hideSoftInputFromWindow(pageScroll.windowToken, 0)
+            showSource.isChecked = false
+            val first = runCatching { plan(requireNotNull(session)).outputPageOrder.first() }.getOrDefault(displayedPage)
+            requestPreview(first)
+        }
+    }
+
+    private fun showMenu(bar: LinearLayout) {
+        val popup = PopupMenu(this, bar.getChildAt(bar.childCount - 1))
+        fun item(view: Button) {
+            popup.menu.add(view.text).apply {
+                isEnabled = view.isEnabled
+                setOnMenuItemClickListener { view.performClick() }
+            }
+        }
+        if (testPrint.visibility == View.VISIBLE) item(testPrint)
+        item(pick)
+        item(pickMultiple)
+        popup.menu.add(R.string.queue_title).setOnMenuItemClickListener {
+            startActivity(Intent(this, PrintQueueActivity::class.java))
+            true
+        }
+        item(reportButton)
+        popup.show()
+    }
+
     override fun onStart() { super.onStart(); visible = true }
     override fun onStop() {
         visible = false
+        foregroundVersion++
+        batchDialog?.dismiss()
         saveRange()
         if (testRunning) testCancelled.set(true)
         if (blankScan) blankCancelled.set(true)
@@ -305,30 +464,42 @@ class DocumentActivity : Activity() {
     }
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 101 && resultCode == RESULT_OK) data?.data?.let {
-            restoring = null; inspect(it)
+        if (resultCode != RESULT_OK) {
+            if (requestCode == 101 && intent.action == PICK && session == null) finish()
+            return
         }
-        if (requestCode == 102 && resultCode == RESULT_OK && data != null) {
-            val uris = data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } }
-                ?: listOfNotNull(data.data)
+        if (requestCode == 101) {
+            val uri = data?.data
+            if (uri == null) {
+                DocumentSubmission(this, "DOCUMENT_IMPORT").reject(message, "MISSING_URI", R.string.document_open_failed)
+            } else {
+                restoring = null
+                inspect(uri)
+            }
+        }
+        if (requestCode == 102) {
+            val uris = data?.clipData?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri } }
+                ?: listOfNotNull(data?.data)
             stageMultiple(uris.distinct())
         }
     }
 
     /** Held, independent queue records; no output until the user confirms all files. */
     private fun stageMultiple(uris: List<Uri>) {
-        if (copying || importing || !checkQueueForPrint()) return
-        if (uris.size !in 1..4) { message.setText(R.string.document_multiple_limit); return }
-        val manager = getSystemService(USB_SERVICE) as UsbManager
-        val device = manager.deviceList.values.filter {
-            UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
-        }.singleOrNull()
-        if (device == null || !manager.hasPermission(device)) { message.setText(R.string.document_no_printer); return }
-        copying = true; pick.isEnabled = false; updatePrintActions()
+        val attempt = DocumentSubmission(this, "DIRECT_BATCH")
+        if (copying || importing) return attempt.reject(message, "IMPORT_BUSY", R.string.office_error_busy)
+        if (!attempt.queueAvailable(message)) return
+        if (uris.size !in 1..4) return attempt.reject(message, "BATCH_SIZE", R.string.document_multiple_limit)
+        val device = attempt.printer(message) ?: return
+        copying = true
+        updatePrintActions()
         val request = generation
+        val foreground = foregroundVersion
+        attempt.event("IMPORT_STARTED")
         worker.execute {
             val held = ArrayList<Long>()
             val labels = ArrayList<String>()
+            var enqueueing = false
             val outcome = runCatching {
                 for (uri in uris) {
                     if (request != generation) throw CancellationException()
@@ -352,41 +523,71 @@ class DocumentActivity : Activity() {
                         val plan = JobSpecification.create(meta.pageCount, "", 1,
                             PageOrientationChoice.AUTO.resolve(meta.width, meta.height),
                             autoOrientations = if (meta.format == DocumentFormat.PDF) source.readPageOrientations { request != generation } else null)
-                        held.add(PrintQueueRuntime.enqueue(applicationContext, source, plan, device.deviceName,
-                            UUID.randomUUID().toString(), label))
+                        enqueueing = true
+                        val id = PrintQueueRuntime.enqueue(applicationContext, source, plan, device.deviceName,
+                            UUID.randomUUID().toString(), label)
+                        enqueueing = false
+                        held.add(id)
+                        attempt.event("HELD", job = id)
                         labels.add("${label ?: meta.format.name} — ${plan.outputPageOrder.size}")
                     }
                 }
             }
-            if (outcome.isFailure) held.forEach { PrintQueueRuntime.cancel(it) }
             runOnUiThread {
-                if (isDestroyed || isFinishing || !visible || request != generation) {
-                    held.forEach { PrintQueueRuntime.cancel(it) }; return@runOnUiThread
+                fun unlock() {
+                    if (isDestroyed || isFinishing || request != generation) return
+                    copying = false
+                    updatePrintActions()
                 }
-                fun unlock() { copying = false; pick.isEnabled = true; updatePrintActions() }
-                if (outcome.isFailure) {
+                val decision = HeldHandoff.decide(!isDestroyed && !isFinishing, request == generation,
+                    visible, foreground == foregroundVersion)
+                if (decision != HeldHandoff.CONTINUE) {
+                    attempt.event("CANCELLED", "SCREEN_STOPPED")
+                    attempt.discard(held)
+                    if (decision == HeldHandoff.CANCEL_AND_UNLOCK) {
+                        unlock()
+                        message.setText(R.string.document_batch_stopped)
+                    }
+                    return@runOnUiThread
+                }
+                outcome.exceptionOrNull()?.let { error ->
                     unlock()
-                    message.setText(if (outcome.exceptionOrNull()?.message == "DUPLICATE_PRINT_INTENT")
-                        R.string.document_multiple_duplicate else R.string.document_multiple_failed)
+                    if (enqueueing) {
+                        val reason = queueFailure(error)
+                        attempt.reject(message, reason.name, if (reason == OfficeFailure.QUEUE_DUPLICATE)
+                            R.string.document_multiple_duplicate else OfficePreviewMessages.resource(reason))
+                    } else {
+                        attempt.reject(message, importCode(error), if (error is OfficeConversionFailure ||
+                            error is PrivateDocumentImport.Failure) importFailure(error) else R.string.document_multiple_failed)
+                    }
+                    attempt.discard(held)
                     return@runOnUiThread
                 }
                 var submitted = false
                 val dialog = AlertDialog.Builder(this).setTitle(R.string.document_pick_multiple)
                     .setMessage(getString(R.string.document_multiple_confirm, held.size, labels.joinToString("\n")))
-                    .setNegativeButton(android.R.string.cancel, null)
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> attempt.cancel() }
+                    .setOnCancelListener { attempt.cancel() }
                     .setPositiveButton(R.string.document_print_action) { _, _ ->
-                        if (!visible || !checkQueueForPrint()) return@setPositiveButton
-                        runCatching {
-                            PrintQueueService.start(this)
-                            PrintQueueRuntime.activateAll(held)
-                            submitted = true
-                            // Re-arm the foreground worker if it checked the held queue
-                            // before publication. No job is added by a service start.
-                            PrintQueueService.start(this)
-                        }.onFailure { message.setText(R.string.queue_start_failed) }
+                        if (!visible || foreground != foregroundVersion || request != generation) {
+                            attempt.reject(message, "SCREEN_STOPPED", R.string.document_batch_stopped)
+                            return@setPositiveButton
+                        }
+                        if (!attempt.queueAvailable(message) || attempt.printer(message, device.deviceName) == null)
+                            return@setPositiveButton
+                        submitted = attempt.activate(message, held)
                     }.create()
+                batchDialog = dialog
                 dialog.setOnDismissListener {
-                    if (!submitted) held.forEach { PrintQueueRuntime.cancel(it) }
+                    if (batchDialog === dialog) batchDialog = null
+                    if (!submitted) {
+                        if (foreground != foregroundVersion) {
+                            attempt.event("CANCELLED", "SCREEN_STOPPED")
+                            if (!isDestroyed && !isFinishing && request == generation)
+                                message.setText(R.string.document_batch_stopped)
+                        }
+                        attempt.discard(held)
+                    }
                     unlock()
                     if (submitted && visible) startActivity(Intent(this, PrintQueueActivity::class.java))
                 }
@@ -421,7 +622,10 @@ class DocumentActivity : Activity() {
     }
 
     private fun inspect(uri: Uri) {
-        if (copying) return
+        val attempt = DocumentSubmission(this, "DOCUMENT_IMPORT")
+        if (copying) return attempt.reject(message, "IMPORT_BUSY", R.string.office_error_busy)
+        importAttempt = attempt.id
+        attempt.event("IMPORT_STARTED")
         saveRange()
         sourceUri = uri
         documentName = null
@@ -430,6 +634,8 @@ class DocumentActivity : Activity() {
         ++previewGeneration
         previewReady = false
         val old = session; session = null
+        showSource.isChecked = false
+        displayedSheet = null
         importing = true
         updatePrintActions()
         preview.clearImage(); bitmap?.recycle(); bitmap = null
@@ -471,6 +677,7 @@ class DocumentActivity : Activity() {
             }
             runOnUiThread {
                 if (isDestroyed || isFinishing || request != generation) {
+                    if (importAttempt == attempt.id) attempt.event("CANCELLED", "IMPORT_INTERRUPTED")
                     result.getOrNull()?.close()
                     officeSource?.let { directory -> Thread { OfficePrivateFiles.deleteTree(directory) }.start() }
                     return@runOnUiThread
@@ -487,22 +694,23 @@ class DocumentActivity : Activity() {
                                 .putExtra("document-name", name)
                                 .putExtra("office-kind", requireNotNull(officeKind).name))
                         }.onSuccess {
+                            attempt.event("OFFICE_IMPORTED")
                             // The Office screen owns the private snapshot; the provider-facing
                             // intake screen no longer needs to remain in the activity stack.
                             finish()
                         }.onFailure {
                             worker.execute { OfficePrivateFiles.deleteTree(directory) }
-                            message.setText(R.string.document_open_failed)
+                            attempt.reject(message, "OFFICE_SCREEN_FAILED", R.string.document_open_failed)
                         }
                         return@fold
                     }
                     runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                    attempt.event("IMPORTED")
                     session = source
                     sourceOrientations = candidateOrientations
                     documentName = name
                     val meta = source.overview
-                    message.text = getString(R.string.document_meta, meta.format.label,
-                        meta.pageCount, meta.width, meta.height)
+                    message.text = name ?: meta.format.label
                     val saved = restoring; restoring = null
                     val prefs = getPreferences(MODE_PRIVATE)
                     val key = rangeKey(uri)
@@ -531,12 +739,16 @@ class DocumentActivity : Activity() {
                     // replace it with an all-pages print. ConfirmPrint validates again.
                     val invalidSelection = runCatching { plan(source) }.isFailure
                     if (invalidSelection) message.append("\n" + getString(R.string.document_saved_range_invalid))
-                    val choice = (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
+                    val choice = if (nUp.selectedItemPosition > 0) 1 else (saved?.getInt("orientation") ?: getPreferences(MODE_PRIVATE).getInt("orientation", 0)).coerceIn(0,2)
                     (orientation.getChildAt(choice) as RadioButton).isChecked = true
-                    rotation.isChecked = saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false)
-                    requestPreview((saved?.getInt("page") ?: 0).coerceIn(0, meta.pageCount-1))
+                    rotation.isChecked = nUp.selectedItemPosition == 0 && (saved?.getBoolean("rotation") ?: getPreferences(MODE_PRIVATE).getBoolean("rotation", false))
+                    val initial = if (nUp.selectedItemPosition > 0)
+                        runCatching { plan(source).outputPageOrder.first() }.getOrDefault(0) else 0
+                    requestPreview((saved?.getInt("page") ?: initial).coerceIn(0, meta.pageCount - 1))
+                    if (saved != null) pageScroll.post { pageScroll.scrollTo(0, saved.getInt("scroll")) }
                 }, {
                     sourceUri = null
+                    attempt.event("IMPORT_FAILED", importCode(it))
                     val text = getString(importFailure(it))
                     message.text = text
                     preview.showError(text)
@@ -556,17 +768,36 @@ class DocumentActivity : Activity() {
                 else sourceOrientations.getOrNull(page) ?: PageOrientationChoice.AUTO.resolve(source.overview.width, source.overview.height)
         }
     }
-    private fun requestPreview(page: Int) {
+    private fun navigatePreview(delta: Int) {
+        val sheet = displayedSheet
+        val target = when {
+            sheet == null -> displayedPage + delta
+            delta < 0 -> sheet.previous
+            else -> sheet.next
+        } ?: return
+        requestPreview(target)
+    }
+
+    private fun requestPreview(requestedPage: Int) {
         val source = session ?: return
-        if (copying || page !in 0 until source.overview.pageCount) return
+        if (copying || requestedPage !in 0 until source.overview.pageCount) return
         val request = generation
         val render = ++previewGeneration
         val degrees = if (rotation.isChecked) 90 else 0
         val currentPlan = runCatching { plan(source) }.getOrNull()
+        val layoutMode = nUp.selectedItemPosition > 0 && !showSource.isChecked
+        if (layoutMode && currentPlan == null) {
+            previewReady = false
+            preview.showError(getString(R.string.document_plan_invalid))
+            updatePrintActions()
+            return
+        }
+        val sheet = currentPlan?.takeIf { layoutMode }?.let { PreviewGroup.forPage(it, requestedPage) }
+        val page = sheet?.pages?.first() ?: requestedPage
         val orientation = if (currentPlan != null && page in currentPlan.pageIndices) currentPlan.orientationForPage(page)
             else selectedOrientation(page)
-        val group = currentPlan?.sheetGroups?.firstOrNull { it.first() == page } ?: listOf(page)
-        val n = if (currentPlan != null && page in currentPlan.sheetGroups.map { it.first() }) currentPlan.pagesPerSheet else 1
+        val group = sheet?.pages ?: listOf(page)
+        val n = if (sheet == null) 1 else requireNotNull(currentPlan).pagesPerSheet
         val scale = currentPlan?.scalePercent ?: 0
         val toner = tonerSaver.isChecked
         val contrastValue = selectedContrast()
@@ -584,9 +815,18 @@ class DocumentActivity : Activity() {
                     preview.clearImage(); bitmap?.recycle(); bitmap = next
                     displayedPage = page; previewReady = true
                     reviewedGroup = group; reviewedNUp = n; reviewedScale = scale; reviewedTonerSaver = toner; reviewedContrast = contrastValue; reviewedMargins = marginValue; reviewedOrientation = orientation; reviewedRotation = degrees
-                    preview.showDocument(); preview.showBitmap(next, page, source.overview.pageCount)
-                    status.setText(R.string.document_preview_ready)
-                }, { preview.showError(getString(R.string.document_open_failed)) })
+                    displayedSheet = sheet
+                    preview.showDocument()
+                    if (sheet == null) preview.showBitmap(next, page, source.overview.pageCount,
+                        if (showSource.isChecked) null else getString(R.string.rd_first, page + 1, source.overview.pageCount))
+                    else preview.showBitmap(next, sheet.position, sheet.total,
+                        getString(R.string.document_preview_sheet, sheet.position + 1, sheet.total, sheet.pageNumbers))
+                    importAttempt?.let { PrintAttempts.record(this, it, "PREVIEW_READY") }
+                    status.text = ""
+                }, {
+                    importAttempt?.let { id -> PrintAttempts.record(this, id, "PREVIEW_FAILED", "RENDER_FAILED") }
+                    preview.showError(getString(R.string.document_open_failed))
+                })
                 updatePrintActions()
             }
         }
@@ -744,16 +984,70 @@ class DocumentActivity : Activity() {
     }
 
     private fun updatePrintActions() {
+        pick.isEnabled = !copying && !importing
+        pickMultiple.isEnabled = pick.isEnabled
         cancelImport.visibility = if (importing || blankScan) View.VISIBLE else View.GONE
         cancelImport.setText(if (blankScan) R.string.document_blank_stop else R.string.document_cancel_import)
-        printActions.visibility = if (session != null) View.VISIBLE else View.GONE
-        print.isEnabled = previewReady && !copying
+        val source = session
+        fun visible(show: Boolean) = if (show) View.VISIBLE else View.GONE
+        selection.visibility = visible(source == null && !importing)
+        showSource.visibility = visible(source != null && nUp.selectedItemPosition > 0)
+        rangeCard.visibility = visible(source != null)
+        quick.visibility = visible(source != null && !editing)
+        advanced.visibility = visible(source != null && editing)
+        printActions.visibility = visible(source != null)
+        print.visibility = visible(!editing && !testRunning)
+        applySettings.visibility = visible(editing)
+        applySettings.isEnabled = !copying
+        total.visibility = visible(!editing)
+        val grouped = nUp.selectedItemPosition > 0
+        nUpNote.text = if (grouped) getString(R.string.rd_nup, 1 shl nUp.selectedItemPosition) else ""
+        nUpNote.visibility = visible(grouped)
+        val pdf = source?.overview?.format == DocumentFormat.PDF
+        if (source != null) {
+            val p = runCatching { plan(source) }.getOrNull()
+            val count = p?.outputPageOrder?.size ?: 0
+            val sheets = if (p?.manualDuplex == true) count / 2 else count
+            val copyLabel = p?.let { resources.getQuantityString(R.plurals.rd_copies, it.copies, it.copies) }
+            total.text = when {
+                copying -> getString(R.string.document_enqueuing)
+                p == null -> getString(R.string.document_plan_invalid)
+                !previewReady -> getString(R.string.preview_loading)
+                else -> resources.getQuantityString(R.plurals.rd_sheets, sheets, sheets) + " · " + copyLabel
+            }
+            orderHeading.text = getString(R.string.rd_order) + (copyLabel?.let { "\n" + it + ", " +
+                getString(if (reverse.isChecked) R.string.rd_reverse else R.string.rd_normal_order) } ?: "")
+            qualityHeading.text = getString(R.string.rd_quality) + "\n" +
+                (if (margins == null) getString(R.string.rd_default_quality) else marginButton.text)
+            orientationHeading.text = getString(R.string.document_orientation) + " · " +
+                (orientation.getChildAt(orientationMode()) as RadioButton).text
+            manualDuplex.isEnabled = pdf && !grouped
+            rotation.isEnabled = !grouped && !testRunning
+            scaleMode.isEnabled = pdf && !grouped
+            skipBlank.isEnabled = pdf && !grouped && !manualDuplex.isChecked
+            orientationHeading.isEnabled = !grouped && !testRunning
+            for (i in 0 until orientation.childCount) orientation.getChildAt(i).isEnabled = orientationHeading.isEnabled
+            if (grouped) orientationHeading.text = getString(R.string.document_orientation) + " · " +
+                getString(R.string.document_portrait) + " · " + getString(R.string.rd_nup_short)
+            nUp.visibility = visible(pdf)
+            (nUp.parent as View).visibility = visible(pdf)
+            listOf(manualDuplex, skipBlank).forEach { it.visibility = visible(pdf) }
+        }
+        print.isEnabled = previewReady && !copying && !editing
         testPrint.visibility = if (session?.overview?.format == DocumentFormat.PDF) View.VISIBLE else View.GONE
-        testPrint.isEnabled = previewReady && !copying
+        testPrint.isEnabled = previewReady && !copying && !editing
         cancelTestPrint.visibility = if (testRunning) View.VISIBLE else View.GONE
     }
 
     /** Fixed localized messages only; never display provider exception text or a source URI. */
+    private fun importCode(error: Throwable): String = when (error) {
+        is SecurityException -> "SOURCE_ACCESS"
+        is CancellationException -> "CANCELLED"
+        is OfficeConversionFailure -> error.reason.name
+        is PrivateDocumentImport.Failure -> error.reason.name
+        else -> "DOCUMENT_OPEN_FAILED"
+    }
+
     private fun importFailure(error: Throwable): Int = when (error) {
         is SecurityException -> R.string.document_access_failed
         is CancellationException -> R.string.document_import_cancelled
@@ -772,32 +1066,42 @@ class DocumentActivity : Activity() {
 
     /** Restore the previously owner-tested one-sheet pilot, without changing either CAPT engine. */
     private fun confirmTestPrint() {
-        val source = session ?: return
-        if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
+        val attempt = DocumentSubmission(this, "PDF_TEST")
+        val source = session ?: return attempt.reject(status, "NO_DOCUMENT", R.string.document_plan_invalid)
+        if (copying || !previewReady) return attempt.reject(status, "PREVIEW_NOT_READY", R.string.document_plan_invalid)
         val frozen = runCatching { plan(source) }.getOrElse {
-            status.setText(R.string.document_plan_invalid); return
+            return attempt.reject(status, "INVALID_PLAN", R.string.document_plan_invalid)
         }
-        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver || frozen.contrastPercent != 100 || frozen.margins != null || skipBlank.isChecked) {
-            status.setText(R.string.document_test_default_layout); return
-        }
+        if (frozen.pagesPerSheet != 1 || frozen.manualDuplex || frozen.scalePercent != 0 || frozen.tonerSaver ||
+            frozen.contrastPercent != 100 || frozen.margins != null || skipBlank.isChecked)
+            return attempt.reject(status, "PDF_TEST_LAYOUT", R.string.document_test_default_layout)
         FirstPdfPrintGate.rejection(source.overview.format, frozen, displayedPage)?.let {
-            status.text = it; return
+            attempt.event("REJECTED", "PDF_TEST_SELECTION")
+            status.text = it
+            return
         }
-        if (PrintQueueRuntime.hasWork()) { status.setText(R.string.document_test_queue_busy); return }
-        val usb = getSystemService(USB_SERVICE) as UsbManager
-        val device = usb.deviceList.values.filter {
-            UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
-        }.singleOrNull()
-        if (device == null || !usb.hasPermission(device)) { status.setText(R.string.document_no_printer); return }
+        if (!attempt.queueAvailable(status)) return
+        if (PrintQueueRuntime.hasWork()) return attempt.reject(status, "QUEUE_BUSY", R.string.document_test_queue_busy)
+        val device = attempt.printer(status) ?: return
         val request = generation
         val page = displayedPage
         AlertDialog.Builder(this).setTitle(R.string.document_test_print)
             .setMessage(getString(R.string.document_test_confirm, page + 1))
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> attempt.cancel() }
+            .setOnCancelListener { attempt.cancel() }
             .setPositiveButton(R.string.document_test_action) { _, _ ->
                 if (source !== session || request != generation || page != displayedPage ||
-                    !visible || !previewReady || copying || PrintQueueRuntime.hasWork() ||
-                    skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != frozen) return@setPositiveButton
+                    !visible || !previewReady || copying || skipBlank.isChecked ||
+                    runCatching { plan(source) }.getOrNull() != frozen) {
+                    attempt.reject(status, "PLAN_CHANGED", R.string.document_plan_invalid)
+                    return@setPositiveButton
+                }
+                if (!attempt.queueAvailable(status) || attempt.printer(status, device.deviceName) == null)
+                    return@setPositiveButton
+                if (PrintQueueRuntime.hasWork()) {
+                    attempt.reject(status, "QUEUE_BUSY", R.string.document_test_queue_busy)
+                    return@setPositiveButton
+                }
                 copying = true; testRunning = true; testCancelled.set(false)
                 pick.isEnabled = false; pageRange.isEnabled = false; startPage.isEnabled = false; copies.isEnabled = false
                 rotation.isEnabled = false
@@ -808,12 +1112,13 @@ class DocumentActivity : Activity() {
                     val result = runCatching {
                         FirstPdfPrintAttempt.execute(applicationContext, source, page,
                             frozen.contentRotationDegrees, device.deviceName,
-                            cancelled = { testCancelled.get() || request != generation }) { stage ->
+                            cancelled = { testCancelled.get() || request != generation },
+                            attemptId = attempt.id) { stage ->
                             runOnUiThread {
                                 if (!isDestroyed && !isFinishing && request == generation) status.text = stage
                             }
                         }
-                    }
+                    }.onFailure { attempt.event("PDF_TEST_FAILED", "PDF_TEST_INTERRUPTED") }
                     runOnUiThread {
                         if (isDestroyed || isFinishing) return@runOnUiThread
                         copying = false; testRunning = false
@@ -827,29 +1132,13 @@ class DocumentActivity : Activity() {
             }.show()
     }
 
-    private fun checkQueueForPrint(): Boolean {
-        if (!PrintQueueRuntime.isPaused()) return true
-        val reason = when (PrintQueueRuntime.maintenanceState()) {
-            "REQUIRED" -> R.string.queue_clear_required
-            "BUSY" -> R.string.queue_clear_busy
-            "PAPER_NOT_READY" -> R.string.queue_paper_not_ready
-            else -> R.string.queue_paused
-        }
-        status.setText(reason)
-        AlertDialog.Builder(this).setMessage(reason)
-            .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(R.string.queue_title) { _, _ ->
-                startActivity(Intent(this@DocumentActivity, PrintQueueActivity::class.java))
-            }.show()
-        return false
-    }
-
-    private fun scanBlankPages(source: DocumentSession, raw: JobSpecification) {
+    private fun scanBlankPages(source: DocumentSession, raw: JobSpecification, attempt: DocumentSubmission) {
         if (source.overview.format != DocumentFormat.PDF || raw.manualDuplex || raw.pagesPerSheet != 1) {
-            status.setText(R.string.document_blank_incompatible); return
+            return attempt.reject(status, "BLANK_SCAN_INCOMPATIBLE", R.string.document_blank_incompatible)
         }
         val version = generation
-        blankCancelled.set(false); blankScan = true; copying = true; pick.isEnabled = false
+        attempt.event("BLANK_SCAN_STARTED")
+        blankCancelled.set(false); blankScan = true; copying = true
         updatePrintActions()
         worker.execute {
             val result = runCatching {
@@ -866,52 +1155,65 @@ class DocumentActivity : Activity() {
                 blank.toSet()
             }
             runOnUiThread {
-                if (isDestroyed || isFinishing || generation != version) return@runOnUiThread
-                blankScan = false; copying = false; pick.isEnabled = true; updatePrintActions()
-                if (blankCancelled.get() || result.isFailure) {
-                    status.setText(if (blankCancelled.get() || result.exceptionOrNull() is CancellationException)
-                        R.string.document_blank_cancelled else R.string.document_blank_failed)
+                if (isDestroyed || isFinishing || generation != version) {
+                    attempt.event("CANCELLED", "SCREEN_STOPPED")
                     return@runOnUiThread
                 }
-                if (!visible || source !== session || !skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != raw) return@runOnUiThread
+                blankScan = false
+                copying = false
+                updatePrintActions()
+                if (blankCancelled.get() || result.exceptionOrNull() is CancellationException) {
+                    attempt.event("CANCELLED", "BLANK_SCAN_CANCELLED")
+                    status.setText(R.string.document_blank_cancelled)
+                    return@runOnUiThread
+                }
+                if (result.isFailure) {
+                    attempt.reject(status, "BLANK_SCAN_FAILED", R.string.document_blank_failed)
+                    return@runOnUiThread
+                }
+                if (!visible || source !== session || !skipBlank.isChecked || runCatching { plan(source) }.getOrNull() != raw) {
+                    attempt.reject(status, "PLAN_CHANGED", R.string.document_plan_invalid)
+                    return@runOnUiThread
+                }
                 blankSelection = raw to result.getOrThrow()
-                confirmPrint()
+                attempt.event("BLANK_SCAN_READY")
+                confirmPrint(attempt)
             }
         }
     }
 
-    private fun confirmPrint() {
-        if (!checkQueueForPrint()) return
-        val source = session ?: return
-        if (copying || !previewReady) { status.setText(R.string.document_plan_invalid); return }
-        val raw = runCatching { plan(source) }.getOrElse { status.setText(R.string.document_plan_invalid); return }
+    private fun confirmPrint(attempt: DocumentSubmission = DocumentSubmission(this,
+        if (session?.overview?.format == DocumentFormat.PDF) "DIRECT_PDF" else "DIRECT_DOCUMENT")) {
+        if (!attempt.queueAvailable(status)) return
+        val source = session ?: return attempt.reject(status, "NO_DOCUMENT", R.string.document_plan_invalid)
+        if (copying || !previewReady) return attempt.reject(status, "PREVIEW_NOT_READY", R.string.document_plan_invalid)
+        val raw = runCatching { plan(source) }.getOrElse {
+            return attempt.reject(status, "INVALID_PLAN", R.string.document_plan_invalid)
+        }
         val skipping = skipBlank.isChecked
-        if (skipping && blankSelection?.first != raw) { scanBlankPages(source, raw); return }
+        if (skipping && blankSelection?.first != raw) return scanBlankPages(source, raw, attempt)
         val skipped = if (skipping) requireNotNull(blankSelection).second else emptySet()
         val frozen = if (skipping) runCatching { raw.withoutBlankPages(skipped) }.getOrElse {
-            status.setText(R.string.document_blank_all); return
+            return attempt.reject(status, "ALL_PAGES_BLANK", R.string.document_blank_all)
         } else raw
         val firstGroup = frozen.sourceGroup(frozen.outputPageOrder.first())
         if (frozen.outputPageOrder.first() != displayedPage || reviewedGroup != firstGroup || reviewedNUp != frozen.pagesPerSheet || reviewedScale != frozen.scalePercent || reviewedTonerSaver != frozen.tonerSaver || reviewedContrast != frozen.contrastPercent || reviewedMargins != frozen.margins ||
             reviewedOrientation != frozen.orientationForPage(frozen.outputPageOrder.first()) || reviewedRotation != frozen.contentRotationDegrees) {
+            showSource.isChecked = false
             requestPreview(frozen.outputPageOrder.first())
-            status.setText(R.string.document_preview_first)
-            return
+            return attempt.reject(status, "FIRST_SHEET_REVIEW_REQUIRED", R.string.document_preview_first)
         }
-        val usb = getSystemService(USB_SERVICE) as UsbManager
-        val device = usb.deviceList.values.filter {
-            UsbDeviceProfiles.identify(it.vendorId, it.productId)?.modelName == "Canon LBP2900"
-        }.singleOrNull()
-        if (device == null || !usb.hasPermission(device)) { status.setText(R.string.document_no_printer); return }
+        val device = attempt.printer(status) ?: return
         val storage = PrintQueueRuntime.estimateStorage(source.overview.copiedBytes,
             source.overview.format == DocumentFormat.PDF, frozen.outputPageOrder.size)
-        if (!storage.fitsMinimum) { status.setText(R.string.queue_storage_limit); return }
+        if (!storage.fitsMinimum) return attempt.reject(status, "QUEUE_STORAGE_LIMIT", R.string.queue_storage_limit)
         val storageText = getString(R.string.document_storage_estimate,
             android.text.format.Formatter.formatFileSize(this, storage.maximumBytes),
             android.text.format.Formatter.formatFileSize(this, storage.availableBytes)) +
             if (!storage.fitsMaximum) "\n" + getString(R.string.document_storage_uncertain) else ""
         val request = generation
-        val submission = UUID.randomUUID().toString()
+        val submission = attempt.id
+        attempt.event("AWAITING_CONFIRMATION")
         AlertDialog.Builder(this).setTitle(R.string.document_print)
             .setMessage(getString(R.string.document_print_confirm, frozen.outputPageOrder.size,
                 frozen.copies, frozen.pageIndices.take(20).joinToString(", ") { (it+1).toString() } +
@@ -923,16 +1225,23 @@ class DocumentActivity : Activity() {
                 (if (frozen.scalePercent > 0) "\n" + getString(R.string.document_scale_confirm, frozen.scalePercent) else "") +
                 (if (frozen.tonerSaver) "\n" + getString(R.string.document_toner_saver) else "") +
                 (if (frozen.contrastPercent != 100) "\n" + getString(R.string.document_contrast_value, frozen.contrastPercent) else "") +
-                (if (skipping) "\n" + getString(R.string.document_blank_confirm, skipped.size,
-                    skipped.take(30).joinToString(", ") { (it+1).toString() } + if (skipped.size > 30) ", …" else "") else "") +
+                (if (skipped.isNotEmpty()) "\n" + getString(R.string.document_blank_pages_confirm, skipped.size,
+                    skipped.joinToString(", ") { (it+1).toString() }) else "") +
                 (frozen.margins?.let { "\n" + getString(R.string.document_margins_value, it.left,it.top,it.right,it.bottom) } ?: "") +
                 "\n\n" + storageText)
-            .setNegativeButton(android.R.string.cancel, null)
+            .setNegativeButton(android.R.string.cancel) { _, _ -> attempt.cancel() }
+            .setOnCancelListener { attempt.cancel() }
             .setPositiveButton(R.string.document_print_action) { _, _ ->
                 if (source !== session || request != generation || !previewReady || copying ||
                     !visible || skipBlank.isChecked != skipping ||
-                    runCatching { plan(source) }.getOrNull() != raw) return@setPositiveButton
-                if (!checkQueueForPrint()) return@setPositiveButton
+                    runCatching { plan(source) }.getOrNull() != raw) {
+                    attempt.reject(status, "PLAN_CHANGED", R.string.document_plan_invalid)
+                    return@setPositiveButton
+                }
+                if (!attempt.queueAvailable(status) || attempt.printer(status, device.deviceName) == null)
+                    return@setPositiveButton
+                val foreground = foregroundVersion
+                attempt.event("ENQUEUE_STARTED")
                 // Notification denial does not remove the OS foreground-service requirement.
                 if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                     != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -946,54 +1255,47 @@ class DocumentActivity : Activity() {
                     .putInt("orientation", findViewById<RadioButton>(orientation.checkedRadioButtonId)?.tag as? Int ?: 0)
                     .putBoolean("rotation", rotation.isChecked).apply()
                 worker.execute {
-                    val result = runCatching { PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName, submission, documentName) }
+                    val result = runCatching {
+                        PrintQueueRuntime.enqueue(applicationContext, source, frozen, device.deviceName, submission, documentName)
+                    }
+                    result.getOrNull()?.let { attempt.event("HELD", job = it) }
                     runOnUiThread {
-                        copying = false
-                        updatePrintActions()
-                        if (isDestroyed || isFinishing || !visible) {
-                            result.getOrNull()?.let { runCatching { PrintQueueRuntime.cancel(it) } }; return@runOnUiThread
+                        val decision = HeldHandoff.decide(!isDestroyed && !isFinishing, request == generation,
+                            visible, foreground == foregroundVersion)
+                        if (decision != HeldHandoff.DISCARD_STALE) {
+                            copying = false
+                            updatePrintActions()
                         }
-                        pick.isEnabled = true; print.isEnabled = true
+                        if (decision != HeldHandoff.CONTINUE) {
+                            attempt.event("CANCELLED", "SCREEN_STOPPED")
+                            attempt.discard(listOfNotNull(result.getOrNull()))
+                            if (decision == HeldHandoff.CANCEL_AND_UNLOCK)
+                                status.setText(R.string.document_screen_stopped)
+                            return@runOnUiThread
+                        }
                         result.fold({ id ->
-                            try {
-                                PrintQueueService.start(this)
-                                PrintQueueRuntime.activate(id)
-                                status.setText(R.string.document_queued)
+                            if (!attempt.queueAvailable(status) || attempt.printer(status, device.deviceName) == null) {
+                                attempt.discard(listOf(id))
+                                return@fold
+                            }
+                            if (attempt.activate(status, listOf(id))) {
                                 startActivity(Intent(this, PrintQueueActivity::class.java))
-                            } catch (_: Exception) {
-                                runCatching { PrintQueueRuntime.cancel(id) }; status.setText(R.string.queue_start_failed)
-                            }
+                            } else attempt.discard(listOf(id))
                         }, { error ->
-                            status.text = when (error.message) {
-                                "DUPLICATE_PRINT_INTENT", "DUPLICATE_SUBMISSION" -> getString(R.string.queue_duplicate_intent)
-                                "QUEUE_STORAGE_LIMIT" -> getString(R.string.queue_storage_limit)
-                                else -> getString(R.string.document_enqueue_failed, error.javaClass.simpleName)
-                            }
+                            val reason = queueFailure(error)
+                            attempt.reject(status, reason.name, OfficePreviewMessages.resource(reason))
                         })
                     }
                 }
             }.show()
     }
-    private fun sharePdfReport() {
-        try {
-            val source = FirstPdfPrintAttempt.reportFile(this)
-            if (!source.isFile) { status.setText(R.string.document_no_report); return }
-            val directory = File(cacheDir, "reports").apply { mkdirs() }
-            val copy = File.createTempFile("capt-document-", ".json", directory)
-            check(source.length() <= 1024 * 1024)
-            copy.writeText(source.readText(Charsets.UTF_8), Charsets.UTF_8)
-            directory.listFiles()?.sortedByDescending { it.lastModified() }?.drop(24)?.forEach { it.delete() }
-            val uri = FileProvider.getUriForFile(this, "${BuildConfig.APPLICATION_ID}.reportprovider", copy)
-            val send = Intent(Intent.ACTION_SEND).apply {
-                type = "application/json"; putExtra(Intent.EXTRA_STREAM, uri)
-                clipData = ClipData.newUri(contentResolver, copy.name, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(send, getString(R.string.document_report)))
-        } catch (_: Exception) { status.setText(R.string.document_share_failed) }
-    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        outState.putBoolean("editing", editing)
+        outState.putBoolean("orderOpen", orderHeading.isSelected)
+        outState.putBoolean("qualityOpen", qualityHeading.isSelected)
+        outState.putInt("scroll", pageScroll.scrollY)
         sourceUri?.let { outState.putString("uri", it.toString()) }
         outState.putString("pages", pageRange.text.toString()); outState.putString("copies", copies.text.toString())
         outState.putString("startPage", startPage.text.toString())

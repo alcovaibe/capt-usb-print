@@ -12,19 +12,31 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal object CaptUsbOwnership {
     private var occupied = false
+    private var queueSession: String? = null
+    private var auxiliary = false
+    private var test = false
+
+    @Synchronized fun isAuxiliary() = auxiliary
+    @Synchronized fun isTest() = test
+    @Synchronized fun ownsDocument(session: String): Boolean =
+        session.isNotBlank() && occupied && queueSession == session
 
     @Synchronized fun isOccupied() = occupied
 
     @Synchronized
-    fun acquire(): Lease {
+    fun acquire(documentSession: String? = null, auxiliaryProbe: Boolean = false, testPage: Boolean = false,
+                onClose: (() -> Unit)? = null): Lease {
         check(!occupied) { "Canon USB interface is in use by another operation" }
         occupied = true
-        return Lease()
+        queueSession = documentSession
+        auxiliary = auxiliaryProbe || testPage
+        test = testPage
+        return Lease(onClose)
     }
 
     fun <T> withExclusive(action: () -> T): T = acquire().use { action() }
 
-    class Lease internal constructor() : AutoCloseable {
+    class Lease internal constructor(private val onClose: (() -> Unit)?) : AutoCloseable {
         private val released = AtomicBoolean(false)
 
         override fun close() {
@@ -32,7 +44,11 @@ internal object CaptUsbOwnership {
                 synchronized(CaptUsbOwnership) {
                     check(occupied) { "USB ownership was already released" }
                     occupied = false
+                    queueSession = null
+                    auxiliary = false
+                    test = false
                 }
+                onClose?.invoke()
             }
         }
     }

@@ -61,6 +61,26 @@ class OfficePreviewUiSmoke : Instrumentation() {
                 root.findViewWithTag<EditText>("office-copies").setText("2")
             }
             await { snapshot().ready && snapshot().page==1 }
+            stage = "return-to-first-selected"
+            ui {
+                val arrows = ArrayList<View>()
+                current().findViewById<View>(android.R.id.content).findViewsWithText(arrows,
+                    targetContext.getString(R.string.preview_next), View.FIND_VIEWS_WITH_CONTENT_DESCRIPTION)
+                check(arrows.single().performClick())
+            }
+            await { snapshot().ready && snapshot().page==2 }
+            check(ui {
+                val root = current().findViewById<View>(android.R.id.content)
+                !root.findViewWithTag<View>("office-reviewed").isEnabled &&
+                    root.findViewWithTag<View>("office-first-selected").visibility == View.VISIBLE
+            })
+            click("office-first-selected")
+            await { snapshot().ready && snapshot().page==1 }
+            check(snapshot().sheets==listOf(2) && ui {
+                val root = current().findViewById<View>(android.R.id.content)
+                root.findViewWithTag<EditText>("office-range").text.toString()=="2-3" &&
+                    root.findViewWithTag<EditText>("office-copies").text.toString()=="2"
+            })
             click("office-reviewed"); check(checkBox("office-reviewed"))
             val queued = AtomicLong(0)
             ui { current().enqueueHeldForSmoke({ queued.set(it) }, { error("HELD_ENQUEUE_FAILED") }) }

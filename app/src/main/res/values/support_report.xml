@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="support_report_share">Поделиться отчётом</string>
+    <string name="support_report_title">Отчёт о печати</string>
+    <string name="support_report_send">Поделиться отчётом</string>
+    <string name="support_report_preparing">Собираем отчёт…</string>
+    <string name="support_report_description">Один файл JSON (%1$s) содержит сведения об устройстве, сохранённые проверки принтера, очередь, историю попыток и ошибок. Содержимое документов, их имена и серийные номера не включены. Получателя выберете на следующем шаге.</string>
+    <string name="support_report_partial">Некоторые данные недоступны. Причины указаны в отчёте.</string>
+    <string name="support_report_last">Последняя попытка · %1$s\n%2$s</string>
+    <string name="support_report_paused">Очередь на паузе · Документ не отправлен\nСначала разреши новую печать</string>
+    <string name="support_report_uncertain">Результат не подтверждён. Перед повтором проверьте выданные листы.</string>
+    <string name="support_report_error">Во время попытки произошла ошибка.</string>
+    <string name="support_report_confirmed">Принтер подтвердил счётчики. Проверьте выданные листы.</string>
+    <string name="support_report_recorded">Этапы попытки сохранены в отчёте.</string>
+    <string name="support_report_no_attempt">Нет данных о новой попытке в этой сборке. Прежние результаты относятся к истории.</string>
+    <string name="support_report_not_started">Сбой до отправки команд печати.</string>
+    <string name="support_report_cancelled">Попытка отменена. Перед повтором проверьте выданные листы.</string>
+    <string name="support_report_paper">Очередь ждёт загрузки бумаги или переворота листов.</string>
+</resources>

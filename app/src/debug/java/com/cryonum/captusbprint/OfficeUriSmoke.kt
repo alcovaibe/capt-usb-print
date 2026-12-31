@@ -62,12 +62,15 @@ class OfficeUriSmoke : Instrumentation() {
                 check(try { Os.kill(pid, 0); false } catch (error: ErrnoException) { error.errno == OsConstants.ESRCH })
             }
         }
-        fun failure(expected: OfficeFailure, block: () -> Unit) {
+        fun failure(expected: OfficeFailure, block: () -> Unit): OfficeConversionFailure {
             val error = runCatching(block).exceptionOrNull()
-            check(error is OfficeConversionFailure && error.reason == expected) {
-                "Expected ${expected.name}, got ${(error as? OfficeConversionFailure)?.reason?.name ?: error?.javaClass?.simpleName}"
+            if (error !is OfficeConversionFailure || error.reason != expected) {
+                val actual = (error as? OfficeConversionFailure)?.reason?.name ?: error?.javaClass?.simpleName ?: "SUCCESS"
+                stage = "$stage:expected=${expected.name}:actual=$actual"
+                throw IllegalStateException("Unexpected Office result")
             }
             check(!error.toString().contains("CAPT_URI_PRIVATE_DETAIL_57C3")); clean()
+            return error
         }
         fun waitOpen(previous: Int) {
             val until = SystemClock.elapsedRealtime()+5000
@@ -77,6 +80,7 @@ class OfficeUriSmoke : Instrumentation() {
         }
         try {
             if (afterOwnerDeath) {
+                stage = "owner-restart-cleanup"
                 check(!root.exists()) // New main Application cleaned the orphan after worker exit.
                 val blocked = File(root, "cleanup-block").apply { check(mkdirs()) }
                 File(blocked, "synthetic").writeText("synthetic cleanup probe")
@@ -86,10 +90,18 @@ class OfficeUriSmoke : Instrumentation() {
                 return
             }
             if (startupBlocked) {
-                failure(OfficeFailure.RESOURCE_OBSERVATION) { import(authority).close() }
+                stage = "startup-cleanup-blocked"
+                val opens = control("state").getInt("opens")
+                val blocked = failure(OfficeFailure.STARTUP_CLEANUP_FAILED) { import(authority).close() }
+                check(blocked.observation == OfficeObservation.STARTUP && !OfficeWorkerClient.startupReady)
+                check(pids.isEmpty() && control("state").getInt("opens") == opens)
+
+                // Repair only the synthetic permissions. The production gate must retry the cleanup.
+                stage = "startup-cleanup-retry"
                 Os.chmod(File(root, "cleanup-block").absolutePath, 0b111000000)
-                check(OfficePrivateFiles.deleteTree(root)) // Only the synthetic fault's repair.
-                result.putString("stream", "CAPT_OFFICE_STARTUP_CLEANUP_BLOCK_PASSED (unremoved private tree blocks Office)")
+                OfficeWorkerClient.requireCleanStartup(context)
+                check(OfficeWorkerClient.startupReady && !root.exists())
+                result.putString("stream", "CAPT_OFFICE_STARTUP_CLEANUP_BLOCK_PASSED (blocked before import, retry cleaned orphan)")
                 finish(Activity.RESULT_OK, result)
                 return
             }

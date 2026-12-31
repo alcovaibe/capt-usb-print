@@ -39,11 +39,33 @@ class FeedTests(unittest.TestCase):
                "event": "push", "status": "completed", "conclusion": "success"}
         return dict(run, **overrides)
 
+    def workflow_steps(self):
+        # Use the actual workflow so a rename cannot silently break publication again.
+        workflow = (feed.ROOT / ".github/workflows/android.yml").read_text()
+        signed = workflow.split("    name: " + feed.SIGNED_JOB + "\n", 1)[1]
+        return [line.strip()[8:] for line in signed.splitlines() if line.startswith("      - name: ")]
+
+    def test_release_contract_from_workflow(self):
+        steps = self.workflow_steps()
+        expected = ["Verify APK signature, stable package, prior release and versionCode",
+                    "Verify initial install or in-place upgrade on Android 16",
+                    "Verify initial install or in-place upgrade on Android 17 QPR2",
+                    "Publish verified signed APK only after both emulator checks succeed"]
+        self.assertEqual(sorted(expected, key=steps.index), expected)
+        with patch.object(feed, "api", return_value=self.signed_jobs()):
+            self.assertTrue(feed.signed_job_succeeded(self.trusted_run()))
+        for required in expected:
+            for status in ("skipped", "failure"):
+                evidence = self.signed_jobs()
+                evidence["jobs"][0]["steps"][steps.index(required)]["conclusion"] = status
+                with self.subTest(required=required, status=status), patch.object(feed, "api", return_value=evidence):
+                    self.assertFalse(feed.signed_job_succeeded(self.trusted_run()))
+
     def signed_jobs(self, **overrides):
         job = {"name": feed.SIGNED_JOB, "run_id": 123, "status": "completed",
                "conclusion": "success", "steps": [
                    {"name": name, "status": "completed", "conclusion": "success"}
-                   for name in sorted(feed.REQUIRED_STEPS)]}
+                   for name in self.workflow_steps()]}
         return {"jobs": [dict(job, **overrides)]}
 
     def test_trigger_run_id_bypasses_eventually_consistent_search(self):
