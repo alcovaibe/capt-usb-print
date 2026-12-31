@@ -1,6 +1,6 @@
 package com.cryonum.captusbprint
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
@@ -27,7 +27,7 @@ import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Normal documents use the foreground queue; the explicit one-sheet PDF pilot is cancellable. */
-class DocumentActivity : Activity() {
+class DocumentActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
     private lateinit var message: TextView
     private lateinit var status: TextView
@@ -450,12 +450,6 @@ class DocumentActivity : Activity() {
         }
         item(reportButton)
         popup.show()
-    }
-
-    @Suppress("DEPRECATION")
-    @Deprecated("Compatibility with Android 10–12")
-    override fun onBackPressed() {
-        if (editing) settingsPage(false) else super.onBackPressed()
     }
 
     override fun onStart() { super.onStart(); visible = true }

@@ -1,6 +1,6 @@
 package com.cryonum.captusbprint.queue
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import android.os.Bundle
 import android.content.Intent
@@ -19,7 +19,7 @@ import android.view.View
 import com.cryonum.captusbprint.MainActivity
 import com.cryonum.captusbprint.printservice.CanonUsbAvailability
 
-class PrintQueueActivity : Activity() {
+class PrintQueueActivity : ComponentActivity() {
     private lateinit var jobs: LinearLayout
     private lateinit var scroll: ScrollView
     private val exportWorker = Executors.newSingleThreadExecutor()
@@ -96,12 +96,6 @@ class PrintQueueActivity : Activity() {
         showTurnAfterInspection = false
         render()
         scroll.scrollTo(0, 0)
-    }
-
-    @Suppress("DEPRECATION")
-    @Deprecated("Compatibility with Android 10–12")
-    override fun onBackPressed() {
-        if (back.enabled) returnToQueue() else super.onBackPressed()
     }
 
     private fun connection() {

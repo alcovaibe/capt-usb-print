@@ -13,6 +13,16 @@ def source(name):
 
 
 class PrintUiTests(unittest.TestCase):
+    def test_back_navigation(self):
+        for screen in ("MainActivity", "DocumentActivity", "queue/PrintQueueActivity"):
+            code = source(screen)
+            self.assertIn(": ComponentActivity()", code)
+            self.assertIn("PageBack(this)", code)
+            self.assertNotIn("override fun onBackPressed(", code)
+        back = source("PageBack")
+        self.assertIn("onBackPressedDispatcher.addCallback(owner, callback)", back)
+        self.assertIn("callback.isEnabled = show", back)
+
     def test_theme_and_icons(self):
         for folder, expected in [
             ("values", ["#FAFAFC", "#FFFFFF", "#171B22", "#555D68", "#155AB5", "#FFFFFF"]),

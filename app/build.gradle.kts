@@ -139,6 +139,7 @@ tasks.named("preBuild") { dependsOn("verifyOfficeEngine") }
 
 
 dependencies {
+    implementation(libs.androidx.activity)
     implementation(libs.androidx.core)
     implementation(libs.okhttp)
     implementation(libs.coroutines.android)

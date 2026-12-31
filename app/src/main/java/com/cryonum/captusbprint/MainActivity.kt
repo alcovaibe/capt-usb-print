@@ -1,6 +1,7 @@
 package com.cryonum.captusbprint
 
-import android.app.Activity
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.ViewModelProvider
 import android.app.AlertDialog
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -46,7 +47,7 @@ import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
-class MainActivity : Activity() {
+class MainActivity : ComponentActivity() {
     private lateinit var updateSession: UpdateSession
     private lateinit var updatePanel: UpdatePanel
     private val worker = Executors.newSingleThreadExecutor()
@@ -124,7 +125,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptUi.systemBars(window, this)
-        updateSession = lastNonConfigurationInstance as? UpdateSession ?: UpdateSession(applicationContext)
+        updateSession = ViewModelProvider(this)[UpdateSession::class.java]
         updatePanel = UpdatePanel(this, updateSession)
         restoreDiagnosticEvents()
         status = text("").apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -456,12 +457,6 @@ class MainActivity : Activity() {
 
     companion object { const val ACTION_USB = "com.cryonum.captusbprint.USB_STATUS" }
 
-    @Suppress("DEPRECATION")
-    @Deprecated("Compatibility with Android 10–12")
-    override fun onBackPressed() {
-        if (back.enabled) open(Page.HOME) else super.onBackPressed()
-    }
-
     override fun onStart() {
         super.onStart()
         PrintQueueRuntime.addListener(queueListener)
@@ -517,10 +512,7 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    override fun onRetainNonConfigurationInstance(): Any = updateSession
-
     override fun onDestroy() {
-        if (!isChangingConfigurations) updateSession.close()
         scanGeneration += 1
         testPrintCancelled.set(true)
         diagnosticCancelled.set(true)

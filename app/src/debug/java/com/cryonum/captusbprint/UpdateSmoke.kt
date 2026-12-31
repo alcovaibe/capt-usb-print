@@ -41,6 +41,14 @@ class UpdateSmoke : Instrumentation() {
                 check(gear.isShown && gear.performClick())
             }
             waitForIdleSync()
+            runOnMainSync {
+                val main = activity as MainActivity
+                main.onBackPressedDispatcher.onBackPressed()
+                check(!main.isFinishing) { "Back closed the home screen" }
+                val gear = checkNotNull(find(main.window.decorView)) { "Back did not return home" }
+                check(gear.performClick())
+            }
+            waitForIdleSync()
             description = activity.getString(R.string.updates_check)
             lateinit var control: ImageButton
             runOnMainSync {

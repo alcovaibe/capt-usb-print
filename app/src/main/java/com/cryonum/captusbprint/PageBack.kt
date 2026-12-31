@@ -1,27 +1,19 @@
 package com.cryonum.captusbprint
 
-import android.app.Activity
-import android.os.Build
-import android.window.OnBackInvokedDispatcher
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 
-/** Use platform Back for an in-Activity subpage. Leave the root gesture to Android. */
-internal class PageBack(private val activity: Activity, private val pop: () -> Unit) {
-    private var unregister: (() -> Unit)? = null
-    var enabled = false
-        private set
+/** Only consume Back while a subpage is visible. AndroidX handles both keys and gestures. */
+internal class PageBack(owner: ComponentActivity, pop: () -> Unit) {
+    private val callback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = pop()
+    }
+
+    init {
+        owner.onBackPressedDispatcher.addCallback(owner, callback)
+    }
+
     fun active(show: Boolean) {
-        if (show == enabled) return
-        enabled = show
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (show) {
-                val dispatcher = activity.onBackInvokedDispatcher
-                val callback = android.window.OnBackInvokedCallback { pop() }
-                dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
-                unregister = { dispatcher.unregisterOnBackInvokedCallback(callback) }
-            } else {
-                unregister?.invoke()
-                unregister = null
-            }
-        }
+        callback.isEnabled = show
     }
 }
